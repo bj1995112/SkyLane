@@ -531,7 +531,7 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     en: 'Card style',
     keywords: 'card style appearance template cream gradient info compact '
         'detailed badge custom preset 卡片 外观 模板 奶油渐变 信息样式 '
-        '简洁 详细 徽标 自定义 我的样式 全局 首页 流量 网络 规则 代理 订阅 单卡'
+        '简洁 详细 徽标 自定义 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -2157,6 +2157,22 @@ class _SettingsContentState extends State<_SettingsContent>
         : context.pick('已单独设置（$overrides 处）', 'Individually set ($overrides)');
   }
 
+  /// 工具主题范围摘要：工具范围或任一工具分组单卡覆盖
+  /// 任一存在即已单独设置；推荐值是跟随全局（卡片样式
+  /// 恢复出厂时一并清掉）。按 ToolsCardGroups 注册表计数，
+  /// 后续新分组自动加入本登记，不用改这里。
+  String _toolsThemeSummary(CardStyleConfig config) {
+    final int overrides = (config.hasOverride(scope: CardStyleScope.tools)
+            ? 1
+            : 0) +
+        ToolsCardGroups.all
+            .where((ToolsCardGroup g) => config.hasOverride(slotId: g.slotId))
+            .length;
+    return overrides == 0
+        ? context.pick('跟随全局', 'Follows Global')
+        : context.pick('已单独设置（$overrides 处）', 'Individually set ($overrides)');
+  }
+
   /// 策略主题范围摘要：策略范围或场景条/流量走向单块覆盖
   /// 任一存在即已单独设置；推荐值是跟随全局（卡片样式
   /// 恢复出厂时一并清掉）。
@@ -2293,6 +2309,13 @@ class _SettingsContentState extends State<_SettingsContent>
               _toolsLayoutLabel(ToolsLayout.grouped)),
           item('洞察主题范围', _insightsThemeSummary(s.cardStyleConfig),
               _insightsThemeSummary(CardStyleConfig.factory)),
+          // 工具主题范围（工具页分组卡）：推荐跟随全局；
+          // 分组折叠状态本身不是样式，恢复推荐不动它。
+          // 注册表驱动，后续新分组自动加入（见
+          // _toolsThemeSummary）；应用/撤销走整份
+          // cardStyleConfig 快照（见 _applyRecommended）。
+          item('工具主题范围', _toolsThemeSummary(s.cardStyleConfig),
+              _toolsThemeSummary(CardStyleConfig.factory)),
           // 首页每卡折叠/展开样式（右上角样式菜单选择）：推荐 =
           // 流量五格小卡、连接状态主行、其余单行摘要、展开标准密度。折叠状态
           // 本身不是样式，恢复推荐不动它。
@@ -4801,9 +4824,9 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页五卡、策略区块、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
-            '再按首页/策略/规则/代理/订阅分别覆盖（首页与策略区块只改外观，'
-            '可在各自范围里单独改每一块；规则表仍用规则范围、保持原样）；'
+        subtitle: '首页五卡、策略区块、洞察、工具分组、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
+            '再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖（首页、策略、洞察与工具区块只改外观，'
+            '可在各自范围里单独改每一块，工具新加的分组会自动加入工具范围；规则表仍用规则范围、保持原样）；'
             '单张卡点卡上的样式按钮选「主题」单独改，'
             '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
             '信息样式决定卡上显示哪些字段；点保存后生效，'

@@ -90,7 +90,7 @@ class _ToolsPageState extends State<ToolsPage> {
 
   /// Selected group for the B 页签 / C 宫格 layouts (the A
   /// 分组列表 layout shows all three group cards instead).
-  String _selectedGroup = 'diag';
+  String _selectedGroup = ToolsCardGroups.all.first.key;
 
   bool _checkingUpdate = false;
   UpdateInfo? _availableUpdate;
@@ -199,9 +199,7 @@ class _ToolsPageState extends State<ToolsPage> {
   /// layouts, so no entry is duplicated or lost per layout.
   List<_ToolsGroup> _groups(int enabledRules) => <_ToolsGroup>[
         _ToolsGroup(
-          key: 'diag',
-          title: '诊断与测速',
-          shortTitle: '诊断',
+          group: ToolsCardGroups.diag,
           summary: context.pick(
             '9 项 · 链路追踪 · 泄漏检测 · 测速',
             '9 tools · Trace · Leak · Speed',
@@ -323,9 +321,7 @@ class _ToolsPageState extends State<ToolsPage> {
           ),
         ),
         _ToolsGroup(
-          key: 'system',
-          title: '连接与系统',
-          shortTitle: '系统',
+          group: ToolsCardGroups.system,
           summary: context.pick(
             '自动化规则 · 内核与内存状态',
             'Automation · core and memory status',
@@ -366,9 +362,7 @@ class _ToolsPageState extends State<ToolsPage> {
           ),
         ),
         _ToolsGroup(
-          key: 'prefs',
-          title: '应用与数据',
-          shortTitle: '数据',
+          group: ToolsCardGroups.prefs,
           summary: context.pick(
             '检查更新 · 设置 · 语言 · 外观',
             'Updates · settings · language · appearance',
@@ -486,18 +480,24 @@ class _ToolsPageState extends State<ToolsPage> {
   }
 
   /// Group shell: standard template inside the shared
-  /// SkyCard appearance (page palette 外观 edits that
-  /// scope, text colours follow the template). Left title +
-  /// summary (<=4 fields), rail expand only — no per-group
-  /// palette. Grouped layout folds per group (persisted);
-  /// tabs/grid show the current group expanded in the same
-  /// shell (expanded null: no fold control, content full
-  /// width below).
+  /// SkyCard appearance. Style resolves slot
+  /// (`tools.<key>`, this group alone) > 工具 scope (every
+  /// group card) > global, so a future registered group
+  /// joins the 工具 category automatically and new entry
+  /// rows inside a group inherit its shell. Page palette
+  /// 外观 edits the 工具 scope (per-group 单独设置 lives in
+  /// that editor); text colours follow the template. Left
+  /// title + summary (<=4 fields), rail expand only — no
+  /// per-group palette. Grouped layout folds per group
+  /// (persisted); tabs/grid show the current group expanded
+  /// in the same shell (expanded null: no fold control,
+  /// content full width below).
   Widget _groupShell(_ToolsGroup group, {required bool collapsible}) {
     final bool expanded =
         !collapsible || _settings.toolsExpandedGroups.contains(group.key);
     final ResolvedCardStyle? style = context.hasCardStyleProvider
-        ? context.resolvedCardStyle(scope: CardStyleScope.global)
+        ? context.resolvedCardStyle(
+            scope: CardStyleScope.tools, slotId: group.group.slotId)
         : null;
     final Widget template = SkyCardTemplate(
       hideSummaryWhenExpanded: true,
@@ -611,8 +611,8 @@ class _ToolsPageState extends State<ToolsPage> {
   /// Page-header palette, three sections like 策略页：
   /// 布局 (A 分组列表 / B 页签 / C 宫格， persisted, scroll
   /// offset restored) / 折叠 (per-group toggles on the same
-  /// persisted set) / 外观 (shared editor, global scope the
-  /// group shells follow).
+  /// persisted set) / 外观 (shared editor, 工具 scope the
+  /// group shells follow, per-group slots inside it).
   Widget _toolsPaletteMenu() {
     return PopupMenuButton<String>(
       key: const ValueKey<String>('tools-palette-menu'),
@@ -627,7 +627,7 @@ class _ToolsPageState extends State<ToolsPage> {
         } else if (picked == 'appearance') {
           showCardStyleEditorSheet(
             context,
-            scope: CardStyleScope.global,
+            scope: CardStyleScope.tools,
             slotLabel: context.pick('工具页', 'Tools'),
           );
         }
@@ -661,16 +661,12 @@ class _ToolsPageState extends State<ToolsPage> {
                 ),
           ),
         ),
-        for (final (String key, String label) in const <(String, String)>[
-          ('diag', '诊断与测速折叠'),
-          ('system', '连接与系统折叠'),
-          ('prefs', '应用与数据折叠'),
-        ])
+        for (final ToolsCardGroup group in ToolsCardGroups.all)
           CheckedPopupMenuItem<String>(
-            key: ValueKey<String>('tools-fold-$key'),
-            value: 'fold:$key',
-            checked: !_settings.toolsExpandedGroups.contains(key),
-            child: Text(context.tr(label)),
+            key: ValueKey<String>('tools-fold-${group.key}'),
+            value: 'fold:${group.key}',
+            checked: !_settings.toolsExpandedGroups.contains(group.key),
+            child: Text(context.tr(group.foldLabel)),
           ),
         if (context.hasCardStyleProvider) ...<PopupMenuEntry<String>>[
           const PopupMenuDivider(),
@@ -1102,14 +1098,12 @@ class _ToolsPageState extends State<ToolsPage> {
   }
 }
 
-/// One tools group （诊断与测速 / 连接与系统 / 应用与数据）:
-/// identity + header copy + its entry card, shared by the
+/// One tools group: registry identity ([ToolsCardGroups])
+/// + header copy + its entry card, shared by the
 /// A 分组列表 / B 页签 / C 宫格 layouts.
 class _ToolsGroup {
   const _ToolsGroup({
-    required this.key,
-    required this.title,
-    required this.shortTitle,
+    required this.group,
     required this.summary,
     required this.icon,
     required this.color,
@@ -1117,9 +1111,10 @@ class _ToolsGroup {
     required this.child,
   });
 
-  final String key;
-  final String title;
-  final String shortTitle;
+  final ToolsCardGroup group;
+  String get key => group.key;
+  String get title => group.title;
+  String get shortTitle => group.shortTitle;
   final String summary;
   final IconData icon;
   final Color color;

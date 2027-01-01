@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
+import '../../data/tools_layout.dart';
 import 'card_system.dart';
 
 /// Card-style editor: one draft, one sticky real-card preview,
 /// save / cancel / undo.
 ///
 /// One picker edits one layer of a [CardStyleConfig]: the scope
-/// chosen in its 作用范围 row （全局 / 首页 / 策略 / 规则 / 代理 / 订阅）, or a
+/// chosen in its 作用范围 row （全局 / 首页 / 策略 / 洞察 / 工具 / 规则 / 代理 / 订阅）, or a
 /// single slot when [slotId] is given （每处覆盖）. Edits land in a
 /// local draft only — nothing is emitted (and therefore nothing
 /// persists or restyles the lists behind) until 保存； 取消
@@ -602,6 +603,40 @@ class _CardStylePickerState extends State<CardStylePicker> {
               ),
             ),
         ],
+        if (widget.slotId == null &&
+            _scope == CardStyleScope.tools) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          // Registry-driven: every registered tools group gets
+          // its own 单独设置 entry here automatically, so a
+          // future group joins the 工具 category with no
+          // editor change.
+          for (final ToolsCardGroup group in ToolsCardGroups.all)
+            Material(
+              color: Colors.transparent,
+              child: ListTile(
+                key: ValueKey<String>('card-tools-slot-${group.slotId}'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(context.pick(
+                    '${group.title} · 单独设置', '${group.titleEn} · Individual')),
+                subtitle: Text(context.pick(
+                  _draftConfig.hasOverride(slotId: group.slotId)
+                      ? '已单独设置，未设置项跟随工具与全局'
+                      : '暂跟随工具与全局，点开单独改这一组',
+                  _draftConfig.hasOverride(slotId: group.slotId)
+                      ? 'Individually set; unset items follow Tools and Global'
+                      : 'Follows Tools and Global; tap to restyle only this group',
+                )),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showCardStyleEditorSheet(
+                  context,
+                  scope: CardStyleScope.tools,
+                  slotId: group.slotId,
+                  slotLabel: group.title,
+                ),
+              ),
+            ),
+        ],
         if (widget.slotId == null && _scope == CardStyleScope.home) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           for (final (String slot, String label) in const <(String, String)>[
@@ -657,7 +692,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   ? '策略区块只改外观，场景、走向与入口的真实内容不按字段隐藏；规则表仍用规则范围。'
                   : _scope == CardStyleScope.insights
                       ? '洞察区块只改外观，占比条、页签、筛选与条目行的真实内容不按字段隐藏。'
-                      : '首页卡只改外观，卡内真实内容不按字段隐藏。'),
+                      : _scope == CardStyleScope.tools
+                          ? '工具分组卡只改外观，组内入口行的真实内容不按字段隐藏；新加的工具分组会自动加入工具范围。'
+                          : '首页卡只改外观，卡内真实内容不按字段隐藏。'),
         if (_preview.fields.isNotEmpty) ...<Widget>[
           _sectionTitle(context, '卡片高度', 'Card Height'),
           _adaptiveHeightRow(context, resolved),
@@ -1034,7 +1071,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
           CardKind.strategyFlow ||
           CardKind.strategy ||
           CardKind.insightsNow ||
-          CardKind.insights =>
+          CardKind.insights ||
+          CardKind.toolsGroup ||
+          CardKind.tools =>
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -1056,6 +1095,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     CardKind.insightsNow ||
                     CardKind.insights =>
                       context.pick('现在 · 示例', 'Now · Sample'),
+                    CardKind.toolsGroup || CardKind.tools => context.pick(
+                        '${widget.slotLabel ?? '工具分组'} · 示例',
+                        '${widget.slotLabel ?? 'Tools Group'} · Sample'),
                     _ => context.pick('流量与会话 · 示例', 'Traffic · Sample'),
                   },
                   <Widget>[chip(context.pick('展开', 'Expand'))],
@@ -1080,6 +1122,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     CardKind.insightsNow || CardKind.insights => context.pick(
                         '已连接 · 目的地 3 · 按应用 2 · 活跃连接 5',
                         'Connected · 3 destinations · 2 apps · 5 live'),
+                    CardKind.toolsGroup || CardKind.tools => context.pick(
+                        '组内入口行不按字段隐藏，只改分组卡外观',
+                        'Entry rows stay; only the group card restyles'),
                     _ => context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
                         'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
                   },
@@ -1140,7 +1185,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
       CardKind.strategyFlow ||
       CardKind.strategy ||
       CardKind.insightsNow ||
-      CardKind.insights =>
+      CardKind.insights ||
+      CardKind.toolsGroup ||
+      CardKind.tools =>
         const EdgeInsets.all(AppSpacing.cardPadding),
       CardKind.node || CardKind.rule || CardKind.all => EdgeInsets.zero,
     };

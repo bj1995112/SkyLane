@@ -1,7 +1,9 @@
 /// 工具页三布局（A 分组列表默认 / B 等宽三页签 / C 入口
 /// 宫格）+ 洞察页卡（标准模板 F 版标题行调色板+展开
 /// 一钮不重复，默认折叠真实摘要，折叠持久化，外观跟随
-/// 全局可单卡覆盖）+ toolsLayout / 洞察主题一键推荐登记。
+/// 全局可单卡覆盖）+ 工具卡片样式分类（工具范围 + 每组
+/// 单卡槽，注册表驱动、后续新分组自动加入）+
+/// toolsLayout / 洞察 / 工具主题一键推荐登记。
 library;
 
 import 'package:flutter/material.dart';
@@ -344,6 +346,225 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('现在 · 示例'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  test('工具外观范围：注册表分组、范围覆盖、单组覆盖、未来分组自动加入', () {
+    // Registry is the single source: unique keys/slots, and
+    // every registered group resolves through its own slot.
+    expect(ToolsCardGroups.keys.toSet().length, ToolsCardGroups.all.length);
+    expect(
+      ToolsCardGroups.all.map((ToolsCardGroup g) => g.slotId).toSet().length,
+      ToolsCardGroups.all.length,
+    );
+    expect(CardKind.of(scope: CardStyleScope.tools), CardKind.tools);
+    expect(CardKind.tools.previewKinds, <CardKind>[CardKind.toolsGroup]);
+    expect(CardKind.toolsGroup.fields, isEmpty);
+    for (final ToolsCardGroup group in ToolsCardGroups.all) {
+      expect(CardKind.of(scope: CardStyleScope.tools, slotId: group.slotId),
+          CardKind.toolsGroup,
+          reason: group.key);
+    }
+    // A future group needs no new kind/scope wiring: any
+    // tools.<key> slot already joins the 工具 category.
+    expect(
+        CardKind.of(scope: CardStyleScope.tools, slotId: 'tools.futureGroup'),
+        CardKind.toolsGroup);
+
+    CardStyleConfig config = CardStyleConfig.factory
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.mint),
+          scope: CardStyleScope.global,
+        )
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.sakura),
+          scope: CardStyleScope.tools,
+        )
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.deepSeaNight),
+          slotId: ToolsCardGroups.diag.slotId,
+        );
+    // Slot > 工具 scope > global; other scopes untouched.
+    expect(
+        config
+            .resolve(
+                scope: CardStyleScope.tools,
+                slotId: ToolsCardGroups.diag.slotId)
+            .appearance,
+        CardAppearance.deepSeaNight);
+    expect(
+        config
+            .resolve(
+                scope: CardStyleScope.tools,
+                slotId: ToolsCardGroups.system.slotId)
+            .appearance,
+        CardAppearance.sakura);
+    expect(
+        config
+            .resolve(scope: CardStyleScope.tools, slotId: 'tools.futureGroup')
+            .appearance,
+        CardAppearance.sakura);
+    expect(config.resolve().appearance, CardAppearance.mint);
+    expect(config.resolve(scope: CardStyleScope.insights).appearance,
+        CardAppearance.mint);
+
+    final CardStyleConfig roundTrip = CardStyleConfig.fromJson(config.toJson());
+    expect(roundTrip.scopes.keys, contains(CardStyleScope.tools));
+    expect(roundTrip.slots.keys, contains(ToolsCardGroups.diag.slotId));
+    // Resetting the scope keeps the single-group override;
+    // resetting both falls back to global.
+    expect(
+        roundTrip
+            .resetLayer(scope: CardStyleScope.tools)
+            .resolve(
+                scope: CardStyleScope.tools,
+                slotId: ToolsCardGroups.system.slotId)
+            .appearance,
+        CardAppearance.mint);
+    expect(
+        roundTrip
+            .resetLayer(scope: CardStyleScope.tools)
+            .resetLayer(slotId: ToolsCardGroups.diag.slotId)
+            .resolve(
+                scope: CardStyleScope.tools,
+                slotId: ToolsCardGroups.diag.slotId)
+            .appearance,
+        CardAppearance.mint);
+
+    // Expanded-group persistence whitelist is registry-driven.
+    final AppSettings restored = AppSettings.fromJson(<String, dynamic>{
+      'toolsExpandedGroups': <String>[...ToolsCardGroups.keys, 'bogus'],
+    });
+    expect(restored.toolsExpandedGroups, ToolsCardGroups.keys);
+  });
+
+  testWidgets('工具分组卡跟随工具范围/单组槽，页眉调色板编辑工具范围', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final CardStyleConfig config = CardStyleConfig.factory
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.mint),
+          scope: CardStyleScope.global,
+        )
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.sakura),
+          scope: CardStyleScope.tools,
+        )
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.deepSeaNight),
+          slotId: ToolsCardGroups.diag.slotId,
+        );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: CardStyleScopeProvider(
+          config: config,
+          library: const CardPresetLibrary(),
+          onPersist: (_, __) {},
+          child: Scaffold(
+            body: ToolsPage(engine: engine, controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    CardAppearance shellAppearance(String key) => tester
+        .widget<SkyCard>(find.byKey(ValueKey<String>('tools-group-shell-$key')))
+        .style
+        .appearance;
+    expect(shellAppearance('diag'), CardAppearance.deepSeaNight);
+    expect(shellAppearance('system'), CardAppearance.sakura);
+    expect(shellAppearance('prefs'), CardAppearance.sakura);
+
+    // Header palette 外观 opens the shared editor on the
+    // 工具 scope (not global), with one 单独设置 entry per
+    // registered group.
+    await tester.tap(find.byKey(const ValueKey<String>('tools-palette-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('tools-appearance')));
+    await tester.pumpAndSettle();
+    final Finder toolsChip =
+        find.byKey(const ValueKey<String>('card-scope-tools'));
+    expect(toolsChip, findsOneWidget);
+    expect(tester.widget<ChoiceChip>(toolsChip).selected, isTrue);
+    for (final ToolsCardGroup group in ToolsCardGroups.all) {
+      expect(find.byKey(ValueKey<String>('card-tools-slot-${group.slotId}')),
+          findsOneWidget,
+          reason: group.key);
+    }
+    expect(find.textContaining('真实预览 · 工具分组卡'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('工具主题登记一键推荐：差异预览/应用/撤销', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 12000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    controller.settings.cardStyleConfig = CardStyleConfig.factory
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.sakura),
+          scope: CardStyleScope.tools,
+        )
+        .withPatch(
+          const CardStylePatch(appearance: CardAppearance.deepSeaNight),
+          slotId: ToolsCardGroups.diag.slotId,
+        );
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final Finder button =
+        find.byKey(const ValueKey<String>('recommended-显示与省电'));
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('工具主题范围'), findsOneWidget);
+    expect(
+        controller.settings.cardStyleConfig
+            .hasOverride(scope: CardStyleScope.tools),
+        isTrue);
+
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.pump();
+    expect(
+        controller.settings.cardStyleConfig
+            .hasOverride(scope: CardStyleScope.tools),
+        isFalse);
+    expect(
+        controller.settings.cardStyleConfig
+            .hasOverride(slotId: ToolsCardGroups.diag.slotId),
+        isFalse);
+
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(
+        controller.settings.cardStyleConfig
+            .hasOverride(scope: CardStyleScope.tools),
+        isTrue);
+    expect(
+        controller.settings.cardStyleConfig
+            .hasOverride(slotId: ToolsCardGroups.diag.slotId),
+        isTrue);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('toolsLayout 与洞察主题登记一键推荐：差异预览/应用/撤销',

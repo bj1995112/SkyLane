@@ -7,9 +7,12 @@ import 'package:flutter/material.dart';
 ///   factory defaults < global patch < scope patch < slot patch
 /// * global: the user's default for every card;
 /// * scope ([CardStyleScope.home] / [CardStyleScope.rules] /
-///   [CardStyleScope.proxy] / [CardStyleScope.subscription]):
-///   every card in that area; home covers the traffic and
-///   network shells only (appearance, no info fields);
+///   [CardStyleScope.proxy] / [CardStyleScope.subscription] /
+///   [CardStyleScope.tools]): every card in that area; home
+///   covers the traffic and network shells only (appearance,
+///   no info fields); tools covers the tools-page group cards
+///   (see ToolsCardGroups — a future group joins the scope
+///   automatically through its `tools.<key>` slot);
 /// * slot: one specific place, addressed by a caller-chosen id
 ///   (e.g. `'home.exit'`), overriding scope and global.
 ///
@@ -159,12 +162,17 @@ enum CardInfoField {
 /// pool cards keep [proxy], so the rule table stays unchanged.
 /// [insights] manages the insights-page block card （现在）;
 /// destination / app / connection entry rows are not cards
-/// and keep their own row rendering.
+/// and keep their own row rendering. [tools] manages the
+/// tools-page group cards （诊断与测速 / 连接与系统 /
+/// 应用与数据， registry-driven so future groups join
+/// automatically); the entry rows inside a group are not
+/// cards and keep their own row rendering.
 enum CardStyleScope {
   global('全局', 'Global'),
   home('首页', 'Home'),
   strategy('策略', 'Strategy'),
   insights('洞察', 'Insights'),
+  tools('工具', 'Tools'),
   rules('规则', 'Rules'),
   proxy('代理', 'Proxy'),
   subscription('订阅', 'Subscriptions');
@@ -265,6 +273,14 @@ enum CardKind {
   /// The insights scope spans the 现在 block card only.
   insights('洞察区块卡', 'Insights Block Cards', <CardInfoField>[]),
 
+  /// One tools-page group card: appearance only; its entry
+  /// rows are never field-gated. Any `tools.<key>` slot maps
+  /// here, so a future registered group needs no new kind.
+  toolsGroup('工具分组卡', 'Tools Group Card', <CardInfoField>[]),
+
+  /// The tools scope spans every registered tools group card.
+  tools('工具卡片', 'Tools Cards', <CardInfoField>[]),
+
   /// The global layer: every field any real card renders.
   all('全部卡片', 'All Cards', CardInfoField.values);
 
@@ -305,12 +321,16 @@ enum CardKind {
       if (slotId == 'strategy.scene') return CardKind.strategyScene;
       if (slotId == 'strategy.flow') return CardKind.strategyFlow;
       if (slotId == 'insights.now') return CardKind.insightsNow;
+      if (slotId.startsWith('tools.') && slotId.length > 'tools.'.length) {
+        return CardKind.toolsGroup;
+      }
     }
     return switch (scope) {
       CardStyleScope.global => CardKind.all,
       CardStyleScope.home => CardKind.home,
       CardStyleScope.strategy => CardKind.strategy,
       CardStyleScope.insights => CardKind.insights,
+      CardStyleScope.tools => CardKind.tools,
       CardStyleScope.rules => CardKind.rule,
       CardStyleScope.proxy => CardKind.proxy,
       CardStyleScope.subscription => CardKind.subscription,
@@ -340,6 +360,7 @@ enum CardKind {
             CardKind.strategyFlow,
           ],
         CardKind.insights => const <CardKind>[CardKind.insightsNow],
+        CardKind.tools => const <CardKind>[CardKind.toolsGroup],
         _ => <CardKind>[this],
       };
 }
@@ -1496,7 +1517,8 @@ class CardStyleConfig {
 
   final CardStylePatch global;
 
-  /// Patches for home / strategy / rules / proxy / subscription (never global).
+  /// Patches per non-global scope (home / strategy / insights /
+  /// tools / rules / proxy / subscription).
   final Map<CardStyleScope, CardStylePatch> scopes;
 
   /// Per-place overrides, keyed by slot id (e.g. `'home.exit'`).

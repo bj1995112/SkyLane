@@ -902,7 +902,7 @@ class AppSettings {
   /// 应用选择处以历史 chips 展示，点按填入、可单条删除。
   final List<TraceAppHistoryEntry> traceAppHistory;
 
-  /// 工具页已展开的分组键：diag / system / prefs。
+  /// 工具页已展开的分组键（ToolsCardGroups 注册表）。
   /// 默认空 = 全部折叠，只露组头与摘要。
   final List<String> toolsExpandedGroups;
 
@@ -916,7 +916,7 @@ class AppSettings {
   /// the engine wiring in engine_controller).
   final List<AutomationHistoryEntry> automationHistory;
 
-  /// 卡片样式：全局默认 + 首页/策略/规则/代理/订阅覆盖 + 单卡
+  /// 卡片样式：全局默认 + 首页/策略/洞察/工具/规则/代理/订阅覆盖 + 单卡
   /// （slot）覆盖，见 card_style.dart。推荐值即出厂默认
   /// （奶油渐变 + 详细、无覆盖）；恢复推荐只重置配置，
   /// 不删用户保存的 [cardPresetLibrary] 我的样式。
@@ -1261,11 +1261,10 @@ class AppSettings {
         toolsExpandedGroups: json['toolsExpandedGroups'] is List
             ? (json['toolsExpandedGroups'] as List)
                 .map((Object? v) => v.toString())
-                .where((String v) => const <String>{
-                      'diag',
-                      'system',
-                      'prefs',
-                    }.contains(v))
+                // Registry-driven whitelist: a future tools
+                // group persists its expanded state with no
+                // store change.
+                .where((String v) => ToolsCardGroups.keys.contains(v))
                 .toSet()
                 .toList()
             : <String>[],
