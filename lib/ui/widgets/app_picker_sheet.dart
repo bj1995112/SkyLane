@@ -362,7 +362,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                       },
                       style: FilledButton.styleFrom(
                         backgroundColor: palette.primarySolid,
-                        foregroundColor: AppColors.white,
+                        foregroundColor: palette.onPrimary,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(AppRadius.pill),
                         ),
@@ -488,8 +488,9 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
           width: 1.5,
         ),
       ),
-      child:
-          on ? const Icon(Icons.check, size: 15, color: AppColors.white) : null,
+      child: on
+          ? Icon(Icons.check, size: 15, color: context.palette.onPrimary)
+          : null,
     );
   }
 }

@@ -303,13 +303,29 @@ abstract final class CardTemplates {
 }
 
 /// Concrete paint values for one resolved style against one
-/// palette: template values with custom overrides applied, text
-/// colours re-derived when a custom background would make the
-/// template text unreadable.
+/// palette: template values with custom overrides applied.
+///
+/// Every foreground role the card content can read — title /
+/// body / secondary text, latency, primary, status tones,
+/// accent text, badge text, capsule text — is resolved here
+/// against the card's own background (both gradient ends,
+/// composited over the app canvas) and the badge fill, never
+/// taken raw from the app palette: a dark appearance in the
+/// light app theme (or a light appearance / custom dark fill
+/// in the dark theme) must not strand dark text on a dark
+/// card. A seed colour that already meets WCAG AA
+/// ([minTextContrast]) against every background it sits on is
+/// kept exactly as-is; a failing seed keeps its hue and
+/// saturation and only its lightness moves, the smallest step
+/// that passes (see [ensureContrast]). [SkyCard] then hands
+/// these roles to the whole card subtree (palette extension,
+/// Material colour scheme / text / icon / component themes),
+/// so nothing inside a card reads app-palette text colours.
 class CardVisualSpec {
   const CardVisualSpec({
     required this.backgroundColor,
     required this.gradient,
+    required this.backgrounds,
     required this.cornerRadius,
     required this.borderColor,
     required this.borderWidth,
@@ -321,13 +337,32 @@ class CardVisualSpec {
     required this.accentBarWidth,
     required this.titleColor,
     required this.titleFontSize,
+    required this.bodyColor,
     required this.subtitleColor,
     required this.subtitleFontSize,
     required this.latencyColor,
     required this.latencyFontSize,
+    required this.primaryColor,
+    required this.onPrimaryColor,
+    required this.primaryGradientStart,
+    required this.primaryGradientMid,
+    required this.primaryGradientEnd,
+    required this.accentTextColor,
+    required this.onAccentColor,
+    required this.successColor,
+    required this.warningColor,
+    required this.dangerColor,
+    required this.onDangerColor,
     required this.badgeShape,
     required this.badgeBackgroundColor,
+    required this.badgeBackgrounds,
     required this.badgeBackgroundExplicit,
+    required this.badgeForegroundColor,
+    required this.badgeLatencyColor,
+    required this.surfaceColor,
+    required this.capsuleSelectedColor,
+    required this.capsuleSelectedTextColor,
+    required this.shadowColor,
     required this.density,
     required this.lineSpacing,
     required this.fontScale,
@@ -347,6 +382,16 @@ class CardVisualSpec {
   /// Two-stop background gradient, or null for a solid fill.
   final LinearGradient? gradient;
 
+  /// The effective card backgrounds text can sit on: both
+  /// gradient ends (or the solid fill), composited over the
+  /// app canvas so translucent fills （毛玻璃 / custom opacity)
+  /// are judged as rendered. Every text role in this spec
+  /// meets [minTextContrast] against each of these and, for a
+  /// template badge fill, against [badgeBackgrounds] too (an
+  /// explicit opposite-brightness badge fill gets its own
+  /// badge-text derivations — see [badgeToneColor]).
+  final List<Color> backgrounds;
+
   final double cornerRadius;
   final Color borderColor;
   final double borderWidth;
@@ -362,21 +407,81 @@ class CardVisualSpec {
   final Color accentBarColor;
   final double accentBarWidth;
 
+  /// 标题 colour (header title, section titles).
   final Color titleColor;
 
   /// Effective sizes: per-role size × font scale.
   final double titleFontSize;
+
+  /// 正文 colour: the card's primary body text. Unified with
+  /// [titleColor] so header and body never split into two
+  /// unrelated inks on a recoloured card.
+  final Color bodyColor;
+
+  /// 次要 colour (subtitle, captions, muted text, icons).
   final Color subtitleColor;
   final double subtitleFontSize;
   final Color latencyColor;
   final double latencyFontSize;
 
+  /// 主色 as text/icon/fill inside this card: the app primary
+  /// re-derived against the card background, so primary text
+  /// on a dark appearance in the light theme (or vice versa)
+  /// stays AA. [onPrimaryColor] is its paired label colour,
+  /// AA against [primaryColor] and every gradient stop.
+  final Color primaryColor;
+  final Color onPrimaryColor;
+  final Color primaryGradientStart;
+  final Color primaryGradientMid;
+  final Color primaryGradientEnd;
+
+  /// Accent-bar colour made safe for text (the bar itself
+  /// keeps [accentBarColor]); [onAccentColor] labels a fill of
+  /// [latencyColor] (the palette accentCyan role in-card).
+  final Color accentTextColor;
+  final Color onAccentColor;
+
+  /// 状态 colours re-derived against the card background.
+  final Color successColor;
+  final Color warningColor;
+  final Color dangerColor;
+
+  /// Label colour on a [dangerColor] fill (error badge/button).
+  final Color onDangerColor;
+
   final CardBadgeShape badgeShape;
   final Color badgeBackgroundColor;
+
+  /// [badgeBackgroundColor] composited over each card
+  /// background — what badge / capsule text actually sits on.
+  final List<Color> badgeBackgrounds;
 
   /// True when the user picked the badge fill themselves; badges
   /// then use it for every tone instead of per-tone tints.
   final bool badgeBackgroundExplicit;
+
+  /// Neutral badge / fold-capsule text on the badge fill
+  /// ([subtitleColor] itself whenever that already passes).
+  final Color badgeForegroundColor;
+
+  /// Latency text on the badge fill ([latencyColor] itself
+  /// whenever that already passes).
+  final Color badgeLatencyColor;
+
+  /// Nested surface inside the card (wells, chips, tracks,
+  /// sheets painted inline): the badge fill, adjusted only
+  /// when an explicit badge fill would strand title/body text
+  /// painted on it.
+  final Color surfaceColor;
+
+  /// Selected segmented capsule inside the card: title ink as
+  /// the fill (AA-distinct from the card by construction) with
+  /// its paired label colour.
+  final Color capsuleSelectedColor;
+  final Color capsuleSelectedTextColor;
+
+  /// Shadow colour for nested surfaces on this card.
+  final Color shadowColor;
 
   final CardDensity density;
 
@@ -417,11 +522,446 @@ class CardVisualSpec {
     ];
   }
 
-  /// Text colour that stays readable on [background].
-  static Color readableOn(Color background) =>
-      background.computeLuminance() > 0.45
-          ? const Color(0xFF231B14)
-          : const Color(0xFFF6F8FF);
+  /// WCAG AA contrast floor for normal text on the card.
+  static const double minTextContrast = 4.5;
+
+  /// Alpha of the per-tone badge tint over the card fill.
+  double get badgeTintAlpha => isDark ? 0.22 : 0.14;
+
+  /// Material brightness that matches the card fill (title ink
+  /// lighter than the fill = a dark card), independent of the
+  /// app theme around it.
+  Brightness get brightness {
+    final Color mid = Color.lerp(backgrounds.first, backgrounds.last, 0.5)!;
+    return titleColor.computeLuminance() > mid.computeLuminance()
+        ? Brightness.dark
+        : Brightness.light;
+  }
+
+  /// The one tone → colour mapping for card content: info
+  /// values, badges and status text all read it from the spec,
+  /// never from the app palette.
+  Color toneColor(CardInfoTone tone) => switch (tone) {
+        CardInfoTone.neutral => subtitleColor,
+        CardInfoTone.success => successColor,
+        CardInfoTone.warning => warningColor,
+        CardInfoTone.danger => dangerColor,
+        CardInfoTone.accent => accentTextColor,
+      };
+
+  /// Tone text on the badge fill itself. Equals [toneColor]
+  /// whenever that already passes on the fill (every built-in
+  /// appearance); with an explicit opposite-brightness badge
+  /// fill no single colour is AA on both card and badge, so
+  /// the badge gets its own derivation instead of compromising
+  /// the card-facing tone colour.
+  Color badgeToneColor(CardInfoTone tone) => tone == CardInfoTone.neutral
+      ? badgeForegroundColor
+      : ensureContrast(toneColor(tone), badgeBackgrounds);
+
+  /// WCAG contrast ratio of [foreground] on [background]
+  /// (a translucent foreground is composited first).
+  static double contrastRatio(Color foreground, Color background) {
+    final Color fg = foreground.a >= 1
+        ? foreground
+        : Color.alphaBlend(
+            foreground.withValues(alpha: foreground.a.clamp(0, 1)), background);
+    final double a = fg.computeLuminance();
+    final double b = background.computeLuminance();
+    return (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05);
+  }
+
+  static bool _passesAll(
+          Color color, List<Color> backgrounds, double minRatio) =>
+      backgrounds.every((Color bg) => contrastRatio(color, bg) >= minRatio);
+
+  /// [color] made AA-readable on every one of [backgrounds]:
+  /// returned exactly as-is when it already passes (template /
+  /// user colours that work are never touched); otherwise its
+  /// HSL lightness moves the smallest step that passes, hue
+  /// and saturation kept, so a derived status green is still
+  /// green. When no lightness can pass every background at
+  /// once (e.g. black + white + mid-grey fills), the lightness
+  /// with the best worst-case ratio wins instead of stranding
+  /// the text at an arbitrary extreme.
+  static Color ensureContrast(Color color, List<Color> backgrounds,
+      {double minRatio = minTextContrast}) {
+    if (backgrounds.isEmpty || _passesAll(color, backgrounds, minRatio)) {
+      return color;
+    }
+    final HSLColor hsl = HSLColor.fromColor(color.withValues(alpha: 1));
+    // Background luminances once; each candidate then costs a
+    // single luminance (resolve runs per card build, in lists).
+    final List<double> backgroundLuminances = <double>[
+      for (final Color bg in backgrounds) bg.computeLuminance(),
+    ];
+    Color? best;
+    double bestDelta = double.infinity;
+    Color? bestEffort;
+    double bestEffortRatio = -1;
+    double bestEffortDelta = double.infinity;
+    for (int i = 0; i <= 500; i++) {
+      final double lightness = i / 500;
+      final Color candidate = hsl.withLightness(lightness).toColor();
+      final double delta = (lightness - hsl.lightness).abs();
+      final double luminance = candidate.computeLuminance();
+      double worst = double.infinity;
+      for (final double bgLuminance in backgroundLuminances) {
+        worst = math.min(
+          worst,
+          (math.max(luminance, bgLuminance) + 0.05) /
+              (math.min(luminance, bgLuminance) + 0.05),
+        );
+      }
+      if (worst >= minRatio && delta < bestDelta) {
+        best = candidate;
+        bestDelta = delta;
+      }
+      if (worst > bestEffortRatio ||
+          (worst == bestEffortRatio && delta < bestEffortDelta)) {
+        bestEffort = candidate;
+        bestEffortRatio = worst;
+        bestEffortDelta = delta;
+      }
+    }
+    return best ?? bestEffort!;
+  }
+
+  /// Text colour that stays readable on [background] (AA).
+  static Color readableOn(Color background) => ensureContrast(
+        background.computeLuminance() > 0.179
+            ? const Color(0xFF231B14)
+            : const Color(0xFFF6F8FF),
+        <Color>[background],
+      );
+
+  /// The card-local theme handed to the whole card subtree:
+  /// every [SkyPalette] role, the Material colour scheme,
+  /// text theme, icon theme and the component themes that
+  /// bake colours in (buttons, switch, chips, inputs…) are
+  /// remapped onto this spec's resolved roles, so a widget
+  /// inside the card reads card colours through whichever
+  /// channel it uses — `context.palette`, `Theme.of(context)`
+  /// or a stock Material widget — and never the app palette's
+  /// text colours. Morphology (sizes, shapes, paddings) is
+  /// inherited from [base] untouched; only colours move.
+  ThemeData cardTheme(ThemeData base) {
+    final SkyPalette cardPalette = SkyPalette(
+      background: surfaceColor,
+      backgroundRaised: surfaceColor,
+      surface: surfaceColor,
+      surfaceElevated: surfaceColor,
+      surfaceMuted: surfaceColor,
+      border: borderColor,
+      borderStrong: borderColor,
+      textPrimary: bodyColor,
+      textSecondary: subtitleColor,
+      textMuted: subtitleColor,
+      capsuleSelected: capsuleSelectedColor,
+      capsuleSelectedText: capsuleSelectedTextColor,
+      capsuleTrack: surfaceColor,
+      sheetBackground: surfaceColor,
+      primaryGradientStart: primaryGradientStart,
+      primaryGradientMid: primaryGradientMid,
+      primaryGradientEnd: primaryGradientEnd,
+      primarySolid: primaryColor,
+      onPrimary: onPrimaryColor,
+      accentCyan: latencyColor,
+      onAccent: onAccentColor,
+      glassBackground: surfaceColor,
+      frost: surfaceColor,
+      success: successColor,
+      warning: warningColor,
+      danger: dangerColor,
+      shadowColor: shadowColor,
+    );
+    final ColorScheme scheme = ColorScheme(
+      brightness: brightness,
+      primary: primaryColor,
+      onPrimary: onPrimaryColor,
+      primaryContainer: surfaceColor,
+      onPrimaryContainer: bodyColor,
+      secondary: latencyColor,
+      onSecondary: onAccentColor,
+      secondaryContainer: surfaceColor,
+      onSecondaryContainer: bodyColor,
+      tertiary: accentTextColor,
+      onTertiary: ensureContrast(onPrimaryColor, <Color>[accentTextColor]),
+      tertiaryContainer: surfaceColor,
+      onTertiaryContainer: bodyColor,
+      error: dangerColor,
+      onError: onDangerColor,
+      errorContainer: surfaceColor,
+      onErrorContainer: dangerColor,
+      surface: surfaceColor,
+      onSurface: bodyColor,
+      surfaceDim: surfaceColor,
+      surfaceBright: surfaceColor,
+      surfaceContainerLowest: surfaceColor,
+      surfaceContainerLow: surfaceColor,
+      surfaceContainer: surfaceColor,
+      surfaceContainerHigh: surfaceColor,
+      surfaceContainerHighest: surfaceColor,
+      onSurfaceVariant: subtitleColor,
+      outline: borderColor,
+      outlineVariant: borderColor,
+      inverseSurface: capsuleSelectedColor,
+      onInverseSurface: capsuleSelectedTextColor,
+      inversePrimary: primaryColor,
+      shadow: shadowColor,
+      scrim: AppColors.black,
+      surfaceTint: AppColors.transparent,
+    );
+    final TextTheme textTheme = base.textTheme
+        .apply(bodyColor: bodyColor, displayColor: titleColor)
+        .copyWith(
+          labelMedium:
+              base.textTheme.labelMedium?.copyWith(color: subtitleColor),
+          labelSmall: base.textTheme.labelSmall?.copyWith(color: subtitleColor),
+        );
+    ButtonStyle buttonStyle(ButtonStyle? style,
+            {Color? background, Color? foreground}) =>
+        (style ?? const ButtonStyle()).copyWith(
+          backgroundColor: background == null
+              ? null
+              : WidgetStateProperty.resolveWith<Color>(
+                  (Set<WidgetState> states) =>
+                      states.contains(WidgetState.disabled)
+                          ? surfaceColor
+                          : background),
+          foregroundColor: foreground == null
+              ? null
+              : WidgetStateProperty.resolveWith<Color>(
+                  (Set<WidgetState> states) =>
+                      states.contains(WidgetState.disabled)
+                          ? subtitleColor
+                          : foreground),
+          iconColor: foreground == null
+              ? null
+              : WidgetStateProperty.resolveWith<Color>(
+                  (Set<WidgetState> states) =>
+                      states.contains(WidgetState.disabled)
+                          ? subtitleColor
+                          : foreground),
+        );
+    final List<ThemeExtension<dynamic>> extensions =
+        List<ThemeExtension<dynamic>>.of(base.extensions.values.where(
+            (ThemeExtension<dynamic> ext) => ext.runtimeType != SkyPalette))
+          ..add(cardPalette);
+    return base.copyWith(
+      brightness: brightness,
+      colorScheme: scheme,
+      extensions: extensions,
+      scaffoldBackgroundColor: surfaceColor,
+      canvasColor: surfaceColor,
+      dividerColor: borderColor,
+      shadowColor: shadowColor,
+      hintColor: subtitleColor,
+      disabledColor: subtitleColor.withValues(alpha: 0.55),
+      unselectedWidgetColor: subtitleColor,
+      secondaryHeaderColor: surfaceColor,
+      focusColor: primaryColor.withValues(alpha: 0.12),
+      hoverColor: primaryColor.withValues(alpha: 0.08),
+      highlightColor: primaryColor.withValues(alpha: 0.12),
+      splashColor: primaryColor.withValues(alpha: 0.16),
+      textTheme: textTheme,
+      primaryTextTheme: textTheme,
+      iconTheme: base.iconTheme.copyWith(color: subtitleColor),
+      primaryIconTheme: base.primaryIconTheme.copyWith(color: bodyColor),
+      filledButtonTheme: FilledButtonThemeData(
+        style: buttonStyle(base.filledButtonTheme.style,
+            background: primaryColor, foreground: onPrimaryColor),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: buttonStyle(base.elevatedButtonTheme.style,
+            background: surfaceColor, foreground: bodyColor),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style:
+            buttonStyle(base.textButtonTheme.style, foreground: primaryColor),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: buttonStyle(base.outlinedButtonTheme.style,
+                foreground: primaryColor)
+            .copyWith(
+          side: WidgetStatePropertyAll<BorderSide>(
+              BorderSide(color: borderColor)),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style:
+            buttonStyle(base.iconButtonTheme.style, foreground: subtitleColor),
+      ),
+      floatingActionButtonTheme: base.floatingActionButtonTheme.copyWith(
+        backgroundColor: primaryColor,
+        foregroundColor: onPrimaryColor,
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style:
+            (base.segmentedButtonTheme.style ?? const ButtonStyle()).copyWith(
+          backgroundColor: WidgetStateProperty.resolveWith<Color>(
+            (Set<WidgetState> states) => states.contains(WidgetState.selected)
+                ? capsuleSelectedColor
+                : surfaceColor,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith<Color>(
+            (Set<WidgetState> states) => states.contains(WidgetState.selected)
+                ? capsuleSelectedTextColor
+                : subtitleColor,
+          ),
+          iconColor: WidgetStateProperty.resolveWith<Color>(
+            (Set<WidgetState> states) => states.contains(WidgetState.selected)
+                ? capsuleSelectedTextColor
+                : subtitleColor,
+          ),
+          side: WidgetStatePropertyAll<BorderSide>(
+              BorderSide(color: borderColor)),
+        ),
+      ),
+      switchTheme: base.switchTheme.copyWith(
+        thumbColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected)
+              ? onPrimaryColor
+              : subtitleColor,
+        ),
+        trackColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected)
+              ? primaryColor
+              : surfaceColor,
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected)
+              ? primaryColor
+              : borderColor,
+        ),
+      ),
+      checkboxTheme: base.checkboxTheme.copyWith(
+        fillColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected)
+              ? primaryColor
+              : AppColors.transparent,
+        ),
+        checkColor: WidgetStatePropertyAll<Color>(onPrimaryColor),
+      ),
+      radioTheme: base.radioTheme.copyWith(
+        fillColor: WidgetStateProperty.resolveWith<Color>(
+          (Set<WidgetState> states) => states.contains(WidgetState.selected)
+              ? primaryColor
+              : subtitleColor,
+        ),
+      ),
+      chipTheme: base.chipTheme.copyWith(
+        backgroundColor: surfaceColor,
+        selectedColor: primaryColor,
+        disabledColor: surfaceColor,
+        labelStyle: base.textTheme.labelLarge?.copyWith(color: bodyColor),
+        secondaryLabelStyle:
+            base.textTheme.labelLarge?.copyWith(color: onPrimaryColor),
+        checkmarkColor: onPrimaryColor,
+        side: BorderSide(color: borderColor),
+        iconTheme: IconThemeData(color: subtitleColor),
+      ),
+      progressIndicatorTheme: base.progressIndicatorTheme.copyWith(
+        color: primaryColor,
+        linearTrackColor: surfaceColor,
+        circularTrackColor: surfaceColor,
+      ),
+      sliderTheme: base.sliderTheme.copyWith(
+        activeTrackColor: primaryColor,
+        thumbColor: primaryColor,
+        inactiveTrackColor: surfaceColor,
+        overlayColor: primaryColor.withValues(alpha: 0.12),
+        valueIndicatorColor: primaryColor,
+        valueIndicatorTextStyle:
+            base.textTheme.labelMedium?.copyWith(color: onPrimaryColor),
+      ),
+      dividerTheme: base.dividerTheme.copyWith(color: borderColor),
+      cardTheme: base.cardTheme.copyWith(
+        color: surfaceColor,
+        shadowColor: shadowColor,
+        surfaceTintColor: AppColors.transparent,
+      ),
+      dialogTheme: base.dialogTheme.copyWith(
+        backgroundColor: surfaceColor,
+        surfaceTintColor: AppColors.transparent,
+        titleTextStyle:
+            base.textTheme.headlineSmall?.copyWith(color: titleColor),
+        contentTextStyle: base.textTheme.bodyMedium?.copyWith(color: bodyColor),
+      ),
+      bottomSheetTheme: base.bottomSheetTheme.copyWith(
+        backgroundColor: surfaceColor,
+        surfaceTintColor: AppColors.transparent,
+      ),
+      snackBarTheme: base.snackBarTheme.copyWith(
+        backgroundColor: capsuleSelectedColor,
+        contentTextStyle: base.textTheme.bodyMedium
+            ?.copyWith(color: capsuleSelectedTextColor),
+        actionTextColor: capsuleSelectedTextColor,
+        closeIconColor: capsuleSelectedTextColor,
+      ),
+      popupMenuTheme: base.popupMenuTheme.copyWith(
+        color: surfaceColor,
+        surfaceTintColor: AppColors.transparent,
+        textStyle: base.textTheme.labelLarge?.copyWith(color: bodyColor),
+        iconColor: subtitleColor,
+      ),
+      listTileTheme: base.listTileTheme.copyWith(
+        textColor: bodyColor,
+        iconColor: subtitleColor,
+        selectedColor: primaryColor,
+        selectedTileColor: primaryColor.withValues(alpha: 0.12),
+      ),
+      inputDecorationTheme: base.inputDecorationTheme.copyWith(
+        fillColor: surfaceColor,
+        labelStyle: base.textTheme.bodyLarge?.copyWith(color: subtitleColor),
+        hintStyle: base.textTheme.bodyLarge?.copyWith(color: subtitleColor),
+        helperStyle: base.textTheme.bodySmall?.copyWith(color: subtitleColor),
+        errorStyle: base.textTheme.bodySmall?.copyWith(color: dangerColor),
+        iconColor: subtitleColor,
+        prefixIconColor: subtitleColor,
+        suffixIconColor: subtitleColor,
+      ),
+      tabBarTheme: base.tabBarTheme.copyWith(
+        labelColor: primaryColor,
+        unselectedLabelColor: subtitleColor,
+        indicatorColor: primaryColor,
+        dividerColor: borderColor,
+      ),
+      appBarTheme: base.appBarTheme.copyWith(
+        backgroundColor: surfaceColor,
+        foregroundColor: titleColor,
+        surfaceTintColor: AppColors.transparent,
+        iconTheme: IconThemeData(color: subtitleColor),
+        titleTextStyle: base.textTheme.titleLarge?.copyWith(color: titleColor),
+      ),
+      badgeTheme: base.badgeTheme.copyWith(
+        backgroundColor: dangerColor,
+        textColor: onDangerColor,
+      ),
+      tooltipTheme: base.tooltipTheme.copyWith(
+        decoration: BoxDecoration(
+          color: capsuleSelectedColor,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+        ),
+        textStyle:
+            base.textTheme.bodySmall?.copyWith(color: capsuleSelectedTextColor),
+      ),
+      expansionTileTheme: base.expansionTileTheme.copyWith(
+        textColor: bodyColor,
+        collapsedTextColor: bodyColor,
+        iconColor: subtitleColor,
+        collapsedIconColor: subtitleColor,
+      ),
+      bannerTheme: base.bannerTheme.copyWith(
+        backgroundColor: surfaceColor,
+        contentTextStyle: base.textTheme.bodyMedium?.copyWith(color: bodyColor),
+      ),
+      drawerTheme: base.drawerTheme.copyWith(
+        backgroundColor: surfaceColor,
+        surfaceTintColor: AppColors.transparent,
+      ),
+    );
+  }
 
   static CardVisualSpec resolve(ResolvedCardStyle style, SkyPalette palette) {
     final CardCustomStyle template =
@@ -461,37 +1001,170 @@ class CardVisualSpec {
             colors: <Color>[fade(c.gradientStart!), fade(c.gradientEnd!)],
           )
         : null;
-    final Color effectiveBackground = gradient == null
-        ? solid
-        : Color.lerp(gradient.colors.first, gradient.colors.last, 0.5)!;
-    // Composite translucent fills over the canvas before judging
-    // darkness, so 毛玻璃 in a dark theme still reads as dark.
-    final Color composited = Color.alphaBlend(
-        effectiveBackground.withValues(
-            alpha: effectiveBackground.a.clamp(0, 1)),
-        palette.background);
-    final bool isDark = composited.computeLuminance() <= 0.45;
+    // Composite translucent fills over the canvas before
+    // judging contrast / darkness, so 毛玻璃 in a dark theme
+    // still reads as dark. Text is judged against BOTH
+    // gradient ends, not the midpoint: the ends are where it
+    // can actually sit.
+    Color composite(Color color, Color over) =>
+        Color.alphaBlend(color.withValues(alpha: color.a.clamp(0, 1)), over);
+    final List<Color> backgrounds = <Color>[
+      for (final Color end in gradient?.colors ?? <Color>[solid])
+        composite(end, palette.background),
+    ];
+    final Color compositedMid =
+        Color.lerp(backgrounds.first, backgrounds.last, 0.5)!;
+    final bool isDark = compositedMid.computeLuminance() <= 0.45;
+    final double tintAlpha = isDark ? 0.22 : 0.14;
 
-    // When the user recolours the background but leaves text
-    // colours to the template, re-derive them from the new
-    // background instead of stranding dark text on a dark fill.
-    Color textColor(Color? explicitColor, Color templateColor,
-        {double soften = 0}) {
-      if (explicitColor != null) return explicitColor;
-      if (!backgroundExplicit) return templateColor;
-      final Color base = readableOn(composited);
-      return soften == 0 ? base : Color.lerp(base, composited, soften)!;
+    // A colour that also sits on its own per-tone badge tint
+    // (tint = the colour at [tintAlpha] over the card) must
+    // pass against that tint too; deriving moves the tint, so
+    // iterate to a fixed point (with a small margin, since
+    // each step shifts the tint toward the text). The card
+    // backgrounds in [bases] are hard requirements: when no
+    // colour can pass bases and tint at once (black-to-white
+    // custom gradient), the base-passing colour wins and the
+    // tint is best-effort. A seed already passing everywhere
+    // is returned untouched.
+    Color ensureTinted(Color seed, List<Color> bases) {
+      Color color = ensureContrast(seed, bases);
+      for (int i = 0; i < 16; i++) {
+        final List<Color> tints = <Color>[
+          for (final Color bg in backgrounds)
+            Color.alphaBlend(color.withValues(alpha: tintAlpha), bg),
+        ];
+        if (_passesAll(color, tints, minTextContrast)) break;
+        final Color next = ensureContrast(
+          color,
+          <Color>[...bases, ...tints],
+          minRatio: minTextContrast + 0.05,
+        );
+        if (next == color || !_passesAll(next, bases, minTextContrast)) {
+          break;
+        }
+        color = next;
+      }
+      return color;
+    }
+
+    // 标题 / 次要 / 延迟： template or explicit seed, kept
+    // exactly when AA on both ends, lightness-derived when a
+    // custom （深）底色 would strand it — including a
+    // materialised template copy whose stored text colour no
+    // longer matches its recoloured background.
+    final Color titleColor =
+        ensureContrast(c.titleColor ?? template.titleColor!, backgrounds);
+    final Color subtitleColor =
+        ensureTinted(c.subtitleColor ?? template.subtitleColor!, backgrounds);
+    Color latencyColor =
+        ensureTinted(c.latencyColor ?? template.latencyColor!, backgrounds);
+
+    // 徽标底： an explicit user fill is kept; a template fill
+    // is kept while title / subtitle / latency all pass on it,
+    // nudged in lightness when only just short (palette
+    // templates' latency on the muted chip), and re-seeded
+    // from the card fill when it belongs to the opposite
+    // brightness (light template chip on a custom dark card),
+    // so badge and nested-surface text never strand.
+    final bool badgeExplicit = explicit.badgeBackgroundColor != null;
+    Color badgeBackgroundColor =
+        c.badgeBackgroundColor ?? template.badgeBackgroundColor!;
+    List<Color> badgeBgsOf(Color badge) => <Color>[
+          for (final Color bg in backgrounds) composite(badge, bg),
+        ];
+    if (!badgeExplicit) {
+      final List<Color> inks = <Color>[titleColor, subtitleColor, latencyColor];
+      final List<Color> seedBgs = badgeBgsOf(badgeBackgroundColor);
+      final bool badgeOk = inks.every((Color ink) => seedBgs
+          .every((Color bg) => contrastRatio(ink, bg) >= minTextContrast));
+      if (!badgeOk) {
+        final Color seedOpaque = composite(badgeBackgroundColor, compositedMid);
+        final Color adjusted = ensureContrast(seedOpaque, inks);
+        final double delta = (HSLColor.fromColor(adjusted).lightness -
+                HSLColor.fromColor(seedOpaque).lightness)
+            .abs();
+        badgeBackgroundColor = delta <= 0.10
+            ? adjusted
+            : ensureContrast(
+                Color.lerp(compositedMid, titleColor, 0.16)!, inks);
+      }
+    }
+    final List<Color> badgeBackgrounds = badgeBgsOf(badgeBackgroundColor);
+
+    // Nested surface: the badge fill, unless an explicit badge
+    // fill would strand title/body text painted on it.
+    final Color surfaceColor = <Color>[titleColor, subtitleColor].every(
+            (Color ink) => badgeBackgrounds
+                .every((Color bg) => contrastRatio(ink, bg) >= minTextContrast))
+        ? badgeBackgroundColor
+        : ensureContrast(composite(badgeBackgroundColor, compositedMid),
+            <Color>[titleColor, subtitleColor]);
+    final List<Color> surfaceBackgrounds = <Color>[
+      for (final Color bg in backgrounds) composite(surfaceColor, bg),
+    ];
+    // Latency text also lands on nested surfaces; with a
+    // template badge fill surface == badge and this is an
+    // exact keep, with an explicit opposite-brightness badge
+    // fill it re-derives against the adjusted surface.
+    latencyColor = ensureTinted(
+        latencyColor, <Color>[...backgrounds, ...surfaceBackgrounds]);
+
+    // Backgrounds every remaining text role must pass: both
+    // card ends and the nested surface, plus the badge fill
+    // when it is the template's (derived compatible above).
+    // An explicit badge fill can be opposite-brightness to the
+    // card, where no single colour is AA on both; badge text
+    // then uses the per-badge derivation (badgeToneColor)
+    // instead of compromising the card-facing colour.
+    final List<Color> textBackgrounds = <Color>[
+      ...backgrounds,
+      ...surfaceBackgrounds,
+      if (!badgeExplicit) ...badgeBackgrounds,
+    ];
+
+    // 主色 / 状态色 / 强调文字： app-palette seeds re-derived
+    // against this card (both ends + surface/badge + own badge
+    // tint for the tone colours), kept exact when they already
+    // pass — the common case for an appearance matching the
+    // app theme.
+    final Color primaryColor =
+        ensureContrast(palette.primarySolid, textBackgrounds);
+    final Color successColor = ensureTinted(palette.success, textBackgrounds);
+    final Color warningColor = ensureTinted(palette.warning, textBackgrounds);
+    final Color dangerColor = ensureTinted(palette.danger, textBackgrounds);
+    final Color accentTextColor = ensureTinted(
+        c.accentBarColor ?? template.accentBarColor!, textBackgrounds);
+
+    // Primary gradient stops follow the same rule, and the
+    // paired label colour must pass on the solid and every
+    // stop; if the stops span too much luminance for one label
+    // colour, they flatten to the solid primary.
+    List<Color> gradientStops = <Color>[
+      ensureContrast(palette.primaryGradientStart, textBackgrounds),
+      ensureContrast(palette.primaryGradientMid, textBackgrounds),
+      ensureContrast(palette.primaryGradientEnd, textBackgrounds),
+    ];
+    Color onPrimaryColor = ensureContrast(
+        palette.onPrimary, <Color>[primaryColor, ...gradientStops]);
+    if (<Color>[
+      primaryColor,
+      ...gradientStops
+    ].any((Color bg) => contrastRatio(onPrimaryColor, bg) < minTextContrast)) {
+      gradientStops = <Color>[primaryColor, primaryColor, primaryColor];
+      onPrimaryColor = ensureContrast(palette.onPrimary, <Color>[primaryColor]);
     }
 
     final double fontScale = c.fontScale ?? 1;
     return CardVisualSpec(
       backgroundColor: solid,
       gradient: gradient,
+      backgrounds: List<Color>.unmodifiable(backgrounds),
       cornerRadius: c.cornerRadius ?? AppRadius.card,
       borderColor: explicit.borderColor ??
           (backgroundExplicit
-              ? readableOn(composited).withValues(alpha: 0.18)
-              : c.borderColor ?? template.borderColor!),
+              ? titleColor.withValues(alpha: 0.18)
+              : template.borderColor!),
       borderWidth: c.borderWidth ?? 1,
       borderRainbow: c.borderRainbow ?? false,
       shadowStrength: c.shadowStrength ?? 0.45,
@@ -500,18 +1173,36 @@ class CardVisualSpec {
       showAccentBar: c.showAccentBar ?? false,
       accentBarColor: c.accentBarColor ?? template.accentBarColor!,
       accentBarWidth: c.accentBarWidth ?? 4,
-      titleColor: textColor(explicit.titleColor, template.titleColor!),
+      titleColor: titleColor,
       titleFontSize: (c.titleFontSize ?? AppType.title) * fontScale,
-      subtitleColor: textColor(explicit.subtitleColor, template.subtitleColor!,
-          soften: 0.35),
+      bodyColor: titleColor,
+      subtitleColor: subtitleColor,
       subtitleFontSize: (c.subtitleFontSize ?? AppType.bodySmall) * fontScale,
-      latencyColor: textColor(explicit.latencyColor, template.latencyColor!,
-          soften: 0.15),
+      latencyColor: latencyColor,
       latencyFontSize: (c.latencyFontSize ?? AppType.bodyCompact) * fontScale,
+      primaryColor: primaryColor,
+      onPrimaryColor: onPrimaryColor,
+      primaryGradientStart: gradientStops[0],
+      primaryGradientMid: gradientStops[1],
+      primaryGradientEnd: gradientStops[2],
+      accentTextColor: accentTextColor,
+      onAccentColor: ensureContrast(palette.onAccent, <Color>[latencyColor]),
+      successColor: successColor,
+      warningColor: warningColor,
+      dangerColor: dangerColor,
+      onDangerColor: ensureContrast(AppColors.white, <Color>[dangerColor]),
       badgeShape: c.badgeShape ?? CardBadgeShape.pill,
-      badgeBackgroundColor:
-          c.badgeBackgroundColor ?? template.badgeBackgroundColor!,
-      badgeBackgroundExplicit: explicit.badgeBackgroundColor != null,
+      badgeBackgroundColor: badgeBackgroundColor,
+      badgeBackgrounds: List<Color>.unmodifiable(badgeBackgrounds),
+      badgeBackgroundExplicit: badgeExplicit,
+      badgeForegroundColor: ensureContrast(subtitleColor, badgeBackgrounds),
+      badgeLatencyColor: ensureContrast(latencyColor, badgeBackgrounds),
+      surfaceColor: surfaceColor,
+      capsuleSelectedColor: titleColor,
+      capsuleSelectedTextColor:
+          ensureContrast(palette.capsuleSelectedText, <Color>[titleColor]),
+      shadowColor: (isDark ? AppColors.black : const Color(0xFF3C2814))
+          .withValues(alpha: 0.35),
       density: c.density ?? CardDensity.standard,
       lineSpacing: c.lineSpacing ?? 1.35,
       fontScale: fontScale,
@@ -753,17 +1444,12 @@ class CardInfoView extends StatelessWidget {
   String _label(BuildContext context, CardInfoItem item) =>
       item.label ?? context.pick(item.field.label, item.field.labelEn);
 
-  Color _toneColor(
-      BuildContext context, CardVisualSpec visual, CardInfoTone tone) {
-    final SkyPalette palette = context.palette;
-    return switch (tone) {
-      CardInfoTone.neutral => visual.subtitleColor,
-      CardInfoTone.success => palette.success,
-      CardInfoTone.warning => palette.warning,
-      CardInfoTone.danger => palette.danger,
-      CardInfoTone.accent => visual.accentBarColor,
-    };
-  }
+  // Tone colours come from the spec (derived against this
+  // card's background), never the app palette: palette status
+  // colours are tuned for the app canvas, not for a dark
+  // appearance in the light theme or a light one in the dark.
+  Color _toneColor(CardVisualSpec visual, CardInfoTone tone) =>
+      visual.toneColor(tone);
 
   TextStyle _valueStyle(
       BuildContext context, CardVisualSpec visual, CardInfoItem item,
@@ -781,8 +1467,8 @@ class CardInfoView extends StatelessWidget {
       color: isLatency
           ? visual.latencyColor
           : (item.tone == CardInfoTone.neutral
-              ? visual.titleColor
-              : _toneColor(context, visual, item.tone)),
+              ? visual.bodyColor
+              : _toneColor(visual, item.tone)),
       fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
   }
@@ -919,25 +1605,21 @@ class CardInfoBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final SkyPalette palette = context.palette;
-    final Color toneColor = switch (tone) {
-      CardInfoTone.neutral => spec.subtitleColor,
-      CardInfoTone.success => palette.success,
-      CardInfoTone.warning => palette.warning,
-      CardInfoTone.danger => palette.danger,
-      CardInfoTone.accent => spec.accentBarColor,
-    };
+    // Spec colours only: every foreground below was derived
+    // against the fill it lands on (card ends for outline,
+    // badge fill for explicit, own tint otherwise).
+    final Color toneColor = spec.toneColor(tone);
     final bool outline = spec.badgeShape == CardBadgeShape.outline;
     final Color fill = outline
         ? AppColors.transparent
         : (spec.badgeBackgroundExplicit
             ? spec.badgeBackgroundColor
-            : toneColor.withValues(alpha: spec.isDark ? 0.22 : 0.14));
-    final Color foreground = isLatency
-        ? spec.latencyColor
-        : (spec.badgeBackgroundExplicit && !outline
-            ? CardVisualSpec.readableOn(spec.badgeBackgroundColor)
-            : toneColor);
+            : toneColor.withValues(alpha: spec.badgeTintAlpha));
+    final Color foreground = outline
+        ? (isLatency ? spec.latencyColor : toneColor)
+        : spec.badgeBackgroundExplicit
+            ? (isLatency ? spec.badgeLatencyColor : spec.badgeToneColor(tone))
+            : (isLatency ? spec.latencyColor : toneColor);
     final double height = 26 * spec.fontScale;
     return Container(
       constraints: BoxConstraints(minHeight: height),
@@ -1324,36 +2006,25 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       ),
     );
 
-    // Nested content inherits the card's text/icon colours so a
-    // dark template never strands dark child text.
-    // Nested content inherits the card's text/icon colours so a
-    // dark template never strands dark child text: the palette
-    // roles existing widgets read (textPrimary/Secondary/Muted,
-    // border, muted surfaces) are remapped onto the card spec.
-    final SkyPalette cardPalette = context.palette.copyWith(
-      textPrimary: spec.titleColor,
-      textSecondary: spec.subtitleColor,
-      textMuted: spec.subtitleColor,
-      border: spec.borderColor,
-      borderStrong: spec.borderColor,
-      surface: spec.badgeBackgroundColor,
-      backgroundRaised: spec.badgeBackgroundColor,
-      capsuleTrack: spec.badgeBackgroundColor,
-      surfaceMuted: spec.badgeBackgroundColor,
-      surfaceElevated: spec.badgeBackgroundColor,
-      accentCyan: spec.latencyColor,
-    );
+    // The whole card subtree — header, summary, info items,
+    // child, footer, trailing controls — inherits the card's
+    // resolved colours: every palette role plus the Material
+    // colour scheme / text / icon / component themes are
+    // remapped onto the spec (see CardVisualSpec.cardTheme),
+    // and the default text / icon styles carry body /
+    // secondary ink. Nothing inside the card may read the app
+    // palette's text colours, so a dark appearance in the
+    // light app theme (or a light one in the dark theme, or a
+    // custom dark fill) never strands dark-on-dark content.
     content = Theme(
-      data: Theme.of(context).copyWith(
-        extensions: <ThemeExtension<dynamic>>[cardPalette],
-      ),
+      data: spec.cardTheme(Theme.of(context)),
       child: DefaultTextStyle.merge(
         style: TextStyle(
           fontFamily: AppFonts.ui,
           fontFamilyFallback: AppFonts.uiFallback,
           fontSize: AppType.body * spec.fontScale,
           height: spec.lineSpacing,
-          color: spec.titleColor,
+          color: spec.bodyColor,
         ),
         child: IconTheme.merge(
           data: IconThemeData(color: spec.subtitleColor),
@@ -1575,7 +2246,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                         fontFamilyFallback: AppFonts.uiFallback,
                         fontSize: AppType.caption * spec.fontScale,
                         fontWeight: FontWeight.w700,
-                        color: spec.subtitleColor,
+                        color: spec.badgeForegroundColor,
                       ),
                     ),
                   ),
@@ -1583,7 +2254,8 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                   turns: _isExpanded ? 0.5 : 0,
                   duration: AppMotion.effective(context, AppMotion.quick),
                   child: Icon(Icons.keyboard_arrow_down,
-                      size: 18 * spec.fontScale, color: spec.subtitleColor),
+                      size: 18 * spec.fontScale,
+                      color: spec.badgeForegroundColor),
                 ),
               ],
             ),

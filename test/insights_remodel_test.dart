@@ -47,6 +47,14 @@ void main() {
       ),
     ));
     await tester.pump();
+    // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+      await tester.pump();
+    }
     // Deleted cards stay gone; direct row is colour-labelled.
     expect(find.text('现在怎么样'), findsNothing);
     expect(find.text('流量历史'), findsNothing);
@@ -77,6 +85,14 @@ void main() {
       home: Scaffold(body: InsightsPage(engine: engine)),
     ));
     await tester.pump();
+    // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+      await tester.pump();
+    }
     // Traffic default: zeta first.
     expect(tester.getTopLeft(find.text('zeta.example.com')).dy,
         lessThan(tester.getTopLeft(find.text('alpha.example.com')).dy));

@@ -1781,8 +1781,10 @@ class _DashboardPageState extends State<DashboardPage>
                   ),
                   child: Text(
                     errors > 99 ? '99+' : '$errors',
-                    style: const TextStyle(
-                      color: AppColors.white,
+                    style: TextStyle(
+                      // Paired with the danger fill (onError is
+                      // re-derived inside cards along with danger).
+                      color: Theme.of(context).colorScheme.onError,
                       fontSize: AppType.micro,
                       fontWeight: FontWeight.w700,
                     ),
@@ -2135,6 +2137,13 @@ class _DashboardPageState extends State<DashboardPage>
     final bool hasResidue = residuePreview?.hasResidue ?? false;
     ModifiedTemplateRuleChoice residueChoice =
         ModifiedTemplateRuleChoice.keepAsUser;
+    // Subscription rules/groups: ask retain (remembered
+    // preselect) / stash together / clear, in the same
+    // confirmation dialog.
+    final ({int rules, int pools}) subCounts =
+        engine.profile.subscriptionAssetCountsExcluding(null);
+    final bool hasSubAssets = subCounts.rules > 0 || subCounts.pools > 0;
+    SubscriptionAssetChoice subChoice = engine.subscriptionAssetChoice;
     // Leaving the rules profile discards its in-place edits when the
     // preset is reloaded later; the engine keeps a snapshot, but ask
     // first so nobody loses a tuned profile by tapping a segment.
@@ -2142,7 +2151,8 @@ class _DashboardPageState extends State<DashboardPage>
         !_modePresetIds.values.contains(engine.profile.id);
     if (((_mode == _Mode.rules || customProfile) &&
             !engine.activeIsUserScene) ||
-        hasResidue) {
+        hasResidue ||
+        hasSubAssets) {
       final bool? ok = await showDialog<bool>(
         context: context,
         builder: (BuildContext dialogContext) => AlertDialog(
@@ -2166,6 +2176,16 @@ class _DashboardPageState extends State<DashboardPage>
                         residueChoice = choice,
                   ),
                 ],
+                if (hasSubAssets) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  SubscriptionAssetNotice(
+                    ruleCount: subCounts.rules,
+                    poolCount: subCounts.pools,
+                    initialChoice: subChoice,
+                    onChoiceChanged: (SubscriptionAssetChoice choice) =>
+                        subChoice = choice,
+                  ),
+                ],
               ],
             ),
           ),
@@ -2186,15 +2206,22 @@ class _DashboardPageState extends State<DashboardPage>
       );
       if (ok != true || !mounted) return;
     }
-    engine.selectPreset(
+    final bool applied = engine.selectPreset(
       targetPresetId,
       modifiedRules: residueChoice.coreChoice,
+      subscriptionAssets: hasSubAssets ? subChoice : null,
     );
     if (!mounted) return;
-    showSkySnackBar(
+    if (!applied) {
+      showSkySnackBar(context, '模式切换失败，请重试');
+      return;
+    }
+    final int undoToken = engine.switchUndoToken;
+    showSkyUndoSnackBar(
       context,
       '已切换到${_modeLabels[next]}模式'
       '${connected ? '，配置热重载中' : '，下次连接生效'}',
+      onUndo: () => engine.undoLastTemplateSwitch(undoToken),
     );
   }
 

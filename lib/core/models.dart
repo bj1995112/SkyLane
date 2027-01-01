@@ -1316,6 +1316,13 @@ class ExitPool {
   /// template (see [sourceTemplateId]).
   bool get isTemplateSourced => sourceTemplateId != null;
 
+  /// Whether this pool is a subscription-imported group
+  /// (see [sourceSubscriptionId]). A rule's dedicated clone
+  /// deliberately does not carry the marker: it follows its
+  /// rule's classification instead.
+  bool get isSubscriptionSourced =>
+      (sourceSubscriptionId ?? '').trim().isNotEmpty;
+
   /// Template-sourced and never edited since: scene switches
   /// may cancel / stash it with its rule.
   bool get isUnmodifiedTemplatePool =>
@@ -1998,6 +2005,7 @@ class FlowPolicy {
     this.fallbackDirect = false,
     this.sourceTemplateId,
     this.sourceModified = false,
+    this.sourceSubscriptionId,
     this.sharedExit = false,
   }) : chainHops = List<ChainHop>.unmodifiable(
           chainHops ??
@@ -2137,6 +2145,17 @@ class FlowPolicy {
   /// it came from. Meaningless (false) for user rules.
   final bool sourceModified;
 
+  /// Subscription this rule was imported from (strategy /
+  /// template import), null for built-in template rules and
+  /// rules the user created or copied. Stock rules saved
+  /// before this marker existed load as null and count as
+  /// self-built unless a provable source (the subscription
+  /// template / merge base containing this rule id, an
+  /// `imported-policy-*` id inside that template, or the
+  /// applied `sub-template-<id>` profile) backfills it —
+  /// never guessed from the rule name or conditions.
+  final String? sourceSubscriptionId;
+
   /// Explicitly shares [poolId] with other rules/final instead
   /// of owning a dedicated clone. Migration must not split it.
   final bool sharedExit;
@@ -2144,6 +2163,18 @@ class FlowPolicy {
   /// Whether this rule was stamped by applying a built-in
   /// template (see [sourceTemplateId]).
   bool get isTemplateSourced => sourceTemplateId != null;
+
+  /// Whether this rule came from a subscription import
+  /// (see [sourceSubscriptionId]).
+  bool get isSubscriptionSourced =>
+      (sourceSubscriptionId ?? '').trim().isNotEmpty;
+
+  /// The user's own rule: created from scratch or copied
+  /// from a template / subscription rule (a copy strips
+  /// both source markers). Self-built rules are never
+  /// stashed or cleared by a template switch.
+  bool get isSelfBuiltRule =>
+      sourceTemplateId == null && !isSubscriptionSourced;
 
   /// Template-sourced and never edited since: a scene switch
   /// to a template without this rule cancels it (dedicated
@@ -2179,6 +2210,8 @@ class FlowPolicy {
     String? sourceTemplateId,
     bool clearSourceTemplateId = false,
     bool? sourceModified,
+    String? sourceSubscriptionId,
+    bool clearSourceSubscriptionId = false,
     bool? sharedExit,
   }) {
     // Legacy single-front params replace the whole chain with
@@ -2233,6 +2266,9 @@ class FlowPolicy {
       sourceModified: clearSourceTemplateId
           ? false
           : (sourceModified ?? this.sourceModified),
+      sourceSubscriptionId: clearSourceSubscriptionId
+          ? null
+          : (sourceSubscriptionId ?? this.sourceSubscriptionId),
       sharedExit: sharedExit ?? this.sharedExit,
     );
   }
@@ -2260,6 +2296,8 @@ class FlowPolicy {
         // old JSON without the keys loads as a user rule.
         if (sourceTemplateId != null) 'sourceTemplateId': sourceTemplateId,
         if (sourceModified) 'sourceModified': true,
+        if (sourceSubscriptionId != null)
+          'sourceSubscriptionId': sourceSubscriptionId,
         if (sharedExit) 'sharedExit': true,
       };
 
@@ -2285,6 +2323,7 @@ class FlowPolicy {
         fallbackDirect: _bool(json['fallbackDirect']),
         sourceTemplateId: _strOrNull(json['sourceTemplateId']),
         sourceModified: _bool(json['sourceModified']),
+        sourceSubscriptionId: _strOrNull(json['sourceSubscriptionId']),
         sharedExit: _bool(json['sharedExit']),
         priority:
             json['priority'] is num ? (json['priority'] as num).toInt() : 0,
@@ -2995,6 +3034,8 @@ class RoutingProfile {
     this.preservedFinalPoolId,
     Map<String, ExitPool>? preservedBuiltinPools,
     Map<String, ExitPool>? preservedScenePools,
+    List<FlowPolicy>? preservedSubscriptionPolicies,
+    Map<String, ExitPool>? preservedSubscriptionPools,
     List<String>? loadPoolIdRepairs,
   })  : loadPoolIdRepairs = loadPoolIdRepairs ?? const <String>[],
         policies = policies ?? <FlowPolicy>[],
@@ -3044,7 +3085,11 @@ class RoutingProfile {
         preservedPolicyBindings =
             preservedPolicyBindings ?? <String, PolicyPoolBinding>{},
         preservedBuiltinPools = preservedBuiltinPools ?? <String, ExitPool>{},
-        preservedScenePools = preservedScenePools ?? <String, ExitPool>{};
+        preservedScenePools = preservedScenePools ?? <String, ExitPool>{},
+        preservedSubscriptionPolicies =
+            preservedSubscriptionPolicies ?? <FlowPolicy>[],
+        preservedSubscriptionPools =
+            preservedSubscriptionPools ?? <String, ExitPool>{};
 
   final String id;
   final String name;
@@ -3142,6 +3187,23 @@ class RoutingProfile {
   /// profiles saved before source marking existed.
   final Map<String, ExitPool> preservedScenePools;
 
+  /// Subscription rules put away by a template switch
+  /// （一起收起）: not live — absent from [policies], so they
+  /// neither match, show in the rule table, nor compile —
+  /// but still subscription assets (their
+  /// [FlowPolicy.sourceSubscriptionId] is kept), restored
+  /// live automatically when that subscription's template
+  /// is applied again. Empty unless the user chose to stash
+  /// on a switch.
+  final List<FlowPolicy> preservedSubscriptionPolicies;
+
+  /// Pools put away with [preservedSubscriptionPolicies]:
+  /// subscription groups and those rules' dedicated pools,
+  /// keyed by pool id. A subscription group a self-built
+  /// rule still references is NOT stashed (it stays live);
+  /// see [resolveSubscriptionAssetsOnSwitch].
+  final Map<String, ExitPool> preservedSubscriptionPools;
+
   /// Pool-id repairs [RoutingProfile.fromJson] had to make
   /// while loading this profile (duplicate/empty pool ids
   /// re-keyed, preserved-pool key/id mismatches fixed), one
@@ -3170,7 +3232,9 @@ class RoutingProfile {
       poolById(id) ??
       (id == null
           ? null
-          : preservedBuiltinPools[id] ?? preservedScenePools[id]);
+          : preservedBuiltinPools[id] ??
+              preservedScenePools[id] ??
+              preservedSubscriptionPools[id]);
 
   /// Whether [poolId] is a stashed preset template (not live).
   bool isPreservedTemplatePool(String? poolId) =>
@@ -3184,6 +3248,85 @@ class RoutingProfile {
       poolId != null &&
       poolById(poolId) == null &&
       preservedScenePools.containsKey(poolId);
+
+  /// Whether [poolId] is a pool stashed with the subscription
+  /// rules (not live, not shown, not probed).
+  bool isPreservedSubscriptionPool(String? poolId) =>
+      poolId != null &&
+      poolById(poolId) == null &&
+      preservedSubscriptionPools.containsKey(poolId);
+
+  /// Live subscription rules in this profile.
+  List<FlowPolicy> get subscriptionPolicies => <FlowPolicy>[
+        for (final FlowPolicy policy in policies)
+          if (policy.isSubscriptionSourced) policy
+      ];
+
+  /// Live subscription groups in this profile. Built-in
+  /// pools never count, even if corrupt data stamped one,
+  /// and a rule's dedicated clone follows its rule instead
+  /// of counting as a group.
+  List<ExitPool> get subscriptionPools => <ExitPool>[
+        for (final ExitPool pool in pools)
+          if (pool.isSubscriptionSourced &&
+              !pool.isDedicatedPool &&
+              !isReservedBuiltinPoolId(pool.id))
+            pool,
+      ];
+
+  /// Subscription rules live + stashed (stashed assets are
+  /// still subscription assets), de-duplicated by id.
+  int get subscriptionRuleCount => <String>{
+        for (final FlowPolicy policy in subscriptionPolicies) policy.id,
+        for (final FlowPolicy policy in preservedSubscriptionPolicies)
+          if (policy.isSubscriptionSourced) policy.id,
+      }.length;
+
+  /// Subscription groups live + stashed, de-duplicated by id.
+  int get subscriptionPoolCount => <String>{
+        for (final ExitPool pool in subscriptionPools) pool.id,
+        for (final ExitPool pool in preservedSubscriptionPools.values)
+          if (pool.isSubscriptionSourced &&
+              !pool.isDedicatedPool &&
+              !isReservedBuiltinPoolId(pool.id))
+            pool.id,
+      }.length;
+
+  /// Whether any subscription rule/group exists, live or
+  /// stashed — the switch prompt asks only then.
+  bool get hasSubscriptionAssets =>
+      subscriptionRuleCount > 0 || subscriptionPoolCount > 0;
+
+  /// Subscription rule/group counts a switch to
+  /// [targetSubscriptionId]'s template must ask about:
+  /// every subscription asset except that subscription's
+  /// own (its live assets stay, its stashed assets restore
+  /// automatically). Live and stashed both count.
+  ({int rules, int pools}) subscriptionAssetCountsExcluding(
+    String? targetSubscriptionId,
+  ) {
+    final Set<String> ruleIds = <String>{
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...policies,
+        ...preservedSubscriptionPolicies,
+      ])
+        if (policy.isSubscriptionSourced &&
+            policy.sourceSubscriptionId != targetSubscriptionId)
+          policy.id,
+    };
+    final Set<String> poolIds = <String>{
+      for (final ExitPool pool in <ExitPool>[
+        ...pools,
+        ...preservedSubscriptionPools.values,
+      ])
+        if (pool.isSubscriptionSourced &&
+            !pool.isDedicatedPool &&
+            !isReservedBuiltinPoolId(pool.id) &&
+            pool.sourceSubscriptionId != targetSubscriptionId)
+          pool.id,
+    };
+    return (rules: ruleIds.length, pools: poolIds.length);
+  }
 
   /// The stashed dedicated pool of rule [policyId], if any:
   /// the pool a returning scene restores instead of cloning.
@@ -3236,7 +3379,7 @@ class RoutingProfile {
             binding.poolId,
             binding.fallbackPoolId,
             for (final ChainHop hop in binding.chainHops) hop.poolId,
-          ].whereType<String>(),
+          ].whereType<String>()
       };
 
   /// Every pool id any wiring references, live or stashed:
@@ -3299,7 +3442,8 @@ class RoutingProfile {
     final Set<String> drop = unusedPools.map((ExitPool p) => p.id).toSet();
     if (drop.isEmpty) return this;
     return copyWith(
-        pools: pools.where((ExitPool p) => !drop.contains(p.id)).toList());
+      pools: pools.where((ExitPool p) => !drop.contains(p.id)).toList(),
+    );
   }
 
   /// Auto-cleanup after an edit: shared pools that *became*
@@ -3315,6 +3459,7 @@ class RoutingProfile {
           pool.id,
     };
     if (drop.isEmpty) return this;
+
     return copyWith(
         pools: pools.where((ExitPool p) => !drop.contains(p.id)).toList());
   }
@@ -3492,6 +3637,8 @@ class RoutingProfile {
     bool clearPreservedFinalPoolId = false,
     Map<String, ExitPool>? preservedBuiltinPools,
     Map<String, ExitPool>? preservedScenePools,
+    List<FlowPolicy>? preservedSubscriptionPolicies,
+    Map<String, ExitPool>? preservedSubscriptionPools,
   }) {
     // Legacy template writes upsert/remove the `custom` library
     // entry; an explicit library list always wins.
@@ -3550,6 +3697,10 @@ class RoutingProfile {
           Map<String, ExitPool>.of(this.preservedBuiltinPools),
       preservedScenePools: preservedScenePools ??
           Map<String, ExitPool>.of(this.preservedScenePools),
+      preservedSubscriptionPolicies: preservedSubscriptionPolicies ??
+          List<FlowPolicy>.of(this.preservedSubscriptionPolicies),
+      preservedSubscriptionPools: preservedSubscriptionPools ??
+          Map<String, ExitPool>.of(this.preservedSubscriptionPools),
       loadPoolIdRepairs: loadPoolIdRepairs,
     );
   }
@@ -3600,6 +3751,16 @@ class RoutingProfile {
                 in preservedScenePools.entries)
               e.key: e.value.toJson(),
           },
+        if (preservedSubscriptionPolicies.isNotEmpty)
+          'preservedSubscriptionPolicies': preservedSubscriptionPolicies
+              .map((FlowPolicy p) => p.toJson())
+              .toList(),
+        if (preservedSubscriptionPools.isNotEmpty)
+          'preservedSubscriptionPools': <String, dynamic>{
+            for (final MapEntry<String, ExitPool> e
+                in preservedSubscriptionPools.entries)
+              e.key: e.value.toJson(),
+          },
       };
 
   factory RoutingProfile.fromJson(Map<String, dynamic> json) {
@@ -3647,6 +3808,27 @@ class RoutingProfile {
                     ),
               }
             : <String, ExitPool>{};
+    final Map<String, ExitPool> preservedSubscriptionPools =
+        json['preservedSubscriptionPools'] is Map
+            ? <String, ExitPool>{
+                for (final MapEntry<dynamic, dynamic> e
+                    in (json['preservedSubscriptionPools'] as Map).entries)
+                  if (e.value is Map)
+                    e.key.toString(): _preservedPoolWithKeyId(
+                      e.key.toString(),
+                      ExitPool.fromJson(_map(e.value)),
+                      poolIdRepairs,
+                    ),
+              }
+            : <String, ExitPool>{};
+    final List<FlowPolicy> preservedSubscriptionPolicies =
+        (json['preservedSubscriptionPolicies'] is List)
+            ? (json['preservedSubscriptionPolicies'] as List)
+                .whereType<Map>()
+                .map((e) => FlowPolicy.fromJson(_map(e)))
+                .where((FlowPolicy policy) => policy.id.isNotEmpty)
+                .toList()
+            : <FlowPolicy>[];
     // Dedicated-pool migration (see migrateProfileSimpleGroups):
     // every pool-bound rule is rebound to its own dedicated pool
     // cloned from the pool it bound, a manual pin becomes a
@@ -3743,6 +3925,8 @@ class RoutingProfile {
       preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
       preservedBuiltinPools: preservedBuiltinPools,
       preservedScenePools: preservedScenePools,
+      preservedSubscriptionPolicies: preservedSubscriptionPolicies,
+      preservedSubscriptionPools: preservedSubscriptionPools,
       loadPoolIdRepairs: poolIdRepairs,
     );
     // Stock convergence: templates migration just unreferenced
@@ -3809,7 +3993,7 @@ String uniqueDedicatedPoolName(
     for (final ExitPool pool in existingPools)
       if (pool.id != excludePoolId) normalizedPoolName(pool.name),
     for (final String name in kReservedBuiltinPoolNames.values)
-      normalizedPoolName(name),
+      normalizedPoolName(name)
   };
   final String trimmed = ruleName.trim();
   final String baseName = trimmed.isEmpty ? '规则' : trimmed;
@@ -3855,7 +4039,7 @@ ExitPool clonePoolForRule({
   final SelectorType mode = selectorType ?? template.selectorType;
   final String name = uniqueDedicatedPoolName(ruleName, existingPools);
   final Set<String> takenIds = <String>{
-    for (final ExitPool pool in existingPools) pool.id,
+    for (final ExitPool pool in existingPools) pool.id
   };
   final String safeRuleId = ruleId.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-');
   String id = 'pool-rule-$safeRuleId';
@@ -3928,7 +4112,7 @@ RoutingProfile removePolicyWithDedicatedPool(
         binding.poolId,
         binding.fallbackPoolId,
         for (final ChainHop hop in binding.chainHops) hop.poolId,
-      ].whereType<String>(),
+      ].whereType<String>()
   };
   return profile.copyWith(
     policies: policies,
@@ -3984,8 +4168,7 @@ RoutingProfile pruneDedicatedPoolResidue(
         // being cleaned, not a reason to keep the pool; its
         // fallback / hops are real wiring and do keep it.
         if (p.id != policyId) p.poolId,
-        p.fallbackPoolId,
-        ...p.hopPoolIds,
+        p.fallbackPoolId, ...p.hopPoolIds,
       ].whereType<String>(),
   };
   bool isCurrentExit(ExitPool pool) =>
@@ -4016,12 +4199,12 @@ RoutingProfile pruneDedicatedPoolResidue(
     preservedBuiltinPools: <String, ExitPool>{
       for (final MapEntry<String, ExitPool> e
           in profile.preservedBuiltinPools.entries)
-        if (!removed.contains(e.key)) e.key: e.value,
+        if (!removed.contains(e.key)) e.key: e.value
     },
     preservedScenePools: <String, ExitPool>{
       for (final MapEntry<String, ExitPool> e
           in profile.preservedScenePools.entries)
-        if (!removed.contains(e.key)) e.key: e.value,
+        if (!removed.contains(e.key)) e.key: e.value
     },
   );
 }
@@ -4042,8 +4225,9 @@ RoutingProfile pruneDedicatedPoolResidue(
   String policyId, {
   required String newPolicyId,
 }) {
-  final int index =
-      profile.policies.indexWhere((FlowPolicy p) => p.id == policyId);
+  final int index = profile.policies.indexWhere(
+    (FlowPolicy p) => p.id == policyId,
+  );
   if (index < 0) return null;
   final FlowPolicy source = profile.policies[index];
   final Set<String> takenNames =
@@ -4123,9 +4307,8 @@ RoutingProfile pruneDedicatedPoolResidue(
     ..insert(index + 1, copy);
   return (
     profile: profile.copyWith(
-      policies: renumberPolicyPriorities(policies),
-      pools: <ExitPool>[...profile.pools, if (clone != null) clone],
-    ),
+        policies: renumberPolicyPriorities(policies),
+        pools: <ExitPool>[...profile.pools, if (clone != null) clone]),
     policy: copy,
   );
 }
@@ -4182,14 +4365,12 @@ RoutingProfile pruneDedicatedPoolResidue(
 /// (or carries a direct pin), and re-running returns the
 /// input lists themselves when nothing changed.
 ({List<FlowPolicy> policies, List<ExitPool> pools}) migrateSimpleGroupPolicies(
-  List<FlowPolicy> policies,
-  List<ExitPool> pools, {
-  Set<String> missingSelectorPolicyIds = const <String>{},
-  String? finalPoolId,
-  Map<String, ExitPool> preservedPools = const <String, ExitPool>{},
-  Set<String> preservedReferencedPoolIds = const <String>{},
-  Iterable<ExitPool> reservedNamePools = const <ExitPool>[],
-}) {
+    List<FlowPolicy> policies, List<ExitPool> pools,
+    {Set<String> missingSelectorPolicyIds = const <String>{},
+    String? finalPoolId,
+    Map<String, ExitPool> preservedPools = const <String, ExitPool>{},
+    Set<String> preservedReferencedPoolIds = const <String>{},
+    Iterable<ExitPool> reservedNamePools = const <ExitPool>[]}) {
   // A rule bound to a stashed preset template (it exited the
   // live list as a clone source) still clones that template:
   // the stash is a definition source here, never an output
@@ -4217,7 +4398,7 @@ RoutingProfile pruneDedicatedPoolResidue(
         p.poolId,
         p.fallbackPoolId,
         ...p.hopPoolIds,
-      ].whereType<String>(),
+      ].whereType<String>()
   };
   // Stashed pool names stay reserved: a clone / rename must
   // not take a name a scene switch later restores live.
@@ -4234,11 +4415,15 @@ RoutingProfile pruneDedicatedPoolResidue(
   // Stable once converged, so migration stays idempotent.
   void syncDedicatedName(ExitPool pool, String ruleName) {
     if (pool.customName) return;
-    final String name = uniqueDedicatedPoolName(ruleName, namingPools(),
-        excludePoolId: pool.id);
+    final String name = uniqueDedicatedPoolName(
+      ruleName,
+      namingPools(),
+      excludePoolId: pool.id,
+    );
     if (name == pool.name) return;
-    final int index =
-        outPools.indexWhere((ExitPool candidate) => candidate.id == pool.id);
+    final int index = outPools.indexWhere(
+      (ExitPool candidate) => candidate.id == pool.id,
+    );
     if (index < 0) return;
     outPools[index] = pool.copyWithIdentity(name: name);
     changed = true;
@@ -4247,8 +4432,11 @@ RoutingProfile pruneDedicatedPoolResidue(
   // Exit-kind invariant, enforced on every migrated binding:
   // sharedExit is true only for a route rule truly sharing a
   // non-dedicated pool; a dedicated binding always clears it.
-  FlowPolicy poolBound(FlowPolicy policy, String poolId,
-      {bool sharedExit = false}) {
+  FlowPolicy poolBound(
+    FlowPolicy policy,
+    String poolId, {
+    bool sharedExit = false,
+  }) {
     if (policy.poolId == poolId &&
         policy.selectorType == SelectorType.auto &&
         policy.selectedNodeId == null &&
@@ -4330,11 +4518,13 @@ RoutingProfile pruneDedicatedPoolResidue(
           foldLegacyMode && policy.selectorType == SelectorType.manual,
     );
     final ExitPool? existingDedicated = outPools
-        .where((ExitPool candidate) =>
-            isDedicatedPoolForRule(candidate, policy.id) &&
-            candidate.id != pool.id &&
-            !claimedDedicated.contains(candidate.id) &&
-            !otherReferences.contains(candidate.id))
+        .where(
+          (ExitPool candidate) =>
+              isDedicatedPoolForRule(candidate, policy.id) &&
+              candidate.id != pool.id &&
+              !claimedDedicated.contains(candidate.id) &&
+              !otherReferences.contains(candidate.id),
+        )
         .firstOrNull;
     if (existingDedicated != null) {
       clone = clone
@@ -4342,8 +4532,11 @@ RoutingProfile pruneDedicatedPoolResidue(
             id: existingDedicated.id,
             name: existingDedicated.customName
                 ? existingDedicated.name
-                : uniqueDedicatedPoolName(policy.name, namingPools(),
-                    excludePoolId: existingDedicated.id),
+                : uniqueDedicatedPoolName(
+                    policy.name,
+                    namingPools(),
+                    excludePoolId: existingDedicated.id,
+                  ),
           )
           .copyWith(customName: existingDedicated.customName);
       outPools[outPools.indexWhere(
@@ -4381,8 +4574,9 @@ RoutingProfile pruneDedicatedPoolResidue(
 RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
   final Set<String> referenced = profile.referencedPoolIds;
   final List<ExitPool> live = <ExitPool>[];
-  final Map<String, ExitPool> stash =
-      Map<String, ExitPool>.of(profile.preservedBuiltinPools);
+  final Map<String, ExitPool> stash = Map<String, ExitPool>.of(
+    profile.preservedBuiltinPools,
+  );
   var changed = false;
   for (final ExitPool pool in profile.pools) {
     if (pool.isBuiltinTemplatePool && !referenced.contains(pool.id)) {
@@ -4395,7 +4589,7 @@ RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
     }
   }
   final Set<String> liveIds = <String>{
-    for (final ExitPool pool in live) pool.id,
+    for (final ExitPool pool in live) pool.id
   };
   final int stashBefore = stash.length;
   stash.removeWhere((String id, ExitPool pool) => liveIds.contains(id));
@@ -4420,8 +4614,9 @@ RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
   // returns live instead of dangling into the stash. An
   // unreferenced stashed pool stays stashed — that is the
   // whole point (not shown, not probed, restored later).
-  final Map<String, ExitPool> sceneStash =
-      Map<String, ExitPool>.of(profile.preservedScenePools);
+  final Map<String, ExitPool> sceneStash = Map<String, ExitPool>.of(
+    profile.preservedScenePools,
+  );
   final Set<String> liveIdsNow = <String>{
     for (final ExitPool pool in live) pool.id,
   };
@@ -4434,11 +4629,443 @@ RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
       changed = true;
     }
   }
+  // Subscription-stashed pools converge the same way: a live
+  // definition supersedes its stash copy, and a pool live
+  // (self-built) wiring references returns live — stashing
+  // never breaks a self-built rule that uses the group.
+  final Map<String, ExitPool> subscriptionStash = Map<String, ExitPool>.of(
+    profile.preservedSubscriptionPools,
+  );
+  final int subscriptionStashBefore = subscriptionStash.length;
+  subscriptionStash.removeWhere(
+    (String id, ExitPool pool) => liveIdsNow.contains(id),
+  );
+  if (subscriptionStash.length != subscriptionStashBefore) changed = true;
+  for (final String id in subscriptionStash.keys.toList()) {
+    if (referenced.contains(id)) {
+      live.add(subscriptionStash.remove(id)!);
+      changed = true;
+    }
+  }
   if (!changed) return profile;
   return profile.copyWith(
     pools: live,
     preservedBuiltinPools: stash,
     preservedScenePools: sceneStash,
+    preservedSubscriptionPools: subscriptionStash,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Subscription asset classification + template-switch handling
+// ---------------------------------------------------------------------------
+
+/// What a template switch does with subscription rules and
+/// groups （订阅规则与分组） that are not the target
+/// template's own. Asked on every switch that has such
+/// assets; [retain] is the default and the last retain/stash
+/// pick is remembered (no settings entry). [clear] is only
+/// armed from the prompt's clear button after a second
+/// confirmation — it is never the remembered preselect.
+enum SubscriptionAssetChoice {
+  /// Keep them live in the new template, still marked as
+  /// subscription assets.
+  retain,
+
+  /// Put them away together （一起收起）: stashed, not
+  /// effective, not shown; applying that subscription's
+  /// template again restores them automatically.
+  stash,
+
+  /// Delete them when the switch is applied (cancelling
+  /// the switch changes nothing; re-importing the
+  /// subscription brings them back). A group a self-built
+  /// rule still references becomes a self-built pool
+  /// instead of being deleted under it.
+  clear;
+
+  /// The remembered preselect: only retain/stash can be
+  /// remembered; anything else (incl. a stored `clear`)
+  /// falls back to [retain].
+  static SubscriptionAssetChoice rememberedFromName(Object? name) =>
+      name == stash.name ? stash : retain;
+}
+
+/// A copy of [profile] with live rule/pool source markers
+/// stripped: copying a template rule, or saving a template
+/// as a new user template （另存新模板）, makes the copy the
+/// user's own — self-built rules and pools that a later
+/// switch never cancels, stashes or clears as template /
+/// subscription assets. The original template is untouched
+/// and keeps its classification. Stashed subscription
+/// assets stay subscription assets (they are not part of
+/// the copied live wiring; stashing never reclassifies).
+RoutingProfile stripCopiedSourceMarkers(RoutingProfile profile) =>
+    profile.copyWith(
+      policies: profile.policies
+          .map(
+            (FlowPolicy policy) => policy.copyWith(
+              clearSourceTemplateId: true,
+              clearSourceSubscriptionId: true,
+            ),
+          )
+          .toList(),
+      pools: profile.pools
+          .map(
+            (ExitPool pool) => pool.copyWith(
+              clearSourceTemplateId: true,
+              clearSourceSubscriptionId: true,
+            ),
+          )
+          .toList(),
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedBuiltinPools.entries)
+          e.key: e.value.copyWith(clearSourceTemplateId: true),
+      },
+      preservedScenePools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedScenePools.entries)
+          e.key: e.value.copyWith(clearSourceTemplateId: true),
+      },
+    );
+
+/// Stamps the provably-subscription rules/groups of a
+/// subscription template [profile] with [subscriptionId]:
+/// rules whose id is `imported-policy-*` (the import
+/// mapper's own id shape) or in [provenPolicyIds] (the
+/// template's merge base), and non-dedicated groups in
+/// [provenPoolIds] or already marked for this subscription.
+/// Anything else — a self-built rule the user added while
+/// the template was applied, an unmarked group — is left
+/// exactly as classified; provenance is never guessed.
+RoutingProfile stampSubscriptionProfile(
+  RoutingProfile profile,
+  String subscriptionId, {
+  Set<String> provenPolicyIds = const <String>{},
+  Set<String> provenPoolIds = const <String>{},
+}) {
+  if (subscriptionId.trim().isEmpty) return profile;
+  return profile.copyWith(
+    policies: profile.policies
+        .map(
+          (FlowPolicy policy) => !policy.isSubscriptionSourced &&
+                  (policy.id.startsWith('imported-policy-') ||
+                      provenPolicyIds.contains(policy.id))
+              ? policy.copyWith(sourceSubscriptionId: subscriptionId)
+              : policy,
+        )
+        .toList(),
+    pools: profile.pools
+        .map(
+          (ExitPool pool) => !pool.isDedicatedPool &&
+                  !isReservedBuiltinPoolId(pool.id) &&
+                  (provenPoolIds.contains(pool.id) ||
+                      pool.sourceSubscriptionId == subscriptionId)
+              ? pool.copyWith(sourceSubscriptionId: subscriptionId)
+              : pool,
+        )
+        .toList(),
+    preservedSubscriptionPolicies: profile.preservedSubscriptionPolicies
+        .map(
+          (FlowPolicy policy) => !policy.isSubscriptionSourced &&
+                  (policy.id.startsWith('imported-policy-') ||
+                      provenPolicyIds.contains(policy.id))
+              ? policy.copyWith(sourceSubscriptionId: subscriptionId)
+              : policy,
+        )
+        .toList(),
+  );
+}
+
+/// Stock backfill: stamps unmarked rules/groups whose source
+/// is proven by [policyEvidence] / [poolEvidence] (rule or
+/// pool id -> the one subscription that provably owns it,
+/// built by the caller from subscription templates and
+/// their merge bases; ambiguous ids are omitted there).
+/// Already-marked entries and everything without evidence
+/// keep their classification — unprovable stock counts as
+/// self-built.
+RoutingProfile backfillSubscriptionMarkers(
+  RoutingProfile profile, {
+  Map<String, String> policyEvidence = const <String, String>{},
+  Map<String, String> poolEvidence = const <String, String>{},
+}) {
+  FlowPolicy stampPolicy(FlowPolicy policy) {
+    final String? source = policyEvidence[policy.id];
+    return !policy.isSubscriptionSourced && source != null
+        ? policy.copyWith(sourceSubscriptionId: source)
+        : policy;
+  }
+
+  ExitPool stampPool(ExitPool pool) {
+    final String? source = poolEvidence[pool.id];
+    return !pool.isSubscriptionSourced &&
+            !pool.isDedicatedPool &&
+            !isReservedBuiltinPoolId(pool.id) &&
+            source != null
+        ? pool.copyWith(sourceSubscriptionId: source)
+        : pool;
+  }
+
+  return profile.copyWith(
+    policies: profile.policies.map(stampPolicy).toList(),
+    pools: profile.pools.map(stampPool).toList(),
+    preservedSubscriptionPolicies:
+        profile.preservedSubscriptionPolicies.map(stampPolicy).toList(),
+    preservedSubscriptionPools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in profile.preservedSubscriptionPools.entries)
+        e.key: stampPool(e.value)
+    },
+  );
+}
+
+/// Applies the user's [choice] for subscription rules and
+/// groups to a template switch that would land [landed]
+/// from [previous]. [targetSubscriptionId] is the
+/// subscription whose template is being applied, if any:
+/// its own assets stay (and its stashed assets restore
+/// automatically), the choice governs every other
+/// subscription's assets. Self-built and template rules
+/// are never stashed or cleared by this; a subscription
+/// group a remaining rule (self-built included) or the
+/// final exit still references stays live on stash and
+/// becomes a self-built pool on clear, so no remaining
+/// wiring dangles.
+RoutingProfile resolveSubscriptionAssetsOnSwitch({
+  required RoutingProfile landed,
+  required RoutingProfile previous,
+  required SubscriptionAssetChoice choice,
+  String? targetSubscriptionId,
+}) {
+  bool isTargetOwned(String? source) =>
+      targetSubscriptionId != null && source == targetSubscriptionId;
+
+  // Candidate subscription policies, landed definition
+  // winning over the previous live one over the stashed one.
+  final Map<String, FlowPolicy> candidateById = <String, FlowPolicy>{};
+  final Set<String> wasLive = <String>{};
+  void addCandidate(FlowPolicy policy, {required bool live}) {
+    if (!policy.isSubscriptionSourced) return;
+    candidateById.putIfAbsent(policy.id, () => policy);
+    if (live) wasLive.add(policy.id);
+  }
+
+  for (final FlowPolicy policy in landed.policies) {
+    addCandidate(policy, live: true);
+  }
+  for (final FlowPolicy policy in previous.policies) {
+    addCandidate(policy, live: true);
+  }
+  for (final FlowPolicy policy in landed.preservedSubscriptionPolicies) {
+    addCandidate(policy, live: false);
+  }
+  for (final FlowPolicy policy in previous.preservedSubscriptionPolicies) {
+    addCandidate(policy, live: false);
+  }
+  // A landed self-built/template rule with the same id wins
+  // over a previous subscription rule: the copy in the
+  // target template is the user's own.
+  final Set<String> landedNonSubIds = <String>{
+    for (final FlowPolicy policy in landed.policies)
+      if (!policy.isSubscriptionSourced) policy.id
+  };
+  candidateById.removeWhere(
+    (String id, FlowPolicy policy) => landedNonSubIds.contains(id),
+  );
+  final Set<String> livePolicyIds = <String>{};
+  final Set<String> stashedPolicyIds = <String>{};
+  for (final FlowPolicy policy in candidateById.values) {
+    final bool targetOwned = isTargetOwned(policy.sourceSubscriptionId);
+    final bool live = switch (choice) {
+      SubscriptionAssetChoice.retain =>
+        wasLive.contains(policy.id) || targetOwned,
+      SubscriptionAssetChoice.stash => targetOwned,
+      SubscriptionAssetChoice.clear => targetOwned,
+    };
+    if (live) {
+      livePolicyIds.add(policy.id);
+    } else if (choice != SubscriptionAssetChoice.clear) {
+      stashedPolicyIds.add(policy.id);
+    }
+  }
+
+  final List<FlowPolicy> remainingPolicies = <FlowPolicy>[
+    for (final FlowPolicy policy in landed.policies)
+      if (!policy.isSubscriptionSourced || livePolicyIds.contains(policy.id))
+        policy
+  ];
+  // Retained / restored policies that are not already in
+  // the landed list merge in at the user-rule slot, in
+  // their previous order (live first, then stashed).
+  final Set<String> remainingIds =
+      remainingPolicies.map((FlowPolicy p) => p.id).toSet();
+  final List<FlowPolicy> insertedPolicies = <FlowPolicy>[];
+  for (final FlowPolicy policy in <FlowPolicy>[
+    ...previous.policies,
+    ...previous.preservedSubscriptionPolicies,
+    ...landed.preservedSubscriptionPolicies,
+  ]) {
+    if (livePolicyIds.contains(policy.id) && remainingIds.add(policy.id)) {
+      insertedPolicies.add(candidateById[policy.id]!);
+    }
+  }
+  final int insertAt = newPolicyInsertionIndex(remainingPolicies);
+
+  final List<FlowPolicy> policies = renumberPolicyPriorities(<FlowPolicy>[
+    ...remainingPolicies.sublist(0, insertAt),
+    ...insertedPolicies,
+    ...remainingPolicies.sublist(insertAt),
+  ]);
+
+  // Pool references the remaining wiring still needs.
+  final Set<String> remainingRefs = <String>{
+    for (final FlowPolicy policy in policies)
+      ...<String?>[
+        policy.poolId,
+        policy.fallbackPoolId,
+        ...policy.hopPoolIds,
+      ].whereType<String>(),
+    if (landed.finalPoolId != null) landed.finalPoolId!,
+  };
+
+  // Candidate pools: every subscription group and every
+  // dedicated pool of a candidate subscription rule, from
+  // wherever it currently lives. Landed live wins, then
+  // previous live, then either stash.
+  final Map<String, ExitPool> poolById = <String, ExitPool>{};
+  final Set<String> poolWasLive = <String>{};
+  bool isCandidatePool(ExitPool pool) =>
+      (pool.isSubscriptionSourced &&
+          !pool.isDedicatedPool &&
+          !isReservedBuiltinPoolId(pool.id)) ||
+      (pool.originRuleId != null &&
+          candidateById.containsKey(pool.originRuleId));
+  void addPool(ExitPool pool, {required bool live}) {
+    if (!isCandidatePool(pool)) return;
+    poolById.putIfAbsent(pool.id, () => pool);
+    if (live) poolWasLive.add(pool.id);
+  }
+
+  for (final ExitPool pool in landed.pools) {
+    addPool(pool, live: true);
+  }
+  for (final ExitPool pool in previous.pools) {
+    addPool(pool, live: true);
+  }
+  for (final ExitPool pool in landed.preservedSubscriptionPools.values) {
+    addPool(pool, live: false);
+  }
+  for (final ExitPool pool in previous.preservedSubscriptionPools.values) {
+    addPool(pool, live: false);
+  }
+  for (final ExitPool pool in previous.preservedScenePools.values) {
+    addPool(pool, live: false);
+  }
+
+  final Map<String, ExitPool> livePools = <String, ExitPool>{};
+  final Map<String, ExitPool> stashedPools = <String, ExitPool>{};
+  for (final ExitPool pool in poolById.values) {
+    final bool referenced = remainingRefs.contains(pool.id);
+    final bool targetOwned = isTargetOwned(pool.sourceSubscriptionId) ||
+        (pool.originRuleId != null &&
+            livePolicyIds.contains(pool.originRuleId) &&
+            isTargetOwned(
+              candidateById[pool.originRuleId]?.sourceSubscriptionId,
+            ));
+    final bool ownerLive =
+        pool.originRuleId != null && livePolicyIds.contains(pool.originRuleId);
+    switch (choice) {
+      case SubscriptionAssetChoice.retain:
+        if (poolWasLive.contains(pool.id) || targetOwned || ownerLive) {
+          livePools[pool.id] = pool;
+        } else {
+          stashedPools[pool.id] = pool;
+        }
+      case SubscriptionAssetChoice.stash:
+        if (targetOwned || ownerLive || referenced) {
+          // Referenced by remaining (e.g. self-built) wiring:
+          // stays live, still a subscription group.
+          livePools[pool.id] = pool;
+        } else {
+          stashedPools[pool.id] = pool;
+        }
+      case SubscriptionAssetChoice.clear:
+        if (targetOwned || ownerLive) {
+          livePools[pool.id] = pool;
+        } else if (referenced) {
+          // Still used by a self-built rule / the final
+          // exit: becomes a self-built pool, never deleted
+          // from under the remaining wiring.
+          livePools[pool.id] = pool.copyWith(clearSourceSubscriptionId: true);
+        }
+    }
+  }
+
+  final List<ExitPool> pools = <ExitPool>[
+    for (final ExitPool pool in landed.pools)
+      if (!poolById.containsKey(pool.id))
+        pool
+      else if (livePools.containsKey(pool.id))
+        livePools[pool.id]!,
+    for (final ExitPool pool in livePools.values)
+      if (!landed.pools.any((ExitPool p) => p.id == pool.id)) pool,
+  ];
+  // A remaining reference to a previous pool that is not a
+  // subscription candidate (e.g. a self-built group the
+  // snapshot does not carry) merges back live rather than
+  // dangling.
+  final Set<String> livePoolIds = pools.map((ExitPool p) => p.id).toSet();
+  for (final String id in remainingRefs) {
+    if (livePoolIds.contains(id)) continue;
+    final ExitPool? pool = previous.poolOrPreservedById(id);
+    if (pool != null && livePoolIds.add(id)) pools.add(pool);
+  }
+
+  // Rule-sets retained/restored rules reference ride along.
+  final Set<String> landedTags =
+      landed.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet();
+  final Set<String> neededTags = <String>{
+    for (final FlowPolicy policy in policies) ...policy.flowClass.ruleSetTags,
+  };
+  final List<RuleSetRef> ruleSets = <RuleSetRef>[
+    ...landed.ruleSets,
+    for (final RuleSetRef ref in previous.ruleSets)
+      if (neededTags.contains(ref.logicalTag) && landedTags.add(ref.logicalTag))
+        ref,
+  ];
+  final Map<String, ExitPool> sceneStash =
+      Map<String, ExitPool>.of(landed.preservedScenePools)
+        ..removeWhere(
+          (String id, ExitPool pool) =>
+              livePoolIds.contains(id) || stashedPools.containsKey(id),
+        );
+  String? preservedFinalPoolId = landed.preservedFinalPoolId;
+  if (choice == SubscriptionAssetChoice.clear &&
+      preservedFinalPoolId != null &&
+      poolById.containsKey(preservedFinalPoolId) &&
+      !livePoolIds.contains(preservedFinalPoolId)) {
+    preservedFinalPoolId = null;
+  }
+
+  return landed.copyWith(
+    policies: policies,
+    pools: pools,
+    ruleSets: ruleSets,
+    preservedScenePools: sceneStash,
+    preservedFinalPoolId: preservedFinalPoolId,
+    clearPreservedFinalPoolId: preservedFinalPoolId == null,
+    preservedSubscriptionPolicies: <FlowPolicy>[
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...previous.policies,
+        ...previous.preservedSubscriptionPolicies,
+        ...landed.policies,
+        ...landed.preservedSubscriptionPolicies,
+      ])
+        if (stashedPolicyIds.remove(policy.id)) candidateById[policy.id]!,
+    ],
+    preservedSubscriptionPools: stashedPools,
   );
 }
 
@@ -4473,6 +5100,7 @@ Map<String, dynamic> _policySubstance(FlowPolicy policy) =>
     Map<String, dynamic>.of(policy.toJson())
       ..remove('sourceTemplateId')
       ..remove('sourceModified')
+      ..remove('sourceSubscriptionId')
       ..remove('priority')
       ..remove('poolId');
 
@@ -4488,6 +5116,7 @@ Map<String, dynamic> _poolSubstance(ExitPool pool) =>
     Map<String, dynamic>.of(pool.toJson())
       ..remove('sourceTemplateId')
       ..remove('sourceModified')
+      ..remove('sourceSubscriptionId')
       ..remove('showOnHome')
       ..remove('urltestUrl')
       ..remove('name');
@@ -4536,6 +5165,7 @@ RoutingProfile markSourceModifications(
         for (final ExitPool pool in profile.pools) pool.id: pool,
         ...profile.preservedBuiltinPools,
         ...profile.preservedScenePools,
+        ...profile.preservedSubscriptionPools,
       };
   final Map<String, ExitPool> beforePools = poolIndex(before);
   final Map<String, ExitPool> afterPools = poolIndex(after);
@@ -4586,12 +5216,18 @@ RoutingProfile markSourceModifications(
   }
   if (modifiedPolicyIds.isEmpty && modifiedPoolIds.isEmpty) {
     // Still restore dropped markers below if any are missing.
-    final bool markersDropped = after.policies.any((FlowPolicy policy) =>
-            policy.sourceTemplateId == null &&
-            beforePolicies[policy.id]?.sourceTemplateId != null) ||
+    final bool markersDropped = after.policies.any(
+          (FlowPolicy policy) =>
+              (policy.sourceTemplateId == null &&
+                  beforePolicies[policy.id]?.sourceTemplateId != null) ||
+              (policy.sourceSubscriptionId == null &&
+                  beforePolicies[policy.id]?.sourceSubscriptionId != null),
+        ) ||
         afterPools.values.any((ExitPool pool) =>
             (pool.sourceTemplateId == null &&
                 beforePools[pool.id]?.sourceTemplateId != null) ||
+            (pool.sourceSubscriptionId == null &&
+                beforePools[pool.id]?.sourceSubscriptionId != null) ||
             (pool.originRuleId == null &&
                 beforePools[pool.id]?.originRuleId != null));
     if (!markersDropped) return after;
@@ -4606,6 +5242,9 @@ RoutingProfile markSourceModifications(
         sourceTemplateId: old.sourceTemplateId,
         sourceModified: old.sourceModified,
       );
+    }
+    if (out.sourceSubscriptionId == null && old.sourceSubscriptionId != null) {
+      out = out.copyWith(sourceSubscriptionId: old.sourceSubscriptionId);
     }
     if (modifiedPolicyIds.contains(policy.id) &&
         out.isTemplateSourced &&
@@ -4671,6 +5310,11 @@ RoutingProfile markSourceModifications(
         sourceModified: old.sourceModified,
       );
     }
+    if (!convertedToDedicated &&
+        out.sourceSubscriptionId == null &&
+        old.sourceSubscriptionId != null) {
+      out = out.copyWith(sourceSubscriptionId: old.sourceSubscriptionId);
+    }
     if (modifiedPoolIds.contains(pool.id) &&
         out.isTemplateSourced &&
         !out.sourceModified) {
@@ -4690,6 +5334,11 @@ RoutingProfile markSourceModifications(
     preservedScenePools: <String, ExitPool>{
       for (final MapEntry<String, ExitPool> e
           in after.preservedScenePools.entries)
+        e.key: markPool(e.value),
+    },
+    preservedSubscriptionPools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in after.preservedSubscriptionPools.entries)
         e.key: markPool(e.value),
     },
   );
@@ -5217,6 +5866,13 @@ bool _samePolicyTarget(FlowPolicy a, FlowPolicy b) =>
     a.logHits == b.logHits &&
     a.fallbackPoolId == b.fallbackPoolId &&
     a.fallbackDirect == b.fallbackDirect &&
+    // Never merge across source classification: a merged
+    // rule would carry only the first rule's marker, so a
+    // subscription rule could swallow a self-built one
+    // (or the reverse) and switch handling would misfire.
+    a.sourceTemplateId == b.sourceTemplateId &&
+    a.sourceModified == b.sourceModified &&
+    a.sourceSubscriptionId == b.sourceSubscriptionId &&
     a.flowClass.logic == FlowLogic.or &&
     b.flowClass.logic == FlowLogic.or &&
     !a.flowClass.invert &&
@@ -5352,6 +6008,9 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
         policy.logHits,
         policy.fallbackPoolId,
         policy.fallbackDirect,
+        policy.sourceTemplateId,
+        policy.sourceModified,
+        policy.sourceSubscriptionId,
         policy.flowClass.ipIsPrivate,
       ].join('|');
       final int? at = indexByKey[key];

@@ -1755,6 +1755,62 @@ class EngineController extends ChangeNotifier {
   String? get snapshotName => _snapshot?.name;
   DateTime? get snapshotAt => _snapshotAt;
 
+  /// Token of the most recent template switch/apply, for
+  /// its 6-second undo bar: only that switch can be undone
+  /// through [undoLastTemplateSwitch], and only once.
+  int _switchUndoToken = 0;
+  int get switchUndoToken => _switchUndoToken;
+
+  void _takeSwitchSnapshot() {
+    _snapshot = _profile.clone();
+    _snapshotAt = DateTime.now();
+    _switchUndoToken++;
+  }
+
+  /// One-shot undo of the most recent template switch/apply
+  /// (the undo bar): restores the complete pre-switch
+  /// profile — rules, pools, scene name and subscription
+  /// stash/retain/clear state — and consumes the snapshot,
+  /// so a stale bar can never restore over a later switch.
+  bool undoLastTemplateSwitch(int token) {
+    final RoutingProfile? snap = _snapshot;
+    if (snap == null || token != _switchUndoToken) return false;
+    _snapshot = null;
+    _snapshotAt = null;
+    _profile = snap.clone();
+    _log('info', '已撤销模板切换，恢复方案：${_profile.name}');
+    notifyListeners();
+    _persist();
+    _reloadIfRunning();
+    _backfillRuleSetCache();
+    return true;
+  }
+
+  /// Remembered subscription-asset pick for template
+  /// switches (retain by default, no settings entry).
+  SubscriptionAssetChoice _subscriptionAssetChoiceLocal =
+      SubscriptionAssetChoice.retain;
+  SubscriptionAssetChoice get subscriptionAssetChoice =>
+      _app?.subscriptionAssetChoice ?? _subscriptionAssetChoiceLocal;
+
+  void _rememberSubscriptionAssetChoice(SubscriptionAssetChoice? choice) {
+    if (choice == null || choice == SubscriptionAssetChoice.clear) {
+      return;
+    }
+    _subscriptionAssetChoiceLocal = choice;
+    _app?.setSubscriptionAssetChoice(choice);
+  }
+
+  SubscriptionAssetChoice _resolveSubscriptionChoice(
+    SubscriptionAssetChoice? choice,
+  ) =>
+      choice ?? subscriptionAssetChoice;
+
+  static String? _targetSubscriptionIdOf(String profileId) =>
+      profileId.startsWith('sub-template-')
+          ? profileId.substring('sub-template-'.length)
+          : null;
+
   /// Restores the profile kept before the last preset switch
   /// (the current one becomes the new snapshot, so it toggles).
   void rollbackSnapshot() {
@@ -1784,6 +1840,7 @@ class EngineController extends ChangeNotifier {
   bool selectPreset(
     String presetId, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) {
     RoutingProfile? next = selectablePresetById(presetId);
     final bool isBuiltin = next != null;
@@ -1805,10 +1862,13 @@ class EngineController extends ChangeNotifier {
     // are cancelled (dedicated pools stashed). A user scene is
     // a saved snapshot; modified template rules still merge
     // in under the default keepAsUser choice.
+    _rememberSubscriptionAssetChoice(subscriptionAssets);
     _applySceneProfile(
       next,
       mergeUserAssets: isBuiltin,
       modifiedRules: modifiedRules,
+      subscriptionAssets: _resolveSubscriptionChoice(subscriptionAssets),
+      targetSubscriptionId: _targetSubscriptionIdOf(presetId),
     );
     return _profile.id == presetId;
   }
@@ -1889,6 +1949,9 @@ class EngineController extends ChangeNotifier {
     RoutingProfile next, {
     bool mergeUserAssets = false,
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
+    String? targetSubscriptionId,
+    bool resolveSubscriptionAssets = true,
   }) {
     final RoutingProfile old = _profile;
     final bool keepModified = modifiedRules == ModifiedRulesChoice.keepAsUser;
@@ -2458,7 +2521,7 @@ class EngineController extends ChangeNotifier {
     // a newly created user rule takes — never ahead of the
     // guards, never shadowed behind the broad categories.
     final int insertAt = newPolicyInsertionIndex(landedPolicies);
-    return migrateProfileSimpleGroups(next.copyWith(
+    final RoutingProfile landed = migrateProfileSimpleGroups(next.copyWith(
       pools: pools,
       policies: <FlowPolicy>[
         ...landedPolicies.sublist(0, insertAt),
@@ -2486,6 +2549,18 @@ class EngineController extends ChangeNotifier {
       enabledRulesetSources: old.enabledRulesetSources,
       customRulesetSources: old.customRulesetSources,
     ));
+    // Subscription rules/groups follow the user's switch
+    // pick (retain / stash / clear); the target
+    // subscription's own assets stay and its stashed assets
+    // restore. Self-built rules are untouched by the pick.
+    if (!resolveSubscriptionAssets) return landed;
+    return resolveSubscriptionAssetsOnSwitch(
+      landed: landed,
+      previous: old,
+      choice: _resolveSubscriptionChoice(subscriptionAssets),
+      targetSubscriptionId:
+          targetSubscriptionId ?? _targetSubscriptionIdOf(next.id),
+    );
   }
 
   /// Applies a scene/preset wiring, keeping a snapshot for
@@ -2494,14 +2569,19 @@ class EngineController extends ChangeNotifier {
     RoutingProfile next, {
     bool mergeUserAssets = false,
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
+    String? targetSubscriptionId,
+    bool resolveSubscriptionAssets = true,
   }) {
     // Keep a snapshot so applying a scene is reversible.
-    _snapshot = _profile;
-    _snapshotAt = DateTime.now();
+    _takeSwitchSnapshot();
     _profile = _sceneProfileResult(
       next,
       mergeUserAssets: mergeUserAssets,
       modifiedRules: modifiedRules,
+      subscriptionAssets: subscriptionAssets,
+      targetSubscriptionId: targetSubscriptionId,
+      resolveSubscriptionAssets: resolveSubscriptionAssets,
     );
     _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
@@ -2521,6 +2601,7 @@ class EngineController extends ChangeNotifier {
   RoutingProfile? previewPresetProfile(
     String presetId, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) {
     RoutingProfile? next = selectablePresetById(presetId);
     final bool isBuiltin = next != null;
@@ -2534,6 +2615,8 @@ class EngineController extends ChangeNotifier {
       next,
       mergeUserAssets: isBuiltin,
       modifiedRules: modifiedRules,
+      subscriptionAssets: subscriptionAssets,
+      targetSubscriptionId: _targetSubscriptionIdOf(presetId),
     );
   }
 
@@ -2547,9 +2630,13 @@ class EngineController extends ChangeNotifier {
   SceneSwitchPreview? previewSceneSwitch(
     String targetId, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) {
-    final RoutingProfile? landed =
-        previewPresetProfile(targetId, modifiedRules: modifiedRules);
+    final RoutingProfile? landed = previewPresetProfile(
+      targetId,
+      modifiedRules: modifiedRules,
+      subscriptionAssets: subscriptionAssets,
+    );
     if (landed == null) return null;
     return buildSceneSwitchPreview(_profile, landed);
   }
@@ -2561,30 +2648,66 @@ class EngineController extends ChangeNotifier {
   RoutingProfile previewUserScenario(
     RoutingProfile scene, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) =>
-      _sceneProfileResult(scene.clone(), modifiedRules: modifiedRules);
+      _sceneProfileResult(
+        scene.clone(),
+        modifiedRules: modifiedRules,
+        subscriptionAssets: subscriptionAssets,
+        targetSubscriptionId: _targetSubscriptionIdOf(scene.id),
+      );
 
   /// [previewSceneSwitch] for a user scene object.
   SceneSwitchPreview previewUserScenarioSwitch(
     RoutingProfile scene, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) =>
       buildSceneSwitchPreview(
         _profile,
-        previewUserScenario(scene, modifiedRules: modifiedRules),
+        previewUserScenario(
+          scene,
+          modifiedRules: modifiedRules,
+          subscriptionAssets: subscriptionAssets,
+        ),
       );
 
   /// [previewSceneSwitch] for a subscription template.
   SceneSwitchPreview previewSubscriptionTemplateSwitch(
     SubscriptionTemplate template, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) =>
       buildSceneSwitchPreview(
         _profile,
         _sceneProfileResult(
-          template.profile.clone(),
+          _stampedSubscriptionTemplateProfile(template),
           modifiedRules: modifiedRules,
+          subscriptionAssets: subscriptionAssets,
+          targetSubscriptionId: template.subscriptionId,
         ),
+      );
+
+  /// The template's profile with provable subscription
+  /// markers stamped (stock templates saved before rule
+  /// marking): `imported-policy-*` rules inside the
+  /// template and anything its merge base contains.
+  RoutingProfile _stampedSubscriptionTemplateProfile(
+    SubscriptionTemplate template,
+  ) =>
+      stampSubscriptionProfile(
+        template.profile.clone(),
+        template.subscriptionId,
+        provenPolicyIds: <String>{
+          for (final FlowPolicy p
+              in template.baseProfile?.policies ?? const <FlowPolicy>[])
+            p.id,
+        },
+        provenPoolIds: <String>{
+          for (final ExitPool p
+              in template.baseProfile?.pools ?? const <ExitPool>[])
+            p.id,
+        },
       );
 
   // -- manual live switch (pool groups) -------------
@@ -3832,8 +3955,14 @@ class EngineController extends ChangeNotifier {
   void applySubscriptionTemplate(
     SubscriptionTemplate template, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) {
-    importProfile(template.profile.clone(), modifiedRules: modifiedRules);
+    importProfile(
+      _stampedSubscriptionTemplateProfile(template),
+      modifiedRules: modifiedRules,
+      subscriptionAssets: subscriptionAssets,
+      targetSubscriptionId: template.subscriptionId,
+    );
   }
 
   void deleteSubscriptionTemplate(String templateId) {
@@ -3873,6 +4002,8 @@ class EngineController extends ChangeNotifier {
       'preservedFinalPoolId',
       'preservedBuiltinPools',
       'preservedScenePools',
+      'preservedSubscriptionPolicies',
+      'preservedSubscriptionPools',
     ]) {
       json.remove(key);
     }
@@ -3972,12 +4103,17 @@ class EngineController extends ChangeNotifier {
         userSceneNameTaken(trimmed, excludeSceneId: existingId)) {
       return null;
     }
-    final RoutingProfile saved = _profile.clone().copyWith(
-          id: existingId ??
-              'user-scene-${DateTime.now().microsecondsSinceEpoch}',
-          name: trimmed,
-          description: '规则模板',
-        );
+    // Saving as a NEW template copies the wiring: the copy
+    // is the user's own (source markers stripped). Updating
+    // the active template in place keeps classification.
+    final RoutingProfile base = existingId == null
+        ? stripCopiedSourceMarkers(_profile.clone())
+        : _profile.clone();
+    final RoutingProfile saved = base.copyWith(
+      id: existingId ?? 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
+      name: trimmed,
+      description: '规则模板',
+    );
     app.saveUserScenario(saved);
     if (existingId != null && existingId == _profile.id) {
       _profile = _profile.copyWith(name: trimmed, description: '规则模板');
@@ -4007,13 +4143,18 @@ class EngineController extends ChangeNotifier {
     }
     final String sceneName =
         requestedName ?? _uniqueSceneName('${_profile.name} · 我的版');
-    final RoutingProfile saved = _profile.clone().copyWith(
-          id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
-          name: sceneName,
-          description: '规则模板',
-        );
+    // The copy is the user's own template: live template /
+    // subscription markers are stripped on the saved copy
+    // and on the active profile adopting its identity. The
+    // original template keeps its classification.
+    final RoutingProfile stripped = stripCopiedSourceMarkers(_profile.clone());
+    final RoutingProfile saved = stripped.copyWith(
+      id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
+      name: sceneName,
+      description: '规则模板',
+    );
     app.saveUserScenario(saved);
-    _profile = _profile.copyWith(
+    _profile = stripped.copyWith(
       id: saved.id,
       name: saved.name,
       description: saved.description,
@@ -4058,8 +4199,13 @@ class EngineController extends ChangeNotifier {
   bool discardActiveSceneEdits() {
     final RoutingProfile? scene = activeUserScene;
     if (scene == null || !activeSceneDirty) return false;
-    _applySceneProfile(scene.clone(),
-        modifiedRules: ModifiedRulesChoice.discard);
+    _applySceneProfile(
+      scene.clone(),
+      modifiedRules: ModifiedRulesChoice.discard,
+      // Exact snapshot restore, not a template switch: no
+      // subscription retain/stash/clear disposition.
+      resolveSubscriptionAssets: false,
+    );
     return _profile.id == scene.id && !activeSceneDirty;
   }
 
@@ -4071,6 +4217,7 @@ class EngineController extends ChangeNotifier {
   bool applyUserScenario(
     RoutingProfile scene, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+    SubscriptionAssetChoice? subscriptionAssets,
   }) {
     if (scene.id == _profile.id &&
         jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson()) &&
@@ -4078,7 +4225,13 @@ class EngineController extends ChangeNotifier {
             .any((FlowPolicy p) => isModifiedTemplateRule(p, _profile))) {
       return false;
     }
-    _applySceneProfile(scene.clone(), modifiedRules: modifiedRules);
+    _rememberSubscriptionAssetChoice(subscriptionAssets);
+    _applySceneProfile(
+      scene.clone(),
+      modifiedRules: modifiedRules,
+      subscriptionAssets: _resolveSubscriptionChoice(subscriptionAssets),
+      targetSubscriptionId: _targetSubscriptionIdOf(scene.id),
+    );
     return _profile.id == scene.id;
   }
 
@@ -4094,16 +4247,34 @@ class EngineController extends ChangeNotifier {
   void importProfile(
     RoutingProfile profile, {
     ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.discard,
+    SubscriptionAssetChoice? subscriptionAssets,
+    String? targetSubscriptionId,
   }) {
-    _snapshot = _profile;
-    _snapshotAt = DateTime.now();
+    _rememberSubscriptionAssetChoice(subscriptionAssets);
+    final RoutingProfile previous = _profile;
+    _takeSwitchSnapshot();
     // Same dedicated-pool migration as applyProfile: every
     // imported pool-bound rule lands on its own cloned pool,
     // legacy per-rule modes fold into the clone, manual pins
     // stay direct pins.
-    _profile = modifiedRules == ModifiedRulesChoice.keepAsUser
-        ? _sceneProfileResult(profile.clone(), modifiedRules: modifiedRules)
+    final RoutingProfile landed = modifiedRules ==
+            ModifiedRulesChoice.keepAsUser
+        ? _sceneProfileResult(
+            profile.clone(),
+            modifiedRules: modifiedRules,
+            subscriptionAssets: _resolveSubscriptionChoice(subscriptionAssets),
+            targetSubscriptionId: targetSubscriptionId,
+          )
         : migrateProfileSimpleGroups(profile);
+    _profile = modifiedRules == ModifiedRulesChoice.keepAsUser
+        ? landed
+        : resolveSubscriptionAssetsOnSwitch(
+            landed: landed,
+            previous: previous,
+            choice: _resolveSubscriptionChoice(subscriptionAssets),
+            targetSubscriptionId:
+                targetSubscriptionId ?? _targetSubscriptionIdOf(profile.id),
+          );
     _log('info', '已导入策略模板：${_profile.name}');
     _persist();
     notifyListeners();

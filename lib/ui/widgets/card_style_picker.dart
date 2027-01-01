@@ -570,6 +570,38 @@ class _CardStylePickerState extends State<CardStylePicker> {
               ),
             ),
         ],
+        if (widget.slotId == null &&
+            _scope == CardStyleScope.insights) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          for (final (String slot, String label) in const <(String, String)>[
+            ('insights.now', '现在卡'),
+          ])
+            Material(
+              color: Colors.transparent,
+              child: ListTile(
+                key: ValueKey<String>('card-insights-slot-$slot'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title:
+                    Text(context.pick('$label · 单独设置', '$label · Individual')),
+                subtitle: Text(context.pick(
+                  _draftConfig.hasOverride(slotId: slot)
+                      ? '已单独设置，未设置项跟随洞察与全局'
+                      : '暂跟随洞察与全局，点开单独改这一块',
+                  _draftConfig.hasOverride(slotId: slot)
+                      ? 'Individually set; unset items follow Insights and Global'
+                      : 'Follows Insights and Global; tap to restyle only this block',
+                )),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showCardStyleEditorSheet(
+                  context,
+                  scope: CardStyleScope.insights,
+                  slotId: slot,
+                  slotLabel: label,
+                ),
+              ),
+            ),
+        ],
         if (widget.slotId == null && _scope == CardStyleScope.home) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           for (final (String slot, String label) in const <(String, String)>[
@@ -623,7 +655,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
               context,
               _scope == CardStyleScope.strategy
                   ? '策略区块只改外观，场景、走向与入口的真实内容不按字段隐藏；规则表仍用规则范围。'
-                  : '首页卡只改外观，卡内真实内容不按字段隐藏。'),
+                  : _scope == CardStyleScope.insights
+                      ? '洞察区块只改外观，占比条、页签、筛选与条目行的真实内容不按字段隐藏。'
+                      : '首页卡只改外观，卡内真实内容不按字段隐藏。'),
         if (_preview.fields.isNotEmpty) ...<Widget>[
           _sectionTitle(context, '卡片高度', 'Card Height'),
           _adaptiveHeightRow(context, resolved),
@@ -962,7 +996,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
           CardKind.home ||
           CardKind.strategyScene ||
           CardKind.strategyFlow ||
-          CardKind.strategy =>
+          CardKind.strategy ||
+          CardKind.insightsNow ||
+          CardKind.insights =>
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -981,6 +1017,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     CardKind.strategyFlow ||
                     CardKind.strategy =>
                       context.pick('流量走向 · 示例', 'Traffic Flow · Sample'),
+                    CardKind.insightsNow ||
+                    CardKind.insights =>
+                      context.pick('现在 · 示例', 'Now · Sample'),
                     _ => context.pick('流量与会话 · 示例', 'Traffic · Sample'),
                   },
                   <Widget>[chip(context.pick('展开', 'Expand'))],
@@ -1002,6 +1041,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                         'Daily · 15/17 enabled · Fallback direct'),
                     CardKind.strategyFlow || CardKind.strategy => context.pick(
                         '流量入口 → 规则表 → 出口池', 'Entry → Rules → Exit pools'),
+                    CardKind.insightsNow || CardKind.insights => context.pick(
+                        '已连接 · 目的地 3 · 按应用 2 · 活跃连接 5',
+                        'Connected · 3 destinations · 2 apps · 5 live'),
                     _ => context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
                         'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
                   },
@@ -1060,7 +1102,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
       CardKind.home ||
       CardKind.strategyScene ||
       CardKind.strategyFlow ||
-      CardKind.strategy =>
+      CardKind.strategy ||
+      CardKind.insightsNow ||
+      CardKind.insights =>
         const EdgeInsets.all(AppSpacing.cardPadding),
       CardKind.node || CardKind.rule || CardKind.all => EdgeInsets.zero,
     };

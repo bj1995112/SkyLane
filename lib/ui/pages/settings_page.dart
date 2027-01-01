@@ -18,6 +18,7 @@ import '../../data/app_store.dart';
 import '../../data/exit_probe_cache.dart' show ExitProbeRetention;
 import '../../data/home_cards.dart';
 import '../../data/strategy_layout.dart';
+import '../../data/tools_layout.dart';
 import '../../data/exit_risk.dart'
     show kExitRiskDefaultSourceIds, sanitizeExitRiskSourceIds;
 import '../../data/update_service.dart';
@@ -2141,6 +2142,21 @@ class _SettingsContentState extends State<_SettingsContent>
   String _strategyLayoutLabel(StrategyLayout layout) =>
       context.pick(layout.label, layout.labelEn);
 
+  String _toolsLayoutLabel(ToolsLayout layout) =>
+      context.pick(layout.label, layout.labelEn);
+
+  /// 洞察主题范围摘要：洞察范围或现在卡单块覆盖任一存在
+  /// 即已单独设置；推荐值是跟随全局（卡片样式恢复出厂时
+  /// 一并清掉）。
+  String _insightsThemeSummary(CardStyleConfig config) {
+    final int overrides =
+        (config.hasOverride(scope: CardStyleScope.insights) ? 1 : 0) +
+            (config.hasOverride(slotId: 'insights.now') ? 1 : 0);
+    return overrides == 0
+        ? context.pick('跟随全局', 'Follows Global')
+        : context.pick('已单独设置（$overrides 处）', 'Individually set ($overrides)');
+  }
+
   /// 策略主题范围摘要：策略范围或场景条/流量走向单块覆盖
   /// 任一存在即已单独设置；推荐值是跟随全局（卡片样式
   /// 恢复出厂时一并清掉）。
@@ -2258,13 +2274,20 @@ class _SettingsContentState extends State<_SettingsContent>
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
-          // 策略页三布局与策略主题范围（场景条/流量走向区块）：
-          // 推荐 A 页签 + 策略主题跟随全局。场景条折叠状态
+          // 策略页两布局与策略主题范围（场景条/流量走向区块）：
+          // 推荐页签 + 策略主题跟随全局。场景条折叠状态
           // 本身不是样式，恢复推荐不动它；规则表仍用规则范围。
           item('策略页布局', _strategyLayoutLabel(_controller.strategyLayout),
               _strategyLayoutLabel(StrategyLayout.tabs)),
           item('策略主题范围', _strategyThemeSummary(s.cardStyleConfig),
               _strategyThemeSummary(CardStyleConfig.factory)),
+          // 工具页三布局与洞察主题范围（现在区块卡）：推荐
+          // A 分组列表 + 洞察主题跟随全局。洞察卡折叠状态
+          // 本身不是样式，恢复推荐不动它。
+          item('工具页布局', _toolsLayoutLabel(_controller.toolsLayout),
+              _toolsLayoutLabel(ToolsLayout.grouped)),
+          item('洞察主题范围', _insightsThemeSummary(s.cardStyleConfig),
+              _insightsThemeSummary(CardStyleConfig.factory)),
           // 首页每卡折叠/展开样式（右上角样式菜单选择）：推荐 =
           // 流量五格小卡、连接状态主行、其余单行摘要、展开标准密度。折叠状态
           // 本身不是样式，恢复推荐不动它。
@@ -2584,6 +2607,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final CardStyleConfig cardStyleConfig = s.cardStyleConfig;
           final homeCardStyles = _controller.homeCardStyleSnapshot();
           final StrategyLayout strategyLayout = _controller.strategyLayout;
+          final ToolsLayout toolsLayout = _controller.toolsLayout;
           _save((AppSettings v) {
             v.trafficRefreshSeconds = 2;
             v.backgroundTrafficStatsSeconds = 60;
@@ -2604,6 +2628,7 @@ class _SettingsContentState extends State<_SettingsContent>
           }
           _controller.resetHomeCardStylesToRecommended();
           _controller.setStrategyLayout(StrategyLayout.tabs);
+          _controller.setToolsLayout(ToolsLayout.grouped);
           _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.trafficRefreshSeconds = trafficRefresh;
@@ -2626,6 +2651,7 @@ class _SettingsContentState extends State<_SettingsContent>
             }
             _controller.restoreHomeCardStyles(homeCardStyles);
             _controller.setStrategyLayout(strategyLayout);
+            _controller.setToolsLayout(toolsLayout);
             _showUndone();
           });
         }

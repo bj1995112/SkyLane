@@ -18,6 +18,7 @@ import '../../data/backup_crypto.dart';
 import '../../data/diagnostic_redaction.dart';
 import '../../data/local_backup.dart';
 import '../../data/node_probe.dart';
+import '../../data/tools_layout.dart';
 import '../../data/webdav_sync.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
@@ -82,6 +83,12 @@ class ToolsPage extends StatefulWidget {
 }
 
 class _ToolsPageState extends State<ToolsPage> {
+  final ScrollController _scrollController = ScrollController();
+
+  /// Selected group for the B 页签 / C 宫格 layouts (the A
+  /// 分组列表 layout shows all three group cards instead).
+  String _selectedGroup = 'diag';
+
   EngineController get _engine => widget.engine;
   AppController get _controller => widget.controller;
   AppSettings get _settings => _controller.settings;
@@ -118,6 +125,7 @@ class _ToolsPageState extends State<ToolsPage> {
   void dispose() {
     _engine.removeListener(_onEngineChanged);
     _controller.removeListener(_onChanged);
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -181,33 +189,20 @@ class _ToolsPageState extends State<ToolsPage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final int enabledRules =
-        _settings.automationRules.where((AutomationRule r) => r.enabled).length;
-    return ListView(
-      // See dashboard: safe-area inset stacks under the floating
-      // nav, so add it on top of pageBottom.
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
-      ),
-      children: <Widget>[
-        const PageHeader(
-          number: '05',
-          title: '工具',
-          subtitle: '检测、诊断、系统与偏好',
-        ),
-        const SizedBox(height: AppSpacing.md),
-        _toolsGroup(
-          groupKey: 'diag',
+  /// One tools group: the same entries rendered by all three
+  /// layouts, so no entry is duplicated or lost per layout.
+  List<_ToolsGroup> _groups(int enabledRules) => <_ToolsGroup>[
+        _ToolsGroup(
+          key: 'diag',
           title: '诊断与测速',
+          shortTitle: '诊断',
           summary: context.pick(
             '链路追踪 · 泄漏 · 解锁 · 全面诊断 · 测速，点开查看',
             'Trace · leak · unlock · diagnosis · speed',
           ),
+          icon: Icons.monitor_heart_outlined,
+          color: AppColors.catCyan,
+          count: 9,
           child: SkyGroupCard(
             children: <Widget>[
               SkyRow(
@@ -321,13 +316,17 @@ class _ToolsPageState extends State<ToolsPage> {
             ],
           ),
         ),
-        _toolsGroup(
-          groupKey: 'system',
+        _ToolsGroup(
+          key: 'system',
           title: '连接与系统',
+          shortTitle: '系统',
           summary: context.pick(
             '自动化规则 · 内核与内存状态，点开查看',
             'Automation · core and memory status',
           ),
+          icon: Icons.memory_outlined,
+          color: AppColors.catViolet,
+          count: 2,
           child: SkyGroupCard(
             children: <Widget>[
               SkyRow(
@@ -360,13 +359,23 @@ class _ToolsPageState extends State<ToolsPage> {
             ],
           ),
         ),
-        _toolsGroup(
-          groupKey: 'prefs',
+        _ToolsGroup(
+          key: 'prefs',
           title: '偏好与备份',
+          shortTitle: '偏好',
           summary: context.pick(
             '设置 · 语言 · 外观 · 账号与云备份，点开查看',
             'Settings · language · appearance · backup',
           ),
+          icon: Icons.settings_outlined,
+          color: AppColors.catOrange,
+          count: SkyThemeId.parse(
+                    _settings.themeId,
+                    legacyMode: _settings.themeMode,
+                  ) ==
+                  SkyThemeId.custom
+              ? 5
+              : 4,
           child: SkyGroupCard(
             children: <Widget>[
               SkyRow(
@@ -439,6 +448,267 @@ class _ToolsPageState extends State<ToolsPage> {
             ],
           ),
         ),
+      ];
+
+  /// Page-header palette: layout choice only (A 分组列表 /
+  /// B 页签 / C 宫格）, persisted via the controller; the
+  /// scroll offset is restored after the switch so changing
+  /// layout never loses the reader's place.
+  Widget _toolsPaletteMenu() {
+    return PopupMenuButton<String>(
+      key: const ValueKey<String>('tools-palette-menu'),
+      tooltip: context.pick('工具页布局', 'Tools layout'),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      onSelected: (String picked) {
+        if (picked.startsWith('layout:')) {
+          _setLayout(ToolsLayout.fromName(picked.substring(7)));
+        }
+      },
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Text(
+            context.pick('布局', 'Layout'),
+            style: AppText.of(context).caption().copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: context.palette.textSecondary,
+                ),
+          ),
+        ),
+        for (final ToolsLayout layout in ToolsLayout.values)
+          CheckedPopupMenuItem<String>(
+            key: ValueKey<String>('tools-layout-${layout.name}'),
+            value: 'layout:${layout.name}',
+            checked: layout == _controller.toolsLayout,
+            child: Text(context.pick(layout.label, layout.labelEn)),
+          ),
+      ],
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Icon(Icons.palette_outlined,
+            size: 22, color: context.palette.textMuted),
+      ),
+    );
+  }
+
+  void _setLayout(ToolsLayout layout) {
+    final double offset =
+        _scrollController.hasClients ? _scrollController.offset : 0;
+    _controller.setToolsLayout(layout);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.jumpTo(
+        offset.clamp(0, _scrollController.position.maxScrollExtent),
+      );
+    });
+  }
+
+  void _selectGroup(String key) {
+    if (_selectedGroup == key) return;
+    setState(() => _selectedGroup = key);
+  }
+
+  _ToolsGroup _currentGroup(List<_ToolsGroup> groups) => groups.firstWhere(
+        (_ToolsGroup g) => g.key == _selectedGroup,
+        orElse: () => groups.first,
+      );
+
+  /// B 页签： equal-width tabs （诊断 / 系统 / 偏好）, only the
+  /// selected group's entries below.
+  Widget _toolsTabs(List<_ToolsGroup> groups) {
+    final _ToolsGroup current = _currentGroup(groups);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (final _ToolsGroup group in groups)
+              Expanded(
+                child: Material(
+                  color: group.key == current.key
+                      ? context.palette.primarySolid.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  child: InkWell(
+                    key: ValueKey<String>('tools-tab-${group.key}'),
+                    onTap: () => _selectGroup(group.key),
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 56),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
+                      alignment: Alignment.center,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            context.tr(group.shortTitle),
+                            textAlign: TextAlign.center,
+                            style: AppText.of(context).bodySmall().copyWith(
+                                  fontWeight: group.key == current.key
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                  color: group.key == current.key
+                                      ? context.palette.primarySolid
+                                      : null,
+                                ),
+                          ),
+                          const SizedBox(height: AppSpacing.xxs),
+                          Text(
+                            context.pick(
+                                '${group.count} 个入口', '${group.count} entries'),
+                            textAlign: TextAlign.center,
+                            style: AppText.of(context).caption(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        current.child,
+      ],
+    );
+  }
+
+  /// C 宫格： three group entry tiles on top (every tile
+  /// tappable), the current group's entries below.
+  Widget _toolsGrid(List<_ToolsGroup> groups) {
+    final _ToolsGroup current = _currentGroup(groups);
+    Widget tile(_ToolsGroup group) {
+      final bool selected = group.key == current.key;
+      return Material(
+        color: context.palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: InkWell(
+          key: ValueKey<String>('tools-grid-${group.key}'),
+          onTap: () => _selectGroup(group.key),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 96),
+            padding: const EdgeInsets.all(AppSpacing.md),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(
+                color: selected
+                    ? context.palette.primarySolid
+                    : context.palette.border,
+                width: selected ? 1.5 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Container(
+                  width: AppSpacing.iconTile,
+                  height: AppSpacing.iconTile,
+                  decoration: BoxDecoration(
+                    color: group.color.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                  ),
+                  child: Icon(group.icon, size: 18, color: group.color),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  context.tr(group.title),
+                  style: AppText.of(context)
+                      .body()
+                      .copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  context.pick('${group.count} 个入口', '${group.count} entries'),
+                  style: AppText.of(context).bodySmall(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool oneColumn = constraints.maxWidth < 300 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.6;
+            if (oneColumn) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (int i = 0; i < groups.length; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(height: AppSpacing.md),
+                    tile(groups[i]),
+                  ],
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (int i = 0; i < groups.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: AppSpacing.md),
+                  Expanded(child: tile(groups[i])),
+                ],
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: AppSpacing.md),
+        current.child,
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int enabledRules =
+        _settings.automationRules.where((AutomationRule r) => r.enabled).length;
+    final List<_ToolsGroup> groups = _groups(enabledRules);
+    return ListView(
+      controller: _scrollController,
+      // See dashboard: safe-area inset stacks under the floating
+      // nav, so add it on top of pageBottom.
+      padding: EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
+      ),
+      children: <Widget>[
+        PageHeader(
+          number: '05',
+          title: '工具',
+          subtitle: '检测、诊断、系统与偏好',
+          trailing: _toolsPaletteMenu(),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        switch (_controller.toolsLayout) {
+          // A 分组列表 (default): the three collapsible group
+          // cards, exactly as before.
+          ToolsLayout.grouped => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (final _ToolsGroup group in groups)
+                  _toolsGroup(
+                    groupKey: group.key,
+                    title: group.title,
+                    summary: group.summary,
+                    child: group.child,
+                  ),
+              ],
+            ),
+          ToolsLayout.tabs => _toolsTabs(groups),
+          ToolsLayout.grid => _toolsGrid(groups),
+        },
       ],
     );
   }
@@ -704,6 +974,33 @@ class _ToolsPageState extends State<ToolsPage> {
       },
     );
   }
+}
+
+/// One tools group （诊断与测速 / 连接与系统 / 偏好与备份）:
+/// identity + header copy + its entry card, shared by the
+/// A 分组列表 / B 页签 / C 宫格 layouts.
+class _ToolsGroup {
+  const _ToolsGroup({
+    required this.key,
+    required this.title,
+    required this.shortTitle,
+    required this.summary,
+    required this.icon,
+    required this.color,
+    required this.count,
+    required this.child,
+  });
+
+  final String key;
+  final String title;
+  final String shortTitle;
+  final String summary;
+  final IconData icon;
+  final Color color;
+
+  /// Entry count shown on tabs / tiles (real rows in [child]).
+  final int count;
+  final Widget child;
 }
 
 // ---------------------------------------------------------------------------

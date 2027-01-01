@@ -73,6 +73,13 @@ void main() {
       bottomInset: 34,
     ));
     await tester.pump(const Duration(milliseconds: 400));
+    // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+      await tester.pump();
+    }
     expect(tester.takeException(), isNull);
 
     // Header capsule drops below the title, full label intact.
@@ -144,6 +151,13 @@ void main() {
     );
     await tester.pumpWidget(_probe(InsightsPage(engine: engine)));
     await tester.pump(const Duration(milliseconds: 400));
+    // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+      await tester.pump();
+    }
     expect(tester.takeException(), isNull);
     for (final String tab in <String>[
       'By app',

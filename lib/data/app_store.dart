@@ -16,6 +16,7 @@ import '../core/models.dart';
 import '../ui/widgets/card_style.dart';
 import 'home_cards.dart';
 import 'strategy_layout.dart';
+import 'tools_layout.dart';
 import 'net_diagnostics.dart';
 
 /// One persisted automation rule (Wi-Fi SSID, time-of-day window or
@@ -1945,6 +1946,9 @@ class StoredState {
     this.strategyLayout = StrategyLayout.tabs,
     this.strategySceneCollapsed = true,
     this.strategyFlowCollapsed = true,
+    this.subscriptionAssetChoice = 'retain',
+    this.toolsLayout = ToolsLayout.grouped,
+    this.insightsNowCollapsed = true,
     this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
     Map<String, String>? homeCardCollapsedStyles,
     Map<String, String>? homeCardExpandedStyles,
@@ -2067,16 +2071,30 @@ class StoredState {
   bool homeExitCollapsed;
   bool homeNetworkCollapsed;
 
-  /// 策略页总览布局（A 页签默认 / B 滚动 / C 宫格），在策略页
-  /// 标题行选择并持久记住；恢复推荐回到 A 页签。
+  /// 策略页总览布局（页签默认 / 一页滚动），在策略页
+  /// 标题行选择并持久记住；恢复推荐回到页签，存量宫格值迁移到页签。
   StrategyLayout strategyLayout;
 
   /// 策略页场景条是否折叠（默认折叠成瘦身条，展开后记住）。
   /// 折叠状态本身不是样式，恢复推荐不动它。
   bool strategySceneCollapsed;
 
+  /// Last template-switch pick for subscription rules/groups
+  /// (`retain` default / `stash`), remembered as the next
+  /// prompt's preselect. Internal state only — deliberately
+  /// no settings entry; `clear` is never stored here.
+  String subscriptionAssetChoice;
+
   /// 策略页流量走向卡是否折叠（默认折叠，展开后记住）。
   bool strategyFlowCollapsed;
+
+  /// 工具页布局（A 分组列表默认 / B 页签 / C 宫格），在工具页
+  /// 页头调色板菜单选择并持久记住；恢复推荐回到 A 分组列表。
+  ToolsLayout toolsLayout;
+
+  /// 洞察页「现在」区块卡是否折叠（默认折叠只留真实摘要，
+  /// 展开后记住）。折叠状态本身不是样式，恢复推荐不动它。
+  bool insightsNowCollapsed;
 
   /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
   HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
@@ -2260,6 +2278,12 @@ class StoredState {
           'strategyLayout': strategyLayout.name,
         'strategySceneCollapsed': strategySceneCollapsed,
         'strategyFlowCollapsed': strategyFlowCollapsed,
+        if (subscriptionAssetChoice == 'stash')
+          'subscriptionAssetChoice': subscriptionAssetChoice,
+        if (toolsLayout != ToolsLayout.grouped) 'toolsLayout': toolsLayout.name,
+        // Always written: expanded (false) must survive restart
+        // now that collapsed is the default.
+        'insightsNowCollapsed': insightsNowCollapsed,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
         if (homeCardCollapsedStyles.isNotEmpty)
@@ -2356,6 +2380,10 @@ class StoredState {
       strategyLayout: StrategyLayout.fromName(json['strategyLayout']),
       strategySceneCollapsed: json['strategySceneCollapsed'] != false,
       strategyFlowCollapsed: json['strategyFlowCollapsed'] != false,
+      subscriptionAssetChoice:
+          json['subscriptionAssetChoice'] == 'stash' ? 'stash' : 'retain',
+      toolsLayout: ToolsLayout.fromName(json['toolsLayout']),
+      insightsNowCollapsed: json['insightsNowCollapsed'] != false,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
       homeCardCollapsedStyles: asStringMap(json['homeCardCollapsedStyles']),
@@ -3055,6 +3083,9 @@ List<String> _damagedStoredStateSections(
   section('strategyLayout', (Object? v) => v is String);
   section('strategySceneCollapsed', (Object? v) => v is bool);
   section('strategyFlowCollapsed', (Object? v) => v is bool);
+  section('subscriptionAssetChoice', (Object? v) => v is String);
+  section('toolsLayout', (Object? v) => v is String);
+  section('insightsNowCollapsed', (Object? v) => v is bool);
   section(
     'customImportTemplates',
     (Object? v) => listEntriesOk(
@@ -3393,6 +3424,9 @@ class AppStore {
     'strategyLayout': '策略页布局',
     'strategySceneCollapsed': '策略场景条折叠',
     'strategyFlowCollapsed': '策略流量走向折叠',
+    'subscriptionAssetChoice': '订阅规则切换选择',
+    'toolsLayout': '工具页布局',
+    'insightsNowCollapsed': '洞察卡折叠',
     'subscriptionOrder': '订阅排序',
     'poolSortModes': '池排序方式',
     'poolLastAutoSelectors': '池选择器记录',
@@ -3442,6 +3476,9 @@ class AppStore {
       'strategyLayout',
       'strategySceneCollapsed',
       'strategyFlowCollapsed',
+      'subscriptionAssetChoice',
+      'toolsLayout',
+      'insightsNowCollapsed',
       'subscriptionOrder',
       'poolSortModes',
       'poolLastAutoSelectors',

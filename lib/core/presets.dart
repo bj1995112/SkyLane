@@ -977,12 +977,14 @@ RoutingProfile stampBuiltinTemplate(RoutingProfile profile) => profile.copyWith(
           .map((FlowPolicy policy) => policy.copyWith(
                 sourceTemplateId: profile.id,
                 sourceModified: false,
+                clearSourceSubscriptionId: true,
               ))
           .toList(),
       pools: profile.pools
           .map((ExitPool pool) => pool.copyWith(
                 sourceTemplateId: profile.id,
                 sourceModified: false,
+                clearSourceSubscriptionId: true,
               ))
           .toList(),
     );
@@ -1012,6 +1014,7 @@ bool isModifiedTemplateRule(FlowPolicy policy, RoutingProfile profile) {
       Map<String, dynamic>.of(p.toJson())
         ..remove('sourceTemplateId')
         ..remove('sourceModified')
+        ..remove('sourceSubscriptionId')
         ..remove('priority')
         ..remove('enabled')
         ..remove('logHits')
@@ -1045,6 +1048,9 @@ class SceneSwitchPreview {
     required this.retainedModified,
     required this.discardedModified,
     required this.retainedUserRules,
+    required this.subscriptionRetained,
+    required this.subscriptionStashed,
+    required this.subscriptionCleared,
     required this.stashedPools,
     required this.restoredPools,
     required this.lines,
@@ -1074,6 +1080,19 @@ class SceneSwitchPreview {
   /// [landed] that the target template does not contain.
   final List<FlowPolicy> retainedUserRules;
 
+  /// Subscription rules live in [landed] that came from
+  /// [current] (retained or restored).
+  final List<FlowPolicy> subscriptionRetained;
+
+  /// Subscription rules put away by the switch (stashed,
+  /// not effective; restored by their subscription
+  /// template). Includes rules already stashed before.
+  final List<FlowPolicy> subscriptionStashed;
+
+  /// Subscription rules the switch clears (live or
+  /// previously stashed, gone from [landed] entirely).
+  final List<FlowPolicy> subscriptionCleared;
+
   /// Dedicated pools moving live -> stash (not shown, not
   /// probed while stashed).
   final List<ExitPool> stashedPools;
@@ -1090,6 +1109,9 @@ class SceneSwitchPreview {
   int get retainedModifiedCount => retainedModified.length;
   int get discardedModifiedCount => discardedModified.length;
   int get retainedUserRuleCount => retainedUserRules.length;
+  int get subscriptionRetainedCount => subscriptionRetained.length;
+  int get subscriptionStashedCount => subscriptionStashed.length;
+  int get subscriptionClearedCount => subscriptionCleared.length;
   int get stashedPoolCount => stashedPools.length;
   int get restoredPoolCount => restoredPools.length;
 }
@@ -1133,7 +1155,34 @@ SceneSwitchPreview buildSceneSwitchPreview(
       current.policies.map((FlowPolicy p) => p.id).toSet();
   final List<FlowPolicy> retainedUserRules = <FlowPolicy>[
     for (final FlowPolicy policy in landed.policies)
-      if (!policy.isTemplateSourced && currentPolicyIds.contains(policy.id))
+      if (policy.isSelfBuiltRule && currentPolicyIds.contains(policy.id))
+        policy,
+  ];
+  final Map<String, FlowPolicy> currentSubById = <String, FlowPolicy>{
+    for (final FlowPolicy policy in <FlowPolicy>[
+      ...current.policies,
+      ...current.preservedSubscriptionPolicies,
+    ])
+      if (policy.isSubscriptionSourced) policy.id: policy,
+  };
+  final Set<String> landedLiveIds =
+      landed.policies.map((FlowPolicy p) => p.id).toSet();
+  final Set<String> landedStashedIds =
+      landed.preservedSubscriptionPolicies.map((FlowPolicy p) => p.id).toSet();
+  final List<FlowPolicy> subscriptionRetained = <FlowPolicy>[
+    for (final FlowPolicy policy in currentSubById.values)
+      if (landedLiveIds.contains(policy.id)) policy,
+  ];
+  final List<FlowPolicy> subscriptionStashed = <FlowPolicy>[
+    for (final FlowPolicy policy in currentSubById.values)
+      if (!landedLiveIds.contains(policy.id) &&
+          landedStashedIds.contains(policy.id))
+        policy,
+  ];
+  final List<FlowPolicy> subscriptionCleared = <FlowPolicy>[
+    for (final FlowPolicy policy in currentSubById.values)
+      if (!landedLiveIds.contains(policy.id) &&
+          !landedStashedIds.contains(policy.id))
         policy,
   ];
   final Set<String> landedPoolIds =
@@ -1166,6 +1215,15 @@ SceneSwitchPreview buildSceneSwitchPreview(
     if (retainedUserRules.isNotEmpty)
       '保留自建规则 ${retainedUserRules.length} 条：'
           '${retainedUserRules.map((FlowPolicy p) => p.name).join('、')}',
+    if (subscriptionRetained.isNotEmpty)
+      '保留订阅规则 ${subscriptionRetained.length} 条：'
+          '${subscriptionRetained.map((FlowPolicy p) => p.name).join('、')}',
+    if (subscriptionStashed.isNotEmpty)
+      '收起订阅规则 ${subscriptionStashed.length} 条（暂存不生效，切回订阅模板自动恢复）：'
+          '${subscriptionStashed.map((FlowPolicy p) => p.name).join('、')}',
+    if (subscriptionCleared.isNotEmpty)
+      '清除订阅规则 ${subscriptionCleared.length} 条：'
+          '${subscriptionCleared.map((FlowPolicy p) => p.name).join('、')}',
     ...profileDiffLines(current, landed, actualTarget: true),
   ];
   return SceneSwitchPreview(
@@ -1176,6 +1234,9 @@ SceneSwitchPreview buildSceneSwitchPreview(
     retainedModified: retainedModified,
     discardedModified: discardedModified,
     retainedUserRules: retainedUserRules,
+    subscriptionRetained: subscriptionRetained,
+    subscriptionStashed: subscriptionStashed,
+    subscriptionCleared: subscriptionCleared,
     stashedPools: stashedPools,
     restoredPools: restoredPools,
     lines: lines,
@@ -1745,6 +1806,30 @@ ImportedProfileMerge mergeImportedProfile({
   required RoutingProfile incoming,
 }) {
   final List<String> notes = <String>[];
+  // Stock entries saved before rule source marking: an id
+  // the incoming subscription payload carries proves the
+  // base/current entry came from that subscription, so
+  // stamp it before diffing — otherwise the marker alone
+  // would read as a user edit and win over provider
+  // updates forever.
+  final Map<String, String> policyEvidence = <String, String>{
+    for (final FlowPolicy policy in incoming.policies)
+      if (policy.isSubscriptionSourced) policy.id: policy.sourceSubscriptionId!,
+  };
+  final Map<String, String> poolEvidence = <String, String>{
+    for (final ExitPool pool in incoming.pools)
+      if (pool.isSubscriptionSourced) pool.id: pool.sourceSubscriptionId!,
+  };
+  base = backfillSubscriptionMarkers(
+    base,
+    policyEvidence: policyEvidence,
+    poolEvidence: poolEvidence,
+  );
+  current = backfillSubscriptionMarkers(
+    current,
+    policyEvidence: policyEvidence,
+    poolEvidence: poolEvidence,
+  );
 
   List<T> mergeList<T>(
     List<T> baseList,
@@ -1918,6 +2003,8 @@ ImportedProfileMerge mergeImportedProfile({
     preservedFinalPoolId: current.preservedFinalPoolId,
     preservedBuiltinPools: current.preservedBuiltinPools,
     preservedScenePools: current.preservedScenePools,
+    preservedSubscriptionPolicies: current.preservedSubscriptionPolicies,
+    preservedSubscriptionPools: current.preservedSubscriptionPools,
   );
   return (profile: merged, notes: notes);
 }

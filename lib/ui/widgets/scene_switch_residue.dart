@@ -250,3 +250,235 @@ class _SceneSwitchResidueNoticeState extends State<SceneSwitchResidueNotice> {
     );
   }
 }
+
+/// Subscription rules/groups block shown inside the existing
+/// template-switch confirmation when the current profile has
+/// subscription assets the target template does not own:
+/// retain (default preselect, remembered) / stash together,
+/// plus a clear button that only arms the clear after a
+/// second confirmation reporting the counts — applying the
+/// switch is what actually clears, cancelling changes
+/// nothing, and re-importing the subscription restores
+/// them. Self-built rules are never affected.
+class SubscriptionAssetNotice extends StatefulWidget {
+  const SubscriptionAssetNotice({
+    super.key,
+    required this.ruleCount,
+    required this.poolCount,
+    this.initialChoice = SubscriptionAssetChoice.retain,
+    this.onChoiceChanged,
+  });
+
+  /// Subscription rules / groups at stake, live + stashed.
+  final int ruleCount;
+  final int poolCount;
+
+  /// Remembered preselect (retain unless the user last
+  /// picked stash); clear is never preselected.
+  final SubscriptionAssetChoice initialChoice;
+  final ValueChanged<SubscriptionAssetChoice>? onChoiceChanged;
+
+  @override
+  State<SubscriptionAssetNotice> createState() =>
+      _SubscriptionAssetNoticeState();
+}
+
+class _SubscriptionAssetNoticeState extends State<SubscriptionAssetNotice> {
+  late SubscriptionAssetChoice _choice =
+      widget.initialChoice == SubscriptionAssetChoice.clear
+          ? SubscriptionAssetChoice.retain
+          : widget.initialChoice;
+
+  void _pick(SubscriptionAssetChoice choice) {
+    if (choice == _choice) return;
+    setState(() => _choice = choice);
+    widget.onChoiceChanged?.call(choice);
+  }
+
+  Future<void> _confirmClear() async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const ValueKey<String>('subscription-clear-confirm'),
+        title: Text(
+          context.pick('清除订阅规则与分组？', 'Clear subscription rules and groups?'),
+        ),
+        content: Text(
+          context.pick(
+            '将清除 ${widget.ruleCount} 条订阅规则和 ${widget.poolCount} 个订阅分组'
+                '（含已收起的）。点「应用/切换」后才真正清除，取消切换不会有任何变化；'
+                '清除后重新导入订阅可以恢复。自建规则不受影响，'
+                '被自建规则引用的订阅分组会转成自建池保留。',
+            '${widget.ruleCount} subscription rule(s) and '
+                '${widget.poolCount} subscription group(s), including '
+                'stashed ones, will be cleared. Clearing happens only '
+                'when you apply the switch; cancelling changes nothing, '
+                'and re-importing the subscription restores them. '
+                'Self-built rules are unaffected, and a group a '
+                'self-built rule uses becomes a self-built pool.',
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          TextButton(
+            key: const ValueKey<String>('subscription-clear-confirm-ok'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: context.palette.danger,
+            ),
+            child: Text(context.pick('清除', 'Clear')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) _pick(SubscriptionAssetChoice.clear);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.ruleCount == 0 && widget.poolCount == 0) {
+      return const SizedBox.shrink();
+    }
+    final AppText text = AppText.of(context);
+    return Container(
+      key: const ValueKey<String>('subscription-asset-notice'),
+      padding: const EdgeInsets.all(AppSpacing.s14),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick('订阅规则与分组怎么处理', 'Subscription rules and groups'),
+            style: text.bodySmall().copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            context.pick(
+              '当前有 ${widget.ruleCount} 条订阅规则、${widget.poolCount} 个订阅分组'
+                  '（含已收起的）。你自己新建的规则不受影响。',
+              'There are ${widget.ruleCount} subscription rule(s) and '
+                  '${widget.poolCount} subscription group(s), including '
+                  'stashed ones. Rules you created yourself are '
+                  'unaffected.',
+            ),
+            style: text.bodySmall(),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          _choiceRow(
+            context,
+            keyName: 'subscription-asset-retain',
+            value: SubscriptionAssetChoice.retain,
+            title: context.pick(
+              '保留订阅规则与分组',
+              'Keep subscription rules and groups',
+            ),
+            subtitle: context.pick(
+              '切换后继续生效，仍算订阅的；下次切换还会再问。',
+              'They keep working after the switch and stay '
+                  'subscription assets.',
+            ),
+          ),
+          _choiceRow(
+            context,
+            keyName: 'subscription-asset-stash',
+            value: SubscriptionAssetChoice.stash,
+            title: context.pick('一起收起', 'Put them away together'),
+            subtitle: context.pick(
+              '暂时收起、不生效也不显示；切回订阅模板时自动恢复。'
+                  '被自建规则引用的订阅分组会保留。',
+              'Stashed and inactive for now; restored automatically '
+                  'when you switch back to the subscription template. '
+                  'A group a self-built rule uses stays.',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (_choice == SubscriptionAssetChoice.clear)
+            Text(
+              context.pick(
+                '已选择清除：应用/切换后清除 ${widget.ruleCount} 条订阅规则和 '
+                    '${widget.poolCount} 个订阅分组，取消切换不变。',
+                'Clear armed: applying clears ${widget.ruleCount} '
+                    'rule(s) and ${widget.poolCount} group(s); '
+                    'cancelling changes nothing.',
+              ),
+              key: const ValueKey<String>('subscription-asset-clear-armed'),
+              style: text.bodySmall().copyWith(
+                    color: context.palette.danger,
+                    fontWeight: FontWeight.w600,
+                  ),
+            )
+          else
+            OutlinedButton.icon(
+              key: const ValueKey<String>('subscription-asset-clear'),
+              onPressed: _confirmClear,
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: Text(
+                context.pick(
+                  '清除订阅规则与分组',
+                  'Clear subscription rules and groups',
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: context.palette.danger,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _choiceRow(
+    BuildContext context, {
+    required String keyName,
+    required SubscriptionAssetChoice value,
+    required String title,
+    required String subtitle,
+  }) {
+    final AppText text = AppText.of(context);
+    final bool selected = _choice == value;
+    return InkWell(
+      key: ValueKey<String>(keyName),
+      onTap: () => _pick(value),
+      borderRadius: BorderRadius.circular(AppRadius.innerCard),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(
+              selected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+              size: 20,
+              color: selected
+                  ? context.palette.primarySolid
+                  : context.palette.textMuted,
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: text.bodySmall().copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  Text(subtitle, style: text.caption()),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

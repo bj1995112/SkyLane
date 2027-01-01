@@ -432,8 +432,49 @@ void showSkySnackBar(BuildContext context, String message) {
   );
 }
 
+/// Confirmation toast with a real 撤销 action, same floating
+/// placement/style as the delete undo bars and a 6-second
+/// window so the action is actually reachable.
+void showSkyUndoSnackBar(
+  BuildContext context,
+  String message, {
+  required VoidCallback onUndo,
+}) {
+  final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+  final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+  final double bottomMargin = keyboardUp
+      ? AppSpacing.lg
+      : AppSpacing.floatingNavClearance +
+          MediaQuery.viewPaddingOf(context).bottom;
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      duration: const Duration(seconds: 6),
+      persist: false, // action snackbars persist by default
+      behavior: SnackBarBehavior.floating,
+      margin: EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        bottomMargin,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.seg),
+      ),
+      action: SnackBarAction(
+        label: context.pick('撤销', 'Undo'),
+        onPressed: onUndo,
+      ),
+    ),
+  );
+}
+
 /// Shared primary action button: violet -> indigo -> cyan gradient
-/// (135deg, [SkyPalette.primaryGradient]), white label, 13px corner.
+/// (135deg, [SkyPalette.primaryGradient]), onPrimary label (the
+/// paired role, so inside a card whose appearance re-derives the
+/// primary the label follows instead of stranding white text on
+/// a lightened gradient), 13px corner.
 /// Pass `onPressed: null` for the muted disabled state; [expand]
 /// stretches it to the available width (drawer/footer actions).
 class SkyPrimaryButton extends StatelessWidget {
@@ -457,7 +498,7 @@ class SkyPrimaryButton extends StatelessWidget {
     final SkyPalette palette = context.palette;
     final bool enabled = onPressed != null;
     final BorderRadius radius = BorderRadius.circular(AppRadius.button);
-    final Color foreground = enabled ? AppColors.white : palette.textMuted;
+    final Color foreground = enabled ? palette.onPrimary : palette.textMuted;
     // minHeight, not a fixed height: a long label (English /
     // large text / squeezed row) wraps and the button grows
     // instead of ellipsizing the action name.
@@ -488,8 +529,8 @@ class SkyPrimaryButton extends StatelessWidget {
           child: InkWell(
             onTap: onPressed,
             borderRadius: radius,
-            splashColor: AppColors.white.withValues(alpha: 0.18),
-            highlightColor: AppColors.white.withValues(alpha: 0.08),
+            splashColor: palette.onPrimary.withValues(alpha: 0.18),
+            highlightColor: palette.onPrimary.withValues(alpha: 0.08),
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xl,

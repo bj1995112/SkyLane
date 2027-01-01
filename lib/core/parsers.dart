@@ -4365,6 +4365,7 @@ class _PolicyMapper {
       selectorType: resolved.$2 == null
           ? SelectorType.auto
           : (_selectorByPoolId[resolved.$2] ?? SelectorType.auto),
+      sourceSubscriptionId: sourceSubscriptionId,
     );
   }
 
@@ -4978,6 +4979,7 @@ class _PolicyMapper {
                 name: rawRule,
                 flowClass: matchClass,
                 action: resolved.$1,
+                sourceSubscriptionId: sourceSubscriptionId,
               ));
             } else {
               finalPoolId = resolved.$2;
@@ -5318,6 +5320,7 @@ class _PolicyMapper {
                 method:
                     (rule['method'] ?? '').toString() == 'drop' ? 'drop' : null,
               ),
+              sourceSubscriptionId: sourceSubscriptionId,
             ),
           );
         } else if (actionName == 'hijack-dns') {
@@ -5327,6 +5330,7 @@ class _PolicyMapper {
               name: '规则 $index',
               flowClass: normalized,
               action: const FlowAction.dns(),
+              sourceSubscriptionId: sourceSubscriptionId,
             ),
           );
         } else {
@@ -5351,6 +5355,7 @@ class _PolicyMapper {
                   name: '规则 $index',
                   flowClass: normalized,
                   action: resolved.$1,
+                  sourceSubscriptionId: sourceSubscriptionId,
                 ));
               } else {
                 finalPoolId = resolved.$2;
@@ -5391,6 +5396,7 @@ class _PolicyMapper {
           name: '兜底拦截',
           flowClass: FlowClass(id: 'imported-class-final', name: '兜底拦截'),
           action: resolved.$1,
+          sourceSubscriptionId: sourceSubscriptionId,
         ));
       } else {
         finalPoolId = resolved.$2;

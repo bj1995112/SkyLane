@@ -1,6 +1,7 @@
-// Strategy page three layouts (A tabs default / B scroll /
-// C grid), slim foldable scene strip, strategy theme scope,
-// and persistence. Rule table itself stays unchanged.
+// Strategy page two layouts （页签 default / 一页滚动； the
+// retired grid value migrates to tabs), foldable scene/flow
+// cards, strategy theme scope, and persistence. Rule table
+// body itself stays unchanged.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -13,24 +14,32 @@ import 'package:skylane/ui/widgets/card_style_picker.dart';
 import 'package:skylane/ui/widgets/card_system.dart';
 
 void main() {
-  test('layout defaults to A tabs, round-trips, unknown falls back', () {
+  test('layout defaults to tabs, round-trips, grid migrates to tabs', () {
     final StoredState fresh = StoredState();
     expect(fresh.strategyLayout, StrategyLayout.tabs);
     expect(fresh.strategySceneCollapsed, isTrue);
     expect(fresh.strategyFlowCollapsed, isTrue);
     expect(fresh.toJson().containsKey('strategyLayout'), isFalse);
 
-    final StoredState grid = StoredState(
-      strategyLayout: StrategyLayout.grid,
+    final StoredState scroll = StoredState(
+      strategyLayout: StrategyLayout.scroll,
       strategySceneCollapsed: false,
       strategyFlowCollapsed: false,
     );
-    final StoredState restored = StoredState.fromJson(grid.toJson());
-    expect(restored.strategyLayout, StrategyLayout.grid);
+    final StoredState restored = StoredState.fromJson(scroll.toJson());
+    expect(restored.strategyLayout, StrategyLayout.scroll);
     expect(restored.strategySceneCollapsed, isFalse);
     expect(restored.strategyFlowCollapsed, isFalse);
 
+    // 存量宫格值迁移到页签（默认），不白屏不丢其他状态。
+    final Map<String, dynamic> legacy = scroll.toJson()
+      ..['strategyLayout'] = 'grid';
+    expect(StoredState.fromJson(legacy).strategyLayout, StrategyLayout.tabs);
+    expect(StrategyLayout.values, hasLength(2));
+    expect(StrategyLayout.tabs.label, '页签');
+    expect(StrategyLayout.scroll.label, '一页滚动');
     expect(StrategyLayout.fromName('scroll'), StrategyLayout.scroll);
+    expect(StrategyLayout.fromName('grid'), StrategyLayout.tabs);
     expect(StrategyLayout.fromName('bogus'), StrategyLayout.tabs);
     expect(StrategyLayout.fromName(null), StrategyLayout.tabs);
   });
@@ -84,7 +93,7 @@ void main() {
         CardAppearance.creamGradient);
   });
 
-  testWidgets('A tabs default, B scroll and C grid keep every entry',
+  testWidgets('tabs default and one-page scroll keep every entry',
       (WidgetTester tester) async {
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
@@ -99,7 +108,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    // A 页签 default: scene + flow folded, equal tabs, rule table.
+    // 页签 default: scene + flow folded, equal tabs, rule table.
     expect(app.strategyLayout, StrategyLayout.tabs);
     expect(find.byKey(const ValueKey<String>('strategy-palette-menu')),
         findsOneWidget);
@@ -123,9 +132,36 @@ void main() {
       expect(w, closeTo(tabWidths.first, 0.5));
     }
     expect(find.text('流量走向'), findsOneWidget);
-    // Content card expanded by default, tabs inside it.
-    expect(find.text('内容区'), findsOneWidget);
+    // Flow folded summary is one line: status · TUN · rule
+    // count · rule-set count.
+    expect(find.textContaining('TUN 待命 · 规则表'), findsOneWidget);
+    expect(find.textContaining('规则集'), findsWidgets);
+    // Content card expanded by default, tabs inside it; its
+    // header is the section name + one subtitle, no 内容区
+    // double title.
+    expect(find.text('内容区'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsOneWidget);
+    expect(find.text('从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑'),
+        findsOneWidget);
     expect(find.text('批量改行为'), findsOneWidget);
+    // 批量改行为与 ＋新建同行。
+    final double batchDy = tester
+        .getCenter(find.byKey(const ValueKey<String>('strategy-policy-batch')))
+        .dy;
+    final double newDy = tester
+        .getCenter(find.byKey(const ValueKey<String>('strategy-policy-new')))
+        .dy;
+    expect((batchDy - newDy).abs(), lessThan(2));
+    // Scene collapsed summary: name + sub-line on the left,
+    // small 切换场景 capsule on the same row at the right.
+    final Finder sceneSwitch =
+        find.byKey(const ValueKey<String>('strategy-scene-switch'));
+    expect(sceneSwitch, findsOneWidget);
+    expect(find.textContaining('启用'), findsWidgets);
+    expect(find.textContaining('兜底'), findsWidgets);
+    expect(tester.getCenter(sceneSwitch).dx,
+        greaterThan(tester.getCenter(find.text('当前场景')).dx));
 
     // Scene/flow folded by default; expand scene reveals menu+QUIC.
     expect(app.strategySceneCollapsed, isTrue);
@@ -135,6 +171,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(app.strategySceneCollapsed, isFalse);
     expect(find.text('QUIC 拦截'), findsOneWidget);
+    // Four equal stats, fallback pool name in full.
+    for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
+      expect(find.text(label), findsWidgets, reason: label);
+    }
+    // Expanded bottom row: QUIC status left, 切换场景 right,
+    // present and tappable (main action kept when expanded).
+    final Finder expandedSwitch =
+        find.byKey(const ValueKey<String>('strategy-scene-switch-expanded'));
+    final Finder quicStatus =
+        find.byKey(const ValueKey<String>('strategy-quic-status'));
+    expect(expandedSwitch, findsOneWidget);
+    expect(quicStatus, findsOneWidget);
+    expect(tester.getCenter(quicStatus).dx,
+        lessThan(tester.getCenter(expandedSwitch).dx));
+    expect(
+        (tester.getCenter(quicStatus).dy -
+                tester.getCenter(expandedSwitch).dy)
+            .abs(),
+        lessThan(24));
+    await tester.ensureVisible(expandedSwitch);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(expandedSwitch);
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.text('场景模板'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('场景模板'), findsNothing);
+    await tester.scrollUntilVisible(
+        find.byKey(const ValueKey<String>('strategy-scene-menu')), -300,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey<String>('strategy-scene-menu')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-scene-menu')));
@@ -142,30 +209,57 @@ void main() {
     expect(find.text('复制为新模板'), findsOneWidget);
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('strategy-scene-fold')));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byKey(const ValueKey<String>('strategy-scene-fold')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(app.strategySceneCollapsed, isTrue);
     expect(find.text('QUIC 拦截'), findsNothing);
 
-    // Tabs reach the same sub-pages.
+    // Tabs reach the same sections. 出口池/规则集/诊断 drop
+    // the content-card shell: equal tabs + section header
+    // （标题/副标题/新建） + list only.
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsNothing);
+    expect(find.text('候选出口集合，选择器决定池内如何挑节点'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-new-出口池')),
+        findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则集')));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('规则集'), findsWidgets);
+    expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsNothing);
+    expect(find.text('预定义的流量规则集合，供流分类引用'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
+        findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-诊断')));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsNothing);
+    expect(find.text('命中分析与链路追踪'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-diag-命中分析')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-diag-链路追踪')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则表')));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsOneWidget);
     expect(find.text('批量改行为'), findsOneWidget);
 
-    // B 滚动 via the title palette menu.
+    // 一页滚动 via the title palette menu: layout section has
+    // exactly the two layouts, no grid entry.
     await tester
         .tap(find.byKey(const ValueKey<String>('strategy-palette-menu')));
     await tester.pumpAndSettle();
     expect(find.text('布局'), findsOneWidget);
+    expect(find.text('页签'), findsOneWidget);
+    expect(find.text('一页滚动'), findsOneWidget);
+    expect(find.textContaining('宫格'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('strategy-layout-grid')),
+        findsNothing);
     expect(find.text('折叠'), findsOneWidget);
     await tester
         .tap(find.byKey(const ValueKey<String>('strategy-layout-scroll')));
@@ -173,24 +267,29 @@ void main() {
     expect(app.strategyLayout, StrategyLayout.scroll);
     expect(
         find.byKey(const ValueKey<String>('strategy-tab-规则表')), findsNothing);
+    // Same scene/flow/content presentation as the tabs layout.
+    expect(find.text('当前场景'), findsOneWidget);
+    expect(find.text('切换场景'), findsOneWidget);
     expect(find.text('流量走向'), findsOneWidget);
+    expect(find.textContaining('TUN 待命 · 规则表'), findsOneWidget);
+    expect(find.text('内容区'), findsNothing);
     expect(find.text('批量改行为'), findsOneWidget);
 
-    // C 宫格 via the layout menu.
-    await tester
-        .tap(find.byKey(const ValueKey<String>('strategy-palette-menu')));
-    await tester.pumpAndSettle();
-    await tester
-        .tap(find.byKey(const ValueKey<String>('strategy-layout-grid')));
+    // Scroll-layout sub-page header matches the tabs section
+    // header (same subtitle + 添加 action).
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-flow-fold')));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(app.strategyLayout, StrategyLayout.grid);
-    expect(find.text('策略入口'), findsOneWidget);
-    for (final String label in <String>['规则表', '出口池', '规则集', '诊断']) {
-      expect(
-          find.byKey(ValueKey<String>('strategy-grid-$label')), findsOneWidget,
-          reason: label);
-    }
-    expect(find.text('批量改行为'), findsOneWidget);
+    final Finder rulesetPill = find.text('规则集').last;
+    await tester.ensureVisible(rulesetPill);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(rulesetPill);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('预定义的流量规则集合，供流分类引用'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
+        findsOneWidget);
+    await tester.tap(find.text('策略').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('流量走向'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

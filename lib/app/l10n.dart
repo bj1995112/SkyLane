@@ -96,6 +96,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '简体中文': 'Simplified Chinese',
   '切换立即生效': 'Applies immediately',
   '偏好': 'Preferences',
+  '系统': 'System',
   '诊断与测速': 'Diagnostics & speed test',
   '连接与系统': 'Connection & system',
   '偏好与备份': 'Preferences & backup',

@@ -93,6 +93,13 @@ void main() {
       home: Scaffold(body: InsightsPage(engine: engine)),
     ));
     await tester.pump();
+    // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+      await tester.pump();
+    }
     await tester.tap(find.text('video.example.com').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('本次 1 条'), findsOneWidget);
@@ -152,6 +159,13 @@ void main() {
         home: Scaffold(body: InsightsPage(engine: engine)),
       ));
       await tester.pump();
+      // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
+      if (find.byKey(const ValueKey<String>('insights-now-summary'))
+          .evaluate()
+          .isNotEmpty) {
+        await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
+        await tester.pump();
+      }
       await tester.tap(find.text('video.example.com').first);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('加入规则'));

@@ -16,6 +16,7 @@ import 'app_store.dart';
 import 'exit_probe_cache.dart' show ExitProbeRetention;
 import 'home_cards.dart';
 import 'strategy_layout.dart';
+import 'tools_layout.dart';
 import 'node_probe.dart';
 import 'subscription_diff.dart';
 import 'subscription_service.dart';
@@ -220,6 +221,137 @@ class AppController extends ChangeNotifier {
 
   bool templateSourceDeleted(SubscriptionTemplate template) =>
       !_state.subscriptions.any((s) => s.id == template.subscriptionId);
+
+  /// Remembered template-switch pick for subscription
+  /// rules/groups (retain by default; no settings entry —
+  /// the switch prompt itself is the only place it changes).
+  SubscriptionAssetChoice get subscriptionAssetChoice =>
+      SubscriptionAssetChoice.rememberedFromName(
+        _state.subscriptionAssetChoice,
+      );
+
+  void setSubscriptionAssetChoice(SubscriptionAssetChoice choice) {
+    if (choice == SubscriptionAssetChoice.clear) return;
+    if (_state.subscriptionAssetChoice == choice.name) return;
+    _state.subscriptionAssetChoice = choice.name;
+    _persist();
+  }
+
+  /// Stock backfill of [FlowPolicy.sourceSubscriptionId]:
+  /// a rule/group is stamped only when its source is
+  /// provable — it sits in a subscription template as an
+  /// `imported-policy-*` rule, its id is in that template's
+  /// merge base (`baseProfile` / `importedProfileBases`), or
+  /// the active profile is the applied subscription scheme
+  /// (`sub-template-<id>`) carrying it. An id two
+  /// subscriptions both claim is ambiguous and stays
+  /// unstamped; everything unprovable counts as self-built.
+  /// Returns whether anything was stamped.
+  bool _backfillSubscriptionMarkers() {
+    final Map<String, Set<String>> policyClaims = <String, Set<String>>{};
+    final Map<String, Set<String>> poolClaims = <String, Set<String>>{};
+    void claimPolicy(String id, String subId) =>
+        policyClaims.putIfAbsent(id, () => <String>{}).add(subId);
+    void claimPool(String id, String subId) =>
+        poolClaims.putIfAbsent(id, () => <String>{}).add(subId);
+    void claimBase(RoutingProfile base, String subId) {
+      for (final FlowPolicy policy in base.policies) {
+        claimPolicy(policy.id, subId);
+      }
+      for (final ExitPool pool in base.pools) {
+        if (!pool.isDedicatedPool) claimPool(pool.id, subId);
+      }
+    }
+
+    for (final SubscriptionTemplate template in _state.subscriptionTemplates) {
+      for (final FlowPolicy policy in template.profile.policies) {
+        if (policy.id.startsWith('imported-policy-')) {
+          claimPolicy(policy.id, template.subscriptionId);
+        }
+      }
+      final RoutingProfile? base = template.baseProfile;
+      if (base != null) claimBase(base, template.subscriptionId);
+    }
+    for (final MapEntry<String, RoutingProfile> e
+        in _state.importedProfileBases.entries) {
+      claimBase(e.value, e.key);
+    }
+    final RoutingProfile? active = _state.activeProfile;
+    if (active != null && active.id.startsWith('sub-template-')) {
+      final String subId = active.id.substring('sub-template-'.length);
+      for (final FlowPolicy policy in active.policies) {
+        if (policy.id.startsWith('imported-policy-')) {
+          claimPolicy(policy.id, subId);
+        }
+      }
+    }
+    Map<String, String> unique(Map<String, Set<String>> claims) =>
+        <String, String>{
+          for (final MapEntry<String, Set<String>> e in claims.entries)
+            if (e.value.length == 1) e.key: e.value.single,
+        };
+    final Map<String, String> policyEvidence = unique(policyClaims);
+    final Map<String, String> poolEvidence = unique(poolClaims);
+    int markedCount(RoutingProfile? profile) => profile == null
+        ? 0
+        : profile.policies
+                .where((FlowPolicy p) => p.isSubscriptionSourced)
+                .length +
+            profile.pools.where((ExitPool p) => p.isSubscriptionSourced).length;
+    int totalMarked() =>
+        markedCount(_state.activeProfile) +
+        _state.userScenarios.fold<int>(
+          0,
+          (int sum, RoutingProfile p) => sum + markedCount(p),
+        ) +
+        _state.subscriptionTemplates.fold<int>(
+          0,
+          (int sum, SubscriptionTemplate t) =>
+              sum + markedCount(t.profile) + markedCount(t.baseProfile),
+        ) +
+        _state.importedProfileBases.values.fold<int>(
+          0,
+          (int sum, RoutingProfile p) => sum + markedCount(p),
+        );
+    final int before = totalMarked();
+    RoutingProfile stamp(RoutingProfile profile) => backfillSubscriptionMarkers(
+          profile,
+          policyEvidence: policyEvidence,
+          poolEvidence: poolEvidence,
+        );
+    if (_state.activeProfile != null) {
+      _state.activeProfile = stamp(_state.activeProfile!);
+    }
+    for (int i = 0; i < _state.userScenarios.length; i++) {
+      _state.userScenarios[i] = stamp(_state.userScenarios[i]);
+    }
+    for (final SubscriptionTemplate template in _state.subscriptionTemplates) {
+      template.profile = stampSubscriptionProfile(
+        stamp(template.profile),
+        template.subscriptionId,
+        provenPolicyIds: <String>{
+          for (final FlowPolicy p
+              in template.baseProfile?.policies ?? const <FlowPolicy>[])
+            p.id,
+        },
+        provenPoolIds: <String>{
+          for (final ExitPool p
+              in template.baseProfile?.pools ?? const <ExitPool>[])
+            p.id,
+        },
+      );
+      if (template.baseProfile != null) {
+        template.baseProfile = stamp(template.baseProfile!);
+      }
+    }
+    for (final String key in _state.importedProfileBases.keys.toList()) {
+      _state.importedProfileBases[key] = stamp(
+        _state.importedProfileBases[key]!,
+      );
+    }
+    final int after = totalMarked();
+    return after > before;
+  }
 
   void deleteSubscriptionTemplate(String templateId) {
     _state.subscriptionTemplates.removeWhere((t) => t.id == templateId);
@@ -489,6 +621,25 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  /// 工具页布局（页头调色板菜单选择，持久记住；恢复推荐
+  /// 回到 A 分组列表）。
+  ToolsLayout get toolsLayout => _state.toolsLayout;
+
+  void setToolsLayout(ToolsLayout layout) {
+    if (_state.toolsLayout == layout) return;
+    _state.toolsLayout = layout;
+    _persist();
+  }
+
+  /// 洞察页「现在」区块卡折叠状态（默认折叠，持久记住）。
+  bool get insightsNowCollapsed => _state.insightsNowCollapsed;
+
+  void setInsightsNowCollapsed(bool collapsed) {
+    if (_state.insightsNowCollapsed == collapsed) return;
+    _state.insightsNowCollapsed = collapsed;
+    _persist();
+  }
+
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 
@@ -606,6 +757,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> load() async {
     _state = await _store.load();
+    final bool markersBackfilled = _backfillSubscriptionMarkers();
     _loaded = true;
     ExitProbeRetention.minutes = settings.exitProbeRetentionMinutes;
     for (final String notice in _state.loadNotices) {
@@ -616,7 +768,8 @@ class AppController extends ChangeNotifier {
     // document replaces the broken one — the original is in
     // the rotating backups / pre-heal archive. Never persist
     // over a future-schema document.
-    final bool repaired = _state.healedPolicyCount > 0 ||
+    final bool repaired = markersBackfilled ||
+        _state.healedPolicyCount > 0 ||
         _state.salvagedSections.isNotEmpty ||
         _state.restoredFromBackup ||
         _state.migratedFromVersion != null;
@@ -946,6 +1099,7 @@ class AppController extends ChangeNotifier {
           _sanitizeImportedProfile(restored.importedProfileBases[key]!);
     }
     _state = restored;
+    _backfillSubscriptionMarkers();
     ExitProbeRetention.minutes = settings.exitProbeRetentionMinutes;
     _persist();
   }

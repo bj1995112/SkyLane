@@ -5958,7 +5958,7 @@ class _GradientButton extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                     horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-                child: Center(child: _buttonLabel(label)),
+                child: Center(child: _buttonLabel(context, label)),
               ),
             ),
           ),
@@ -5988,7 +5988,7 @@ class _SolidButton extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-            child: Center(child: _buttonLabel(label)),
+            child: Center(child: _buttonLabel(context, label)),
           ),
         ),
       ),
@@ -5996,12 +5996,14 @@ class _SolidButton extends StatelessWidget {
   }
 }
 
-Widget _buttonLabel(String label) {
+Widget _buttonLabel(BuildContext context, String label) {
   return Text(
     label,
     textAlign: TextAlign.center,
-    style: const TextStyle(
-      color: AppColors.white,
+    style: TextStyle(
+      // Paired label role: inside a card the primary is
+      // re-derived against the card fill, so white would strand.
+      color: context.palette.onPrimary,
       fontSize: AppType.title,
       fontWeight: FontWeight.w700,
     ),

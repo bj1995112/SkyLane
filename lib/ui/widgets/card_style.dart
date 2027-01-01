@@ -157,10 +157,14 @@ enum CardInfoField {
 /// slot. [strategy] manages the strategy-page block cards
 /// （场景条 / 流量走向 / 入口区）; rule cards keep [rules] and
 /// pool cards keep [proxy], so the rule table stays unchanged.
+/// [insights] manages the insights-page block card （现在）;
+/// destination / app / connection entry rows are not cards
+/// and keep their own row rendering.
 enum CardStyleScope {
   global('全局', 'Global'),
   home('首页', 'Home'),
   strategy('策略', 'Strategy'),
+  insights('洞察', 'Insights'),
   rules('规则', 'Rules'),
   proxy('代理', 'Proxy'),
   subscription('订阅', 'Subscriptions');
@@ -253,6 +257,14 @@ enum CardKind {
   /// blocks, not rule or pool cards.
   strategy('策略区块卡', 'Strategy Block Cards', <CardInfoField>[]),
 
+  /// Insights 现在 block card: appearance only; the share bar,
+  /// tabs, filters and entry rows inside are never field-gated.
+  /// Its slot is `insights.now`.
+  insightsNow('洞察现在卡', 'Insights Now Card', <CardInfoField>[]),
+
+  /// The insights scope spans the 现在 block card only.
+  insights('洞察区块卡', 'Insights Block Cards', <CardInfoField>[]),
+
   /// The global layer: every field any real card renders.
   all('全部卡片', 'All Cards', CardInfoField.values);
 
@@ -283,11 +295,13 @@ enum CardKind {
       if (slotId == 'home.network') return CardKind.homeNetwork;
       if (slotId == 'strategy.scene') return CardKind.strategyScene;
       if (slotId == 'strategy.flow') return CardKind.strategyFlow;
+      if (slotId == 'insights.now') return CardKind.insightsNow;
     }
     return switch (scope) {
       CardStyleScope.global => CardKind.all,
       CardStyleScope.home => CardKind.home,
       CardStyleScope.strategy => CardKind.strategy,
+      CardStyleScope.insights => CardKind.insights,
       CardStyleScope.rules => CardKind.rule,
       CardStyleScope.proxy => CardKind.proxy,
       CardStyleScope.subscription => CardKind.subscription,
@@ -316,6 +330,7 @@ enum CardKind {
             CardKind.strategyScene,
             CardKind.strategyFlow,
           ],
+        CardKind.insights => const <CardKind>[CardKind.insightsNow],
         _ => <CardKind>[this],
       };
 }

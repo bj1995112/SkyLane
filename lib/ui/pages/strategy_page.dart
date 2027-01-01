@@ -450,7 +450,6 @@ class _StrategyPageState extends State<StrategyPage> {
   bool _localSceneCollapsed = true;
   bool _localFlowCollapsed = true;
   bool _contentCollapsed = false;
-  bool _gridCollapsed = false;
   String _strategyTab = '规则表';
   String _diagTab = '命中分析';
 
@@ -1102,35 +1101,8 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Confirmation toast with a real 撤销 action (6s window). The
   /// undo closure must restore only the deleted item against the
   /// *current* profile, never a whole stale profile snapshot.
-  void _showUndoSnackBar(String message, VoidCallback onUndo) {
-    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
-    messenger.clearSnackBars();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 6),
-        persist: false, // action snackbars persist by default
-        behavior: SnackBarBehavior.floating,
-        margin: EdgeInsets.fromLTRB(
-          AppSpacing.lg,
-          0,
-          AppSpacing.lg,
-          keyboardUp
-              ? AppSpacing.lg
-              : AppSpacing.floatingNavClearance +
-                  MediaQuery.viewPaddingOf(context).bottom,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.seg),
-        ),
-        action: SnackBarAction(
-          label: context.pick('撤销', 'Undo'),
-          onPressed: onUndo,
-        ),
-      ),
-    );
-  }
+  void _showUndoSnackBar(String message, VoidCallback onUndo) =>
+      showSkyUndoSnackBar(context, message, onUndo: onUndo);
 
   /// Discard-draft confirmation for editor sheets. Returns true
   /// when the sheet may close (clean, or user chose 放弃修改).
@@ -1593,43 +1565,64 @@ class _StrategyPageState extends State<StrategyPage> {
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.md),
           _contentCard(
-            summary: context.pick('规则表', 'Rule table'),
-            children: <Widget>[_policyCardStream()],
-          ),
-        ];
-      case StrategyLayout.grid:
-        return <Widget>[
-          ..._sceneAndDraft(),
-          const SizedBox(height: AppSpacing.md),
-          _strategyEntryGrid(),
-          const SizedBox(height: AppSpacing.md),
-          _contentCard(
+            title: context.pick('规则表', 'Rule table'),
+            subtitle: context.pick(
+                '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
+                'First match wins · drag to reorder · '
+                    'tap a card to expand its fields and edit'),
             summary: context.pick('规则表', 'Rule table'),
             children: <Widget>[_policyCardStream()],
           ),
         ];
       case StrategyLayout.tabs:
+        // 规则表保留内容卡本体：卡头直接是分区名+副标题，
+        // 等宽四页签在卡头下，规则表本体原样。
+        if (_strategyTab == '规则表') {
+          return <Widget>[
+            ..._sceneAndDraft(),
+            const SizedBox(height: AppSpacing.md),
+            _trafficFlowCard(),
+            const SizedBox(height: AppSpacing.md),
+            _contentCard(
+              title: context.pick('规则表', 'Rule table'),
+              subtitle: context.pick(
+                  '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
+                  'First match wins · drag to reorder · '
+                      'tap a card to expand its fields and edit'),
+              summary:
+                  context.pick('当前 $_strategyTab', 'Current: $_strategyTab'),
+              children: <Widget>[
+                _strategyTabs(),
+                const SizedBox(height: AppSpacing.lg),
+                _policyCardStream(),
+              ],
+            ),
+          ];
+        }
+        // 出口池 / 规则集 / 诊断去掉内容区大卡嵌套外壳：
+        // 只留等宽页签 + 子页头部（标题/副标题/新建）+ 列表，
+        // 与一页滚动版子页共用同一头部与列表组件。
         return <Widget>[
           ..._sceneAndDraft(),
           const SizedBox(height: AppSpacing.md),
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.md),
-          _contentCard(
-            summary: context.pick('当前 $_strategyTab', 'Current: $_strategyTab'),
-            children: <Widget>[
-              _strategyTabs(),
-              const SizedBox(height: AppSpacing.lg),
-              ..._strategyTabContent(),
-            ],
-          ),
+          _strategyTabs(),
+          const SizedBox(height: AppSpacing.lg),
+          _sectionHeader(_strategyTab),
+          const SizedBox(height: AppSpacing.md),
+          ..._strategyTabContent(),
         ];
     }
   }
 
-  /// 内容区卡（策略页第三卡）：默认展开，内部等宽页签 +
-  /// 子页头/列表；规则表整块复用 [_policyCardStream]，
-  /// 一行不改。折叠只留当前分区摘要。
+  /// 内容区卡（策略页第三卡，仅规则表保留）：默认展开，
+  /// 卡头直接是当前分区名 + 一句副标题，不再叠「内容区」
+  /// 双标题；页签版等宽四页签在卡头下。规则表本体整块
+  /// 复用 [_policyCardStream]，一行不改。折叠只留摘要。
   Widget _contentCard({
+    required String title,
+    required String subtitle,
     required String summary,
     required List<Widget> children,
   }) {
@@ -1642,28 +1635,38 @@ class _StrategyPageState extends State<StrategyPage> {
     final Widget summaryWidget =
         Text(summary, style: AppText.of(context).bodySmall());
     if (style == null) {
-      return _plainCard(
+      return KeyedSubtree(
+        key: const ValueKey<String>('strategy-content-card'),
+        child: _plainCard(
         padding: const EdgeInsets.symmetric(
             horizontal: AppSpacing.sm, vertical: AppSpacing.cardPadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             _plainBlockHeader(
-              context.pick('内容区', 'Content'),
+              title,
               collapsed: _contentCollapsed,
               onCollapsed: (bool c) => setState(() => _contentCollapsed = c),
               foldKey: const ValueKey<String>('strategy-content-fold'),
             ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              subtitle,
+              style: AppText.of(context)
+                  .bodySmall(context.palette.textSecondary),
+            ),
             const SizedBox(height: AppSpacing.sm),
             if (_contentCollapsed) summaryWidget else body,
           ],
+        ),
         ),
       );
     }
     return SkyCard(
       key: const ValueKey<String>('strategy-content-card'),
       style: style,
-      title: context.pick('内容区', 'Content'),
+      title: title,
+      subtitle: subtitle,
       trailing: CardStyleEntryButton(
         slotId: 'strategy.flow',
         slotLabel: context.pick('策略内容区卡', 'Strategy Content Card'),
@@ -1776,6 +1779,8 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
   }
 
+  /// 页签版非规则表分区的列表本体，与一页滚动版子页
+  /// （[_subPageContent]）共用同一组件，不再套内容区大卡。
   List<Widget> _strategyTabContent() {
     switch (_strategyTab) {
       case '出口池':
@@ -1789,186 +1794,115 @@ class _StrategyPageState extends State<StrategyPage> {
     }
   }
 
-  Widget _strategyEntryGrid() {
-    final int enabledPolicies =
-        _profile.policies.where((p) => p.enabled).length;
-    final List<(String, String, IconData, Color, VoidCallback?)> entries =
-        <(String, String, IconData, Color, VoidCallback?)>[
-      (
-        '规则表',
-        context.pick('启用 $enabledPolicies/${_profile.policies.length} 条',
-            '$enabledPolicies/${_profile.policies.length} enabled'),
-        Icons.account_tree_outlined,
-        AppColors.catIndigo,
-        () {
-          if (_scrollController.hasClients) {
-            _scrollController.animateTo(
-              _scrollController.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 350),
-              curve: Curves.easeOut,
-            );
-          }
-        },
-      ),
-      (
-        '出口池',
-        context.pick(
-            '${_profile.pools.length} 个池', '${_profile.pools.length} pools'),
-        Icons.group_work_outlined,
-        AppColors.catGreen,
-        () => _goTo('出口池'),
-      ),
-      (
-        '规则集',
-        context.pick('${_ruleSets.length} 套', '${_ruleSets.length} sets'),
-        Icons.library_books_outlined,
-        AppColors.catCyan,
-        () => _goTo('规则集'),
-      ),
-      (
-        '诊断',
-        _hitSummaryLabel(),
-        Icons.bar_chart_outlined,
-        AppColors.catAmber,
-        () => _goTo('诊断'),
-      ),
-    ];
-    final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.strategy, 'strategy.flow');
-    final Widget grid = LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final bool oneColumn = constraints.maxWidth < 300 ||
-            MediaQuery.textScalerOf(context).scale(1) > 1.6;
-        final double tileWidth = oneColumn
-            ? constraints.maxWidth
-            : (constraints.maxWidth - AppSpacing.md) / 2;
-        return Wrap(
-          spacing: AppSpacing.md,
-          runSpacing: AppSpacing.md,
-          children: <Widget>[
-            for (final (
-                  String label,
-                  String sub,
-                  IconData icon,
-                  Color color,
-                  VoidCallback? onTap
-                ) in entries)
-              SizedBox(
-                width: tileWidth,
-                child: Material(
-                  color: context.palette.surfaceElevated,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
-                  child: InkWell(
-                    key: ValueKey<String>('strategy-grid-$label'),
-                    onTap: onTap,
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 96),
-                      padding: const EdgeInsets.all(AppSpacing.md),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(AppRadius.lg),
-                        border: Border.all(color: context.palette.border),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          _iconTile(icon, color),
-                          const SizedBox(height: AppSpacing.sm),
-                          Text(
-                            context.tr(label),
-                            style: AppText.of(context)
-                                .body()
-                                .copyWith(fontWeight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: AppSpacing.xs),
-                          Text(sub, style: AppText.of(context).bodySmall()),
-                        ],
-                      ),
-                    ),
-                  ),
+  /// 分区头部元信息：副标题一句 + 右端新建动作（无新建
+  /// 操作的分区为 null）。页签版分区头与一页滚动版子页头
+  /// 共用，保证两版标题/副标题/新建一致。
+  (String, String?, VoidCallback?) _sectionMeta(String page) =>
+      switch (page) {
+        '规则集' => (
+            context.pick('预定义的流量规则集合，供流分类引用',
+                'Predefined rule collections referenced by flow classes'),
+            context.tr('添加'),
+            _showAddRuleSetsSheet
+          ),
+        '出口池' => (
+            context.pick('候选出口集合，选择器决定池内如何挑节点',
+                'Candidate exits; the selector picks a node in the pool'),
+            context.pick('新建', 'New'),
+            () => _editPool(null)
+          ),
+        '诊断' => (
+            context.pick('命中分析与链路追踪', 'Hit analysis and trace'),
+            null,
+            null
+          ),
+        '命中分析' => (
+            context.pick('逐策略诊断：谁命中、谁零命中、为什么',
+                'Per-policy diagnosis: hits, zeros and why'),
+            null,
+            null
+          ),
+        '链路追踪' => (
+            context.pick('选条件看判定路径，并与真实请求对照',
+                'Pick conditions to see the judged path against a real request'),
+            null,
+            null
+          ),
+        _ => ('', null, null),
+      };
+
+  /// 子页头部本体：大标题 + 灰副标题，右上蓝色描边
+  /// 「+新建」胶囊（仅真有新建操作的分区）。页签版直接用，
+  /// 一页滚动版子页在它上方再加返回链。
+  Widget _sectionHeader(String page) {
+    final (String subtitle, String? actionLabel, VoidCallback? onAction) =
+        _sectionMeta(page);
+    final Color blue = context.palette.primarySolid;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                context.tr(page),
+                style: AppText.of(context)
+                    .pageTitle()
+                    .copyWith(fontSize: AppType.heroSmall, height: 1.15),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                subtitle,
+                style: AppText.of(context).bodySmall(
+                  context.palette.textSecondary,
                 ),
               ),
-          ],
-        );
-      },
-    );
-    final Widget summary = Text(
-      context.pick(
-          '规则表 · 出口池 · 规则集 · 诊断', 'Rules · Pools · Sets · Diagnostics'),
-      style: AppText.of(context).bodySmall(),
-    );
-    if (style == null) {
-      return _plainCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _plainBlockHeader(
-              context.pick('策略入口', 'Strategy entries'),
-              collapsed: _gridCollapsed,
-              onCollapsed: (bool c) => setState(() => _gridCollapsed = c),
-              foldKey: const ValueKey<String>('strategy-grid-fold'),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_gridCollapsed) summary else grid,
-          ],
+            ],
+          ),
         ),
-      );
-    }
-    return SkyCard(
-      key: const ValueKey<String>('strategy-grid-card'),
-      style: style,
-      title: context.pick('策略入口', 'Strategy entries'),
-      trailing: CardStyleEntryButton(
-        slotId: 'strategy.flow',
-        slotLabel: context.pick('策略入口卡', 'Strategy Entries Card'),
-        scope: CardStyleScope.strategy,
-        compact: true,
-      ),
-      collapsible: true,
-      expanded: !_gridCollapsed,
-      onExpansionChanged: (bool e) => setState(() => _gridCollapsed = !e),
-      foldKey: const ValueKey<String>('strategy-grid-fold'),
-      collapsedSummary: summary,
-      ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
-      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-      child: grid,
+        if (actionLabel != null && onAction != null)
+          Material(
+            color: AppColors.transparent,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              key: ValueKey<String>('strategy-section-new-$page'),
+              onTap: onAction,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(color: blue),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.add, size: 16, color: blue),
+                    const SizedBox(width: AppSpacing.s3),
+                    Text(
+                      actionLabel,
+                      style: TextStyle(
+                        color: blue,
+                        fontSize: AppType.body,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
   /// Sub-page header, observation-aligned: blue text back link on the
-  /// left, large title + grey subtitle, blue outlined "+新建" capsule
-  /// top-right (only where creating is a real operation).
+  /// left, then the shared section header (title + subtitle +
+  /// "+新建" capsule where creating is a real operation).
   Widget _subHeader() {
-    final (String subtitle, String? actionLabel, VoidCallback? onAction) =
-        switch (_subPage) {
-      '规则集' => (
-          context.pick('预定义的流量规则集合，供流分类引用',
-              'Predefined rule collections referenced by flow classes'),
-          context.tr('添加'),
-          _showAddRuleSetsSheet
-        ),
-      '出口池' => (
-          context.pick('候选出口集合，选择器决定池内如何挑节点',
-              'Candidate exits; the selector picks a node in the pool'),
-          context.pick('新建', 'New'),
-          () => _editPool(null)
-        ),
-      '诊断' => (context.pick('命中分析与链路追踪', 'Hit analysis and trace'), null, null),
-      '命中分析' => (
-          context.pick('逐策略诊断：谁命中、谁零命中、为什么',
-              'Per-policy diagnosis: hits, zeros and why'),
-          null,
-          null
-        ),
-      '链路追踪' => (
-          context.pick('选条件看判定路径，并与真实请求对照',
-              'Pick conditions to see the judged path against a real request'),
-          null,
-          null
-        ),
-      _ => ('', null, null),
-    };
     final Color blue = context.palette.primarySolid;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2000,64 +1934,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    context.tr(_subPage),
-                    style: AppText.of(context)
-                        .pageTitle()
-                        .copyWith(fontSize: AppType.heroSmall, height: 1.15),
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  Text(
-                    subtitle,
-                    style: AppText.of(context).bodySmall(
-                      context.palette.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (actionLabel != null && onAction != null)
-              Material(
-                color: AppColors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: InkWell(
-                  onTap: onAction,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(color: blue),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(Icons.add, size: 16, color: blue),
-                        const SizedBox(width: AppSpacing.s3),
-                        Text(
-                          actionLabel,
-                          style: TextStyle(
-                            color: blue,
-                            fontSize: AppType.body,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+        _sectionHeader(_subPage),
       ],
     );
   }
@@ -2240,11 +2117,12 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   /// 当前场景区块卡（首页卡规矩：一壳一头、三问四字段、
-  /// 一钮、不重复）。折叠摘要 = 场景名（+已修改徽标）/
-  /// 启用条数 / 兜底去向，右端唯一主操作「切换场景」；
-  /// 展开看说明、处置统计、QUIC 开关与 ⋯ 菜单（复制为
-  /// 新模板/重命名/导出/导入/恢复内置原版）。内置场景
-  /// 直接改并持久化，不自动复制；改过标「已修改」。
+  /// 一钮、不重复）。折叠摘要左列 = 场景名（+已修改徽标）
+  /// 一行、启用条数/兜底副行，右端小胶囊「切换场景」同行；
+  /// 展开看说明、四等分处置统计、⋯ 菜单（复制为新模板/
+  /// 重命名/导出/导入/恢复内置原版），底部 QUIC 状态在左、
+  /// 「切换场景」在右（展开区无同一操作，保留主操作按钮）。
+  /// 内置场景直接改并持久化，不自动复制；改过标「已修改」。
   Widget _sceneCard() {
     final List<FlowPolicy> enabled =
         _profile.policies.where((p) => p.enabled).toList();
@@ -2272,87 +2150,100 @@ class _StrategyPageState extends State<StrategyPage> {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.strategy, 'strategy.scene');
 
-    final Widget summaryFields = Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.xs,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        Text(
-          _profile.name,
-          style:
-              AppText.of(context).body().copyWith(fontWeight: FontWeight.w800),
-        ),
-        if (modified)
-          Container(
+    // 主操作小胶囊：折叠摘要右端与展开底部右端共用同一
+    // 样式/动作（展开区无同一操作，按规矩例外保留）。
+    Widget switchCapsule(Key key) => FilledButton.tonal(
+          key: key,
+          onPressed: _showTemplates,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 44),
             padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-            decoration: BoxDecoration(
-              color: context.palette.warning.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-            child: Text(
-              context.pick('已修改', 'Modified'),
-              style: TextStyle(
-                  color: context.palette.warning,
-                  fontSize: AppType.label,
-                  fontWeight: FontWeight.w700),
-            ),
+                horizontal: AppSpacing.s14, vertical: AppSpacing.xs),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+                fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
           ),
-        Text(
-          context.pick(
-            '启用 ${enabled.length}/${_profile.policies.length} 条',
-            '${enabled.length}/${_profile.policies.length} enabled',
-          ),
-          style: AppText.of(context).bodySmall(),
-        ),
-        Text(
-          context.pick('兜底$fallback', 'Fallback: $fallback'),
-          style: AppText.of(context).bodySmall(),
-        ),
-      ],
-    );
-    final Widget switchButton = FilledButton.tonal(
-      key: const ValueKey<String>('strategy-scene-switch'),
-      onPressed: _showTemplates,
-      child: Text(context.tr('切换场景')),
-    );
+          child: Text(context.tr('切换场景')),
+        );
     final Widget summary = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final bool stacked = constraints.maxWidth < 340 ||
-            MediaQuery.textScalerOf(context).scale(1) > 1.3;
-        if (stacked) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              summaryFields,
-              const SizedBox(height: AppSpacing.sm),
-              Align(alignment: Alignment.centerRight, child: switchButton),
-            ],
-          );
-        }
+        // 同行不堆叠；极窄/大字号时胶囊可收缩换行不溢出。
+        final bool tight = constraints.maxWidth < 300 ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.6;
+        final Widget capsule =
+            switchCapsule(const ValueKey<String>('strategy-scene-switch'));
         return Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
-            Expanded(child: summaryFields),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      _profile.name,
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    if (modified)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+                        decoration: BoxDecoration(
+                          color:
+                              context.palette.warning.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                        child: Text(
+                          context.pick('已修改', 'Modified'),
+                          style: TextStyle(
+                              color: context.palette.warning,
+                              fontSize: AppType.label,
+                              fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(
+                  context.pick(
+                    '启用 ${enabled.length}/${_profile.policies.length} 条 · 兜底$fallback',
+                    '${enabled.length}/${_profile.policies.length} enabled · Fallback: $fallback',
+                  ),
+                  style: AppText.of(context).bodySmall(),
+                ),
+                ],
+              ),
+            ),
             const SizedBox(width: AppSpacing.sm),
-            switchButton,
+            if (tight) Flexible(child: capsule) else capsule,
           ],
         );
       },
     );
 
-    Widget stat(String value, String label) => Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(value,
-                  style: AppText.of(context).body().copyWith(
-                      fontSize: AppType.bodyLarge,
-                      fontWeight: FontWeight.w700,
-                      height: 1.1)),
-              const SizedBox(height: AppSpacing.xxs),
-              Text(label, style: AppText.of(context).caption()),
-            ],
+    // 四等分统计：标签在上、数值在下，兜底去向池名完整
+    // 换行不截断。
+    Widget stat(String value, String label, {bool last = false}) => Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(right: last ? 0 : AppSpacing.sm),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(label, style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(value,
+                    style: AppText.of(context).body().copyWith(
+                        fontSize: AppType.bodyLarge,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15)),
+              ],
+            ),
           ),
         );
 
@@ -2445,45 +2336,64 @@ class _StrategyPageState extends State<StrategyPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             stat('$proxy', context.pick('代理', 'Proxy')),
-            const SizedBox(width: AppSpacing.sm),
             stat('$direct', context.pick('直连', 'Direct')),
-            const SizedBox(width: AppSpacing.sm),
             stat('$block', context.pick('拦截', 'Reject')),
-            const SizedBox(width: AppSpacing.sm),
-            stat(fallback, context.pick('兜底去向', 'Fallback')),
+            stat(fallback, context.pick('兜底去向', 'Fallback'), last: true),
           ],
         ),
         const SizedBox(height: AppSpacing.md),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    context.pick('QUIC 拦截', 'QUIC block'),
-                    style: AppText.of(context)
-                        .body()
-                        .copyWith(fontWeight: FontWeight.w600),
+        Text(
+          context.pick(
+            '拒绝未被前面策略命中的 QUIC（UDP/443）促其回退 TCP；未被国内集命中的国内/游戏 QUIC 也会被拒绝。',
+            'Reject QUIC (UDP/443) not matched earlier, forcing TCP fallback.',
+          ),
+          style: AppText.of(context).bodySmall(),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        // 底部一行：QUIC 状态在左，「切换场景」按钮在右；
+        // 极窄/大字号时胶囊可收缩换行不溢出。
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool tight = constraints.maxWidth < 300 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.6;
+            final Widget capsule = switchCapsule(
+                const ValueKey<String>('strategy-scene-switch-expanded'));
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Expanded(
+                  child: Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        context.pick('QUIC 拦截', 'QUIC block'),
+                        style: AppText.of(context)
+                            .body()
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      skyIosSwitch(
+                        context,
+                        value: _profile.blockQuic,
+                        onChanged: (bool v) =>
+                            _engine.applyProfile(_profile.copyWith(blockQuic: v)),
+                      ),
+                      Text(
+                        _profile.blockQuic
+                            ? context.pick('已开启', 'On')
+                            : context.pick('已关闭', 'Off'),
+                        key: const ValueKey<String>('strategy-quic-status'),
+                        style: AppText.of(context).bodySmall(),
+                      ),
+                    ],
                   ),
-                  Text(
-                    context.pick(
-                      '拒绝未被前面策略命中的 QUIC（UDP/443）促其回退 TCP；未被国内集命中的国内/游戏 QUIC 也会被拒绝。',
-                      'Reject QUIC (UDP/443) not matched earlier, forcing TCP fallback.',
-                    ),
-                    style: AppText.of(context).bodySmall(),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: AppSpacing.s10),
-            skyIosSwitch(
-              context,
-              value: _profile.blockQuic,
-              onChanged: (bool v) =>
-                  _engine.applyProfile(_profile.copyWith(blockQuic: v)),
-            ),
-          ],
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                if (tight) Flexible(child: capsule) else capsule,
+              ],
+            );
+          },
         ),
       ],
     );
@@ -2588,26 +2498,18 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
     final ResolvedCardStyle? flowStyle =
         _cardStyle(CardStyleScope.strategy, 'strategy.flow');
-    final Widget flowSummary = Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.xs,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: <Widget>[
-        Text(
-          _engine.connected
-              ? context.pick('已连接 · TUN 接管', 'Connected · TUN')
-              : context.pick('未连接 · TUN 待命', 'Disconnected · TUN standby'),
-          style: AppText.of(context)
-              .bodySmall()
-              .copyWith(fontWeight: FontWeight.w700),
-        ),
-        Text(context.tr('自上而下 · 首中即停'), style: AppText.of(context).bodySmall()),
-        Text(
-          context.pick('规则集 $enabledRules/${_profile.ruleSets.length} 套',
-              'Rule sets $enabledRules/${_profile.ruleSets.length}'),
-          style: AppText.of(context).bodySmall(),
-        ),
-      ],
+    // 折叠摘要一行：连接状态 · TUN · 规则表条数 · 规则集套数。
+    final Widget flowSummary = Text(
+      _engine.connected
+          ? context.pick(
+              '已连接 · TUN 接管 · 规则表 $enabledPolicies/${_profile.policies.length} 条 · 规则集 $enabledRules/${_profile.ruleSets.length} 套',
+              'Connected · TUN · Rules $enabledPolicies/${_profile.policies.length} · Rule sets $enabledRules/${_profile.ruleSets.length}')
+          : context.pick(
+              '未连接 · TUN 待命 · 规则表 $enabledPolicies/${_profile.policies.length} 条 · 规则集 $enabledRules/${_profile.ruleSets.length} 套',
+              'Disconnected · TUN standby · Rules $enabledPolicies/${_profile.policies.length} · Rule sets $enabledRules/${_profile.ruleSets.length}'),
+      style: AppText.of(context)
+          .bodySmall()
+          .copyWith(fontWeight: FontWeight.w700),
     );
     final Widget flowContent = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2831,9 +2733,10 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// The one rule table: every policy in match order. Classification (conditions),
   /// disposition (behaviour) and binding (exit pool / manual
-  /// node) are edited from the row; batch behaviour reassignment
-  /// sits in the header. No separate class/behaviour/policy/
-  /// route-chain sub-pages.
+  /// node) are edited from the row. Title/subtitle live on the
+  /// content-card header (no double title); this header row is
+  /// only 批量改行为 + ＋新建 on one row, body unchanged. No
+  /// separate class/behaviour/policy/route-chain sub-pages.
   Widget _policyCardStream() {
     final List<FlowPolicy> policies = _profile.policies;
     final String query = _policyQuery.trim();
@@ -2849,29 +2752,18 @@ class _StrategyPageState extends State<StrategyPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final Widget title = Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  context.pick('规则表', 'Rule table'),
-                  style: AppText.of(context).sectionTitle().copyWith(
-                      fontSize: AppType.sectionLarge,
-                      fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  context.pick(
-                      '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
-                      'First match wins · drag to reorder · '
-                          'tap a card to expand its fields and edit'),
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textSecondary),
-                ),
-              ],
-            );
-            final List<Widget> actions = <Widget>[
+        // 头部动作行：批量改行为与 ＋新建同行（标题/副标题
+        // 已在内容区卡头，本体以下原样）。
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
               TextButton(
+                key: const ValueKey<String>('strategy-policy-batch'),
                 onPressed: _showBehaviourBatchSheet,
                 child: Text(context.pick('批量改行为', 'Batch behaviour')),
               ),
@@ -2879,22 +2771,23 @@ class _StrategyPageState extends State<StrategyPage> {
                 color: context.palette.primarySolid,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 child: InkWell(
+                  key: const ValueKey<String>('strategy-policy-new'),
                   onTap: () => _editPolicy(null),
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        const Icon(Icons.add, size: 15, color: AppColors.white),
+                        Icon(Icons.add,
+                            size: 15, color: context.palette.onPrimary),
                         const SizedBox(width: AppSpacing.xxs),
                         Text(
                           context.pick('新建', 'New'),
                           style: TextStyle(
-                            color: AppColors.white,
+                            color: context.palette.onPrimary,
                             fontSize: AppType.bodyCompact,
                             fontWeight: FontWeight.w700,
                           ),
@@ -2904,38 +2797,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
-            ];
-            // Narrow width / large text / long English labels:
-            // title + Batch behaviour + New overflowed the row
-            // (320px + 2x text pushed New off-screen). Stack the
-            // actions under the title there; wide layout is the
-            // approved single row unchanged.
-            final bool stacked =
-                MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
-                    constraints.maxWidth < 430;
-            if (stacked) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  title,
-                  const SizedBox(height: AppSpacing.sm),
-                  Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: actions,
-                  ),
-                ],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Expanded(child: title),
-                ...actions,
-              ],
-            );
-          },
+            ],
+          ),
         ),
         const SizedBox(height: AppSpacing.cardGap),
         _searchField(
@@ -3568,9 +3431,20 @@ class _StrategyPageState extends State<StrategyPage> {
               subtitleOverride:
                   '自定义 · ${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${strategyFallbackLabels(scene, nodes: _engine.nodes).$1}',
-              applyWithChoice: (ModifiedRulesChoice choice) =>
-                  _engine.applyUserScenario(scene, modifiedRules: choice),
-              switchPreview: _engine.previewUserScenarioSwitch(scene),
+              applyWithChoice: (
+                ModifiedRulesChoice choice,
+                SubscriptionAssetChoice subChoice,
+              ) =>
+                  _engine.applyUserScenario(
+                scene,
+                modifiedRules: choice,
+                subscriptionAssets: subChoice,
+              ),
+              switchPreviewFor: (SubscriptionAssetChoice subChoice) =>
+                  _engine.previewUserScenarioSwitch(
+                scene,
+                subscriptionAssets: subChoice,
+              ),
               onRename: () => _renameUserScene(scene),
               onEdit: () => _editUserScene(scene),
               onDelete: () async {
@@ -3953,13 +3827,23 @@ class _StrategyPageState extends State<StrategyPage> {
       template.profile,
       subtitleOverride: '订阅模板 · ${deleted ? '来源订阅已删除' : '来源订阅'} · '
           '${template.profile.policies.length} 策略$when',
-      applyWithChoice: (ModifiedRulesChoice choice) {
-        _engine.applySubscriptionTemplate(template, modifiedRules: choice);
+      applyWithChoice:
+          (ModifiedRulesChoice choice, SubscriptionAssetChoice subChoice) {
+        _engine.applySubscriptionTemplate(
+          template,
+          modifiedRules: choice,
+          subscriptionAssets: subChoice,
+        );
         return _engine.profile.id == template.profile.id;
       },
       // Core preview of the landed profile (modified template
       // rules kept under the default choice, cache carried).
-      switchPreview: _engine.previewSubscriptionTemplateSwitch(template),
+      switchPreviewFor: (SubscriptionAssetChoice subChoice) =>
+          _engine.previewSubscriptionTemplateSwitch(
+        template,
+        subscriptionAssets: subChoice,
+      ),
+      targetSubscriptionId: template.subscriptionId,
       onDelete: () async {
         if (!await _confirmDelete(
           title: context.pick('删除订阅模板', 'Delete template'),
@@ -3984,8 +3868,13 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _presetRow(
     RoutingProfile preset, {
     String? subtitleOverride,
-    bool Function(ModifiedRulesChoice choice)? applyWithChoice,
-    SceneSwitchPreview? switchPreview,
+    bool Function(
+      ModifiedRulesChoice choice,
+      SubscriptionAssetChoice subChoice,
+    )? applyWithChoice,
+    SceneSwitchPreview? Function(SubscriptionAssetChoice subChoice)?
+        switchPreviewFor,
+    String? targetSubscriptionId,
     VoidCallback? onRename,
     VoidCallback? onEdit,
     VoidCallback? onCopyEdit,
@@ -4030,8 +3919,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   height: 30,
                   decoration:
                       BoxDecoration(color: primary, shape: BoxShape.circle),
-                  child:
-                      const Icon(Icons.check, size: 18, color: AppColors.white),
+                  child: Icon(Icons.check,
+                      size: 18, color: context.palette.onPrimary),
                 ),
             ],
           ),
@@ -4062,7 +3951,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => _previewTemplate(
                     preset,
                     applyWithChoice: applyWithChoice,
-                    switchPreview: switchPreview,
+                    switchPreviewFor: switchPreviewFor,
+                    targetSubscriptionId: targetSubscriptionId,
                   ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
@@ -4098,7 +3988,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => _previewTemplate(
                     preset,
                     applyWithChoice: applyWithChoice,
-                    switchPreview: switchPreview,
+                    switchPreviewFor: switchPreviewFor,
+                    targetSubscriptionId: targetSubscriptionId,
                   ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
@@ -4268,288 +4159,333 @@ class _StrategyPageState extends State<StrategyPage> {
   /// sheet stayed on top, looking like nothing happened.
   void _previewTemplate(
     RoutingProfile preset, {
-    bool Function(ModifiedRulesChoice choice)? applyWithChoice,
-    SceneSwitchPreview? switchPreview,
+    bool Function(
+      ModifiedRulesChoice choice,
+      SubscriptionAssetChoice subChoice,
+    )? applyWithChoice,
+    SceneSwitchPreview? Function(SubscriptionAssetChoice subChoice)?
+        switchPreviewFor,
+    String? targetSubscriptionId,
   }) {
-    // Core preview of this switch: the landed profile plus the
-    // cancelled / modified old-template rules, classified by
-    // the core (unmarked stock/user rules count as user rules).
-    // Built-in scenes resolve by id here; user scenes and
-    // subscription templates pass their own preview in.
-    final SceneSwitchPreview? preview =
-        switchPreview ?? _engine.previewSceneSwitch(preset.id);
-    // Diff/counts/detail describe the profile as it will
-    // actually land (user assets merged, DNS kept), not the raw
-    // template — the raw diff promised removals/changes the
-    // merge never makes and hid same-id wiring resets.
-    final RoutingProfile landed = preview?.landed ?? preset;
-    final List<String> diff =
-        profileDiffLines(_profile, landed, actualTarget: true);
-    final bool hasResidue = preview?.hasResidue ?? false;
     ModifiedTemplateRuleChoice residueChoice =
         ModifiedTemplateRuleChoice.keepAsUser;
-    final bool selected = preset.id == _engine.activePresetId;
-    final bool inUseAsIs = selected && diff.isEmpty;
-    final int enabledCount =
-        landed.policies.where((FlowPolicy p) => p.enabled).length;
+    // Subscription rules/groups at stake (the target
+    // subscription's own excluded: they stay / restore).
+    final ({int rules, int pools}) subCounts =
+        _profile.subscriptionAssetCountsExcluding(targetSubscriptionId);
+    final bool hasSubAssets = subCounts.rules > 0 || subCounts.pools > 0;
+    SubscriptionAssetChoice subChoice = _engine.subscriptionAssetChoice;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: context.palette.sheetBackground,
       shape: const RoundedRectangleBorder(
-        borderRadius:
-            BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppRadius.sheet),
+        ),
       ),
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          child: SizedBox(
-            height: MediaQuery.of(sheetContext).size.height * 0.82,
-            child: Column(
-              children: <Widget>[
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(AppSpacing.s20,
-                        AppSpacing.s14, AppSpacing.s20, AppSpacing.md),
-                    children: <Widget>[
-                      Center(
-                        child: Container(
-                          width: 44,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: context.palette.borderStrong,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.s18),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+        return StatefulBuilder(
+          builder: (BuildContext sheetContext, StateSetter setSheetState) {
+            // Core preview of this switch: the landed profile
+            // plus the cancelled / modified old-template rules,
+            // classified by the core (unmarked stock/user rules
+            // count as user rules). Recomputed when the
+            // subscription pick changes, so the diff/detail
+            // always describe what applying will land.
+            final SceneSwitchPreview? preview = switchPreviewFor != null
+                ? switchPreviewFor(subChoice)
+                : _engine.previewSceneSwitch(
+                    preset.id,
+                    subscriptionAssets: subChoice,
+                  );
+            final RoutingProfile landed = preview?.landed ?? preset;
+            final List<String> diff =
+                profileDiffLines(_profile, landed, actualTarget: true);
+            final bool hasResidue = preview?.hasResidue ?? false;
+            final bool selected = preset.id == _engine.activePresetId;
+            final bool inUseAsIs = selected && diff.isEmpty;
+            final int enabledCount =
+                landed.policies.where((FlowPolicy p) => p.enabled).length;
+            return SafeArea(
+              child: SizedBox(
+                height: MediaQuery.of(sheetContext).size.height * 0.82,
+                child: Column(
+                  children: <Widget>[
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(AppSpacing.s20,
+                            AppSpacing.s14, AppSpacing.s20, AppSpacing.md),
                         children: <Widget>[
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  preset.name,
-                                  style: AppText.of(context)
-                                      .sectionTitle()
-                                      .copyWith(
-                                          fontSize: AppType.metricXLarge,
-                                          fontWeight: FontWeight.w800),
-                                ),
-                                const SizedBox(height: AppSpacing.xs),
-                                Text(
-                                  preset.description,
-                                  style: AppText.of(context).bodySmall(
-                                    context.palette.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (selected)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: AppSpacing.s10,
-                                  vertical: AppSpacing.s5),
+                          Center(
+                            child: Container(
+                              width: 44,
+                              height: 5,
                               decoration: BoxDecoration(
-                                color: context.palette.primarySolid
-                                    .withValues(alpha: 0.12),
+                                color: context.palette.borderStrong,
                                 borderRadius:
                                     BorderRadius.circular(AppRadius.pill),
                               ),
-                              child: Text(
-                                '使用中',
-                                style: TextStyle(
-                                  color: context.palette.primarySolid,
-                                  fontSize: AppType.labelLarge,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
                             ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.lg),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          TagChip(
-                              label:
-                                  '策略 $enabledCount/${landed.policies.length} 条启用'),
-                          TagChip(
-                              label:
-                                  '规则集 ${landed.ruleSets.map((r) => r.logicalTag).toSet().length} 套'),
-                          TagChip(label: '出口池 ${landed.pools.length} 个'),
-                          TagChip(
-                              label:
-                                  '兜底${strategyFallbackLabels(landed, nodes: _engine.nodes).$1}'),
-                          TagChip(
-                              label: 'QUIC 拦截${landed.blockQuic ? '开' : '关'}'),
-                        ],
-                      ),
-                      if (hasResidue && !inUseAsIs) ...<Widget>[
-                        const SizedBox(height: AppSpacing.s18),
-                        SceneSwitchResidueNotice(
-                          preview: preview!,
-                          oldSceneName: _profile.name,
-                          // Built-in scenes merge user assets in;
-                          // user / subscription templates apply
-                          // as saved (only modified template
-                          // rules merge under the keep choice).
-                          userRulesKept: applyWithChoice == null,
-                          onChoiceChanged:
-                              (ModifiedTemplateRuleChoice choice) =>
-                                  residueChoice = choice,
-                        ),
-                      ],
-                      const SizedBox(height: AppSpacing.s18),
-                      Text(
-                        '策略明细',
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textSecondary)
-                            .copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      for (final FlowPolicy policy in landed.policies)
-                        Padding(
-                          padding:
-                              const EdgeInsets.only(bottom: AppSpacing.s10),
-                          child: Row(
+                          ),
+                          const SizedBox(height: AppSpacing.s18),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              StatusDot(
-                                color: policy.enabled
-                                    ? context.palette.success
-                                    : context.palette.textMuted,
-                                size: 7,
-                              ),
-                              const SizedBox(width: AppSpacing.s10),
                               Expanded(
-                                child: Text(
-                                  policy.name,
-                                  style: AppText.of(context)
-                                      .bodySmall()
-                                      .copyWith(fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                              Text(
-                                _actionLabel(policy.action.type),
-                                style: AppText.of(context).caption(),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (diff.isNotEmpty)
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          childrenPadding:
-                              const EdgeInsets.only(bottom: AppSpacing.sm),
-                          shape: const Border(),
-                          collapsedShape: const Border(),
-                          title: Text(
-                            '与当前方案的差异（${diff.length} 项）',
-                            style: AppText.of(context)
-                                .bodySmall(context.palette.textSecondary)
-                                .copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          children: <Widget>[
-                            for (final String line in diff)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                    bottom: AppSpacing.s6),
-                                child: Row(
+                                child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
-                                    Icon(Icons.swap_horiz,
-                                        size: 15,
-                                        color: context.palette.textMuted),
-                                    const SizedBox(width: AppSpacing.sm),
-                                    Expanded(
-                                      child: Text(line,
-                                          style:
-                                              AppText.of(context).bodySmall()),
+                                    Text(
+                                      preset.name,
+                                      style: AppText.of(context)
+                                          .sectionTitle()
+                                          .copyWith(
+                                              fontSize: AppType.metricXLarge,
+                                              fontWeight: FontWeight.w800),
+                                    ),
+                                    const SizedBox(height: AppSpacing.xs),
+                                    Text(
+                                      preset.description,
+                                      style: AppText.of(context).bodySmall(
+                                        context.palette.textSecondary,
+                                      ),
                                     ),
                                   ],
                                 ),
                               ),
+                              if (selected)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.s10,
+                                      vertical: AppSpacing.s5),
+                                  decoration: BoxDecoration(
+                                    color: context.palette.primarySolid
+                                        .withValues(alpha: 0.12),
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.pill),
+                                  ),
+                                  child: Text(
+                                    '使用中',
+                                    style: TextStyle(
+                                      color: context.palette.primarySolid,
+                                      fontSize: AppType.labelLarge,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpacing.lg),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: <Widget>[
+                              TagChip(
+                                  label:
+                                      '策略 $enabledCount/${landed.policies.length} 条启用'),
+                              TagChip(
+                                  label:
+                                      '规则集 ${landed.ruleSets.map((r) => r.logicalTag).toSet().length} 套'),
+                              TagChip(label: '出口池 ${landed.pools.length} 个'),
+                              TagChip(
+                                  label:
+                                      '兜底${strategyFallbackLabels(landed, nodes: _engine.nodes).$1}'),
+                              TagChip(
+                                  label:
+                                      'QUIC 拦截${landed.blockQuic ? '开' : '关'}'),
+                            ],
+                          ),
+                          if (hasResidue && !inUseAsIs) ...<Widget>[
+                            const SizedBox(height: AppSpacing.s18),
+                            SceneSwitchResidueNotice(
+                              preview: preview!,
+                              oldSceneName: _profile.name,
+                              // Built-in scenes merge user assets in;
+                              // user / subscription templates apply
+                              // as saved (only modified template
+                              // rules merge under the keep choice).
+                              userRulesKept: applyWithChoice == null,
+                              onChoiceChanged:
+                                  (ModifiedTemplateRuleChoice choice) =>
+                                      residueChoice = choice,
+                            ),
                           ],
-                        ),
-                      if (diff.isEmpty)
-                        Text(
-                          selected ? '当前分流与该模板应用后的结果一致。' : '应用后的分流与当前一致，仅名称不同。',
-                          style: AppText.of(context)
-                              .bodySmall(context.palette.textSecondary),
-                        ),
-                    ],
-                  ),
-                ),
-                // Sticky apply bar: always reachable without
-                // scrolling the whole diff first.
-                Container(
-                  padding: const EdgeInsets.fromLTRB(AppSpacing.s20,
-                      AppSpacing.s10, AppSpacing.s20, AppSpacing.lg),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      top: BorderSide(color: context.palette.border),
+                          if (hasSubAssets) ...<Widget>[
+                            const SizedBox(height: AppSpacing.s18),
+                            SubscriptionAssetNotice(
+                              ruleCount: subCounts.rules,
+                              poolCount: subCounts.pools,
+                              initialChoice: subChoice,
+                              onChoiceChanged: (
+                                SubscriptionAssetChoice choice,
+                              ) =>
+                                  setSheetState(() => subChoice = choice),
+                            ),
+                          ],
+                          const SizedBox(height: AppSpacing.s18),
+                          Text(
+                            '策略明细',
+                            style: AppText.of(context)
+                                .bodySmall(context.palette.textSecondary)
+                                .copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          for (final FlowPolicy policy in landed.policies)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: AppSpacing.s10),
+                              child: Row(
+                                children: <Widget>[
+                                  StatusDot(
+                                    color: policy.enabled
+                                        ? context.palette.success
+                                        : context.palette.textMuted,
+                                    size: 7,
+                                  ),
+                                  const SizedBox(width: AppSpacing.s10),
+                                  Expanded(
+                                    child: Text(
+                                      policy.name,
+                                      style: AppText.of(context)
+                                          .bodySmall()
+                                          .copyWith(
+                                              fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  Text(
+                                    _actionLabel(policy.action.type),
+                                    style: AppText.of(context).caption(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (diff.isNotEmpty)
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              childrenPadding:
+                                  const EdgeInsets.only(bottom: AppSpacing.sm),
+                              shape: const Border(),
+                              collapsedShape: const Border(),
+                              title: Text(
+                                '与当前方案的差异（${diff.length} 项）',
+                                style: AppText.of(context)
+                                    .bodySmall(context.palette.textSecondary)
+                                    .copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              children: <Widget>[
+                                for (final String line in diff)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                        bottom: AppSpacing.s6),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Icon(Icons.swap_horiz,
+                                            size: 15,
+                                            color: context.palette.textMuted),
+                                        const SizedBox(width: AppSpacing.sm),
+                                        Expanded(
+                                          child: Text(line,
+                                              style: AppText.of(context)
+                                                  .bodySmall()),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          if (diff.isEmpty)
+                            Text(
+                              selected
+                                  ? '当前分流与该模板应用后的结果一致。'
+                                  : '应用后的分流与当前一致，仅名称不同。',
+                              style: AppText.of(context)
+                                  .bodySmall(context.palette.textSecondary),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      OutlinedButton(
-                        onPressed: () => Navigator.of(sheetContext).pop(),
-                        child: const Text('取消'),
-                      ),
-                      const SizedBox(width: AppSpacing.md),
-                      Expanded(
-                        child: _primaryButton(
-                          inUseAsIs
-                              ? '已在使用中'
-                              : selected
-                                  ? '重新应用「${preset.name}」（恢复模板）'
-                                  : '应用「${preset.name}」',
-                          () async {
-                            if (inUseAsIs) {
-                              Navigator.of(sheetContext).pop();
-                              return;
-                            }
-                            if (!await _confirmDiscardUnsaved()) return;
-                            if (!sheetContext.mounted) return;
-                            // The residue pick goes into the
-                            // core apply call: keep-as-user, or
-                            // discard (cancel / reset) when the
-                            // user chose cancel-with-template.
-                            final bool applied = applyWithChoice != null
-                                ? applyWithChoice(residueChoice.coreChoice)
-                                : _engine.selectPreset(
-                                    preset.id,
-                                    modifiedRules: residueChoice.coreChoice,
-                                  );
-                            // Close preview AND the templates sheet
-                            // underneath so the refreshed overview
-                            // (new scene card + policy list) is
-                            // what the user lands on.
-                            Navigator.of(sheetContext)
-                                .popUntil((Route<dynamic> r) => r.isFirst);
-                            if (_scrollController.hasClients) {
-                              _scrollController.jumpTo(0);
-                            }
-                            if (mounted) setState(() {});
-                            showSkySnackBar(
-                              context,
-                              applied
-                                  ? '已应用场景「${preset.name}」，可回滚到切换前快照'
-                                      '${_engine.connected ? '，内核热重载中' : ''}'
-                                  : '场景应用失败，请重试',
-                            );
-                          },
+                    // Sticky apply bar: always reachable without
+                    // scrolling the whole diff first.
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(AppSpacing.s20,
+                          AppSpacing.s10, AppSpacing.s20, AppSpacing.lg),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          top: BorderSide(color: context.palette.border),
                         ),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        children: <Widget>[
+                          OutlinedButton(
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            child: const Text('取消'),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: _primaryButton(
+                              inUseAsIs
+                                  ? '已在使用中'
+                                  : selected
+                                      ? '重新应用「${preset.name}」（恢复模板）'
+                                      : '应用「${preset.name}」',
+                              () async {
+                                if (inUseAsIs) {
+                                  Navigator.of(sheetContext).pop();
+                                  return;
+                                }
+                                if (!await _confirmDiscardUnsaved()) return;
+                                if (!sheetContext.mounted) return;
+                                // The residue pick goes into the
+                                // core apply call: keep-as-user, or
+                                // discard (cancel / reset) when the
+                                // user chose cancel-with-template.
+                                final bool applied = applyWithChoice != null
+                                    ? applyWithChoice(
+                                        residueChoice.coreChoice,
+                                        subChoice,
+                                      )
+                                    : _engine.selectPreset(
+                                        preset.id,
+                                        modifiedRules: residueChoice.coreChoice,
+                                        subscriptionAssets:
+                                            hasSubAssets ? subChoice : null,
+                                      );
+                                // Close preview AND the templates sheet
+                                // underneath so the refreshed overview
+                                // (new scene card + policy list) is
+                                // what the user lands on.
+                                Navigator.of(sheetContext)
+                                    .popUntil((Route<dynamic> r) => r.isFirst);
+                                if (_scrollController.hasClients) {
+                                  _scrollController.jumpTo(0);
+                                }
+                                if (mounted) setState(() {});
+                                if (applied) {
+                                  final int undoToken = _engine.switchUndoToken;
+                                  showSkyUndoSnackBar(
+                                    context,
+                                    '已切换到「${preset.name}」'
+                                    '${_engine.connected ? '，内核热重载中' : ''}',
+                                    onUndo: () => _engine
+                                        .undoLastTemplateSwitch(undoToken),
+                                  );
+                                } else {
+                                  showSkySnackBar(context, '场景应用失败，请重试');
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -4606,8 +4542,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 alignment: Alignment.center,
                 child: Text(
                   context.pick('复制当前方案并编辑', 'Copy current & edit'),
-                  style: const TextStyle(
-                    color: AppColors.white,
+                  style: TextStyle(
+                    color: context.palette.onPrimary,
                     fontSize: AppType.bodyCompact,
                     fontWeight: FontWeight.w700,
                   ),
@@ -4879,21 +4815,29 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   Future<void> _editUserScene(RoutingProfile scene) async {
+    bool switched = false;
     if (scene.id != _profile.id) {
       if (!await _confirmDiscardUnsaved()) return;
       if (!mounted) return;
-      _engine.applyUserScenario(scene);
+      switched = _engine.applyUserScenario(scene);
     }
     if (!mounted) return;
     Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
     _goOverviewTop();
-    showSkySnackBar(
-      context,
-      context.pick(
-        '正在编辑规则模板「${scene.name}」，改完点更新此模板',
-        'Editing rule template "${scene.name}"; tap Update this template when done',
-      ),
+    final String message = context.pick(
+      '已切换到「${scene.name}」，正在编辑，改完点更新此模板',
+      'Switched to "${scene.name}"; tap Update this template when done',
     );
+    if (switched) {
+      final int undoToken = _engine.switchUndoToken;
+      showSkyUndoSnackBar(
+        context,
+        message,
+        onUndo: () => _engine.undoLastTemplateSwitch(undoToken),
+      );
+    } else {
+      showSkySnackBar(context, message);
+    }
   }
 
   Future<void> _importTemplate() async {
@@ -5000,11 +4944,13 @@ class _StrategyPageState extends State<StrategyPage> {
       final int importedNodes =
           parsed.nodes.isEmpty ? 0 : _engine.importTemplateNodes(parsed.nodes);
       _engine.importProfile(parsed.profile);
-      showSkySnackBar(
+      final int undoToken = _engine.switchUndoToken;
+      showSkyUndoSnackBar(
         context,
-        '已导入模板「${parsed.profile.name}」'
+        '已切换到「${parsed.profile.name}」'
         '${importedNodes > 0 ? '，含 $importedNodes 个节点' : ''}'
         '${_engine.connected ? '，正在热重载（结果见页首状态）' : '，连接后生效'}',
+        onUndo: () => _engine.undoLastTemplateSwitch(undoToken),
       );
       // 导入的池自带测速网址与全局不同：逐个覆盖（写全局）/
       // 跳过（保留池网址），不静默覆盖。
@@ -5836,41 +5782,41 @@ class _StrategyPageState extends State<StrategyPage> {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    color: AppColors.white.withValues(alpha: 0.22),
+                    color: context.palette.onPrimary.withValues(alpha: 0.22),
                     borderRadius: BorderRadius.circular(AppRadius.md),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.content_paste_go_outlined,
-                    color: AppColors.white,
+                    color: context.palette.onPrimary,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: AppSpacing.md),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
                         '粘贴链接添加',
                         style: TextStyle(
-                          color: AppColors.white,
+                          color: context.palette.onPrimary,
                           fontSize: AppType.bodyStrong,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      SizedBox(height: AppSpacing.xxs),
+                      const SizedBox(height: AppSpacing.xxs),
                       Text(
                         '支持 .srs / JSON / Clash YAML / 文本列表，可多行批量粘贴',
                         style: TextStyle(
-                          color: AppColors.white85,
+                          color: context.palette.onPrimary,
                           fontSize: AppType.labelLarge,
                         ),
                       ),
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right,
-                    color: AppColors.white, size: 20),
+                Icon(Icons.chevron_right,
+                    color: context.palette.onPrimary, size: 20),
               ],
             ),
           ),
@@ -7009,8 +6955,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 horizontal: AppSpacing.lg, vertical: AppSpacing.s11),
             child: Text(
               context.tr(label),
-              style: const TextStyle(
-                color: AppColors.white,
+              style: TextStyle(
+                color: context.palette.onPrimary,
                 fontSize: AppType.bodyRelaxed,
                 fontWeight: FontWeight.w700,
               ),
@@ -10537,6 +10483,8 @@ class _StrategyPageState extends State<StrategyPage> {
       while (_profile.poolOrPreservedById(newPoolId) != null) {
         newPoolId = 'pool-$stamp-${poolSuffix++}';
       }
+      // Copy-add: the new rule/pool are the user's own, so
+      // template/subscription markers do not carry over.
       final ExitPool copiedPool = exitPoolWithNewIdentity(
         saved,
         id: newPoolId,
@@ -10545,6 +10493,9 @@ class _StrategyPageState extends State<StrategyPage> {
         originPoolId: model.id,
         showOnHome: model.showOnHome,
         customName: model.customName,
+      ).copyWith(
+        clearSourceTemplateId: true,
+        clearSourceSubscriptionId: true,
       );
       FlowPolicy? sourceRule;
       for (final FlowPolicy p in _profile.policies) {

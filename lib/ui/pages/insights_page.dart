@@ -13,10 +13,13 @@ import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/daily_traffic.dart';
 import '../widgets/common_widgets.dart';
-import '../widgets/section_card.dart';
+import '../widgets/card_style_picker.dart';
+import '../widgets/card_system.dart';
 import '../widgets/status_dot.dart';
 
-/// 洞察 — 一张卡：谁在走哪条路（目的地 / 按应用 / 连接）。
+/// 洞察 — 一张区块卡：谁在走哪条路（目的地 / 按应用 / 连接）。
+/// 套首页卡规矩（一壳一头三问四字段一钮不重复）：默认折叠
+/// 只留真实摘要，展开完整内容原样，条目行不套。
 /// 结论条、会话去向、流量历史已删（首页与策略页有替代），
 /// 只保留订阅额度警告小字。行左侧色条标去向：紫代理、
 /// 蓝直连、红拦截、橙 DNS、灰未知。
@@ -222,6 +225,10 @@ class _InsightsPageState extends State<InsightsPage> {
   /// didUpdateWidget both precede the build that shows it.
   void _applyOpenRequest(InsightsOpenRequest? request) {
     if (request == null) return;
+    // A jump promises the requested rows: unfold the 现在 card
+    // (persisted) instead of landing on its folded summary.
+    _localNowCollapsed = false;
+    widget.controller?.setInsightsNowCollapsed(false);
     _detail = switch (request.target) {
       InsightsOpenTarget.destinations => _Detail.destinations,
       InsightsOpenTarget.apps => _Detail.apps,
@@ -632,6 +639,24 @@ class _InsightsPageState extends State<InsightsPage> {
   // The one card: destinations / apps / connections, counted
   // segments, shared search + sort, colour-coded route rows.
   // ------------------------------------------------------------------
+  /// 洞察「现在」区块卡（首页卡规矩：一壳一头、三问四字段、
+  /// 一钮、不重复）。同壳标题左、调色板+折叠胶囊右，副标题
+  /// 不与摘要重复；默认折叠，摘要只答状态/对象/能做什么，
+  /// 四个真实字段（状态 · 目的地 · 按应用 · 活跃连接），
+  /// 右端唯一主操作是折叠胶囊本身；展开后完整内容原样
+  /// （占比条 / 页签 / 筛选 / 搜索排序 / 条目行，条目卡不套
+  /// 本规矩）。折叠状态持久化；外观跟随全局、洞察范围与
+  /// 现在卡单卡覆盖走现有卡外观编辑。外部跳转（首页/策略）
+  /// 落地即展开，不让跳转扑空。
+  bool get _nowCollapsed =>
+      widget.controller?.insightsNowCollapsed ?? _localNowCollapsed;
+  bool _localNowCollapsed = true;
+
+  void _setNowCollapsed(bool collapsed) {
+    setState(() => _localNowCollapsed = collapsed);
+    widget.controller?.setInsightsNowCollapsed(collapsed);
+  }
+
   Widget _nowCard(BuildContext context) {
     // One snapshot per build: tab counts stay session totals
     // (never filtered counts) and share the lists the filter
@@ -645,74 +670,177 @@ class _InsightsPageState extends State<InsightsPage> {
       context.pick('连接 ${engine.activeConnections}',
           'Connections ${engine.activeConnections}'),
     ];
-    return SectionCard(
-      title: context.pick('现在', 'Now'),
-      subtitle: context.pick('本次会话', 'This session'),
-      trailing: IconButton(
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-        tooltip: context.pick('口径说明', 'About these figures'),
-        icon: const Icon(Icons.info_outline, size: 19),
-        onPressed: () => showDialog<void>(
-          context: context,
-          builder: (BuildContext dialogContext) => AlertDialog(
-            title: Text(dialogContext.pick('口径说明', 'About these figures')),
-            content: Text(dialogContext.pick(
-                '本次会话口径：目的地与按应用为会话累计（连接关闭后仍计入）；连接可筛选活跃 / 已关闭，已关闭保留最近 500 条；内核停止即清空，不落盘。',
-                'This session: destinations and per-app totals accumulate '
-                    'across closed connections; connections filter by '
-                    'live/closed (last 500 closed kept); cleared on stop, '
-                    'never persisted.')),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(dialogContext.pick('知道了', 'Got it')),
-              ),
-            ],
-          ),
+    final String status = _awaitingTrafficReport
+        ? context.pick('等待上报', 'Awaiting report')
+        : context.tr(engine.connected ? '已连接' : '未连接');
+    // Folded summary: four real fields only （状态 / 目的地 /
+    // 按应用 / 活跃连接）, key names never truncated.
+    final Widget summary = Wrap(
+      key: const ValueKey<String>('insights-now-summary'),
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.xs,
+      children: <Widget>[
+        Text(status, style: AppText.of(context).bodySmall()),
+        Text(
+          context.pick('目的地 ${_snapDestinations.length}',
+              '${_snapDestinations.length} destinations'),
+          style: AppText.of(context).bodySmall(),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _decisionShareBar(context),
-          const SizedBox(height: AppSpacing.md),
-          SegmentedCapsule(
-            options: options,
-            selected: options[_detail.index],
-            onSelected: (String label) => setState(() {
-              _detail = _Detail.values[options.indexOf(label)];
-            }),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          // The one filter entry for all three tabs, directly
-          // under the capsule: collapsed summary (active
-          // filters + 显示 X/Y) expanding into the generic
-          // group plus this tab's own group.
-          _unifiedFilters(context),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _searchField(
-                  controller: _connSearch,
-                  query: _connQuery,
-                  hint: context.pick('搜索域名、应用、出口', 'Search host, app, exit'),
-                  onChanged: (String v) =>
-                      _applyFilterChange(() => _connQuery = v),
+        Text(
+          context.pick('按应用 ${_snapApps.length}', '${_snapApps.length} apps'),
+          style: AppText.of(context).bodySmall(),
+        ),
+        Text(
+          context.pick('活跃连接 ${engine.activeConnections}',
+              '${engine.activeConnections} live'),
+          style: AppText.of(context).bodySmall(),
+        ),
+      ],
+    );
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        // Scope label + 口径说明 live in the expanded body (the
+        // header keeps only palette + fold capsule, and the
+        // subtitle never duplicates the folded summary).
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.pick('本次会话', 'This session'),
+                style: AppText.of(context).bodySmall(),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey<String>('insights-now-about'),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              tooltip: context.pick('口径说明', 'About these figures'),
+              icon: const Icon(Icons.info_outline, size: 19),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (BuildContext dialogContext) => AlertDialog(
+                  title:
+                      Text(dialogContext.pick('口径说明', 'About these figures')),
+                  content: Text(dialogContext.pick(
+                      '本次会话口径：目的地与按应用为会话累计（连接关闭后仍计入）；连接可筛选活跃 / 已关闭，已关闭保留最近 500 条；内核停止即清空，不落盘。',
+                      'This session: destinations and per-app totals accumulate '
+                          'across closed connections; connections filter by '
+                          'live/closed (last 500 closed kept); cleared on stop, '
+                          'never persisted.')),
+                  actions: <Widget>[
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: Text(dialogContext.pick('知道了', 'Got it')),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: AppSpacing.sm),
-              _sortButton(context),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          switch (_detail) {
-            _Detail.destinations => _destinationsContent(context),
-            _Detail.apps => _appsContent(context),
-            _Detail.connections => _connectionsContent(context),
-          },
-        ],
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        _decisionShareBar(context),
+        const SizedBox(height: AppSpacing.md),
+        SegmentedCapsule(
+          options: options,
+          selected: options[_detail.index],
+          onSelected: (String label) => setState(() {
+            _detail = _Detail.values[options.indexOf(label)];
+          }),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        // The one filter entry for all three tabs, directly
+        // under the capsule: collapsed summary (active
+        // filters + 显示 X/Y) expanding into the generic
+        // group plus this tab's own group.
+        _unifiedFilters(context),
+        const SizedBox(height: AppSpacing.sm),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _searchField(
+                controller: _connSearch,
+                query: _connQuery,
+                hint: context.pick('搜索域名、应用、出口', 'Search host, app, exit'),
+                onChanged: (String v) =>
+                    _applyFilterChange(() => _connQuery = v),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            _sortButton(context),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        switch (_detail) {
+          _Detail.destinations => _destinationsContent(context),
+          _Detail.apps => _appsContent(context),
+          _Detail.connections => _connectionsContent(context),
+        },
+      ],
+    );
+    if (!context.hasCardStyleProvider) {
+      // Plain shell (isolated embeds/tests): same 一头 shape —
+      // title left, fold capsule right.
+      return Container(
+        key: const ValueKey<String>('insights-now-card'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(AppSpacing.cardPadding),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    context.pick('现在', 'Now'),
+                    style: AppText.of(context).sectionTitle().copyWith(
+                        fontSize: AppType.subtitle,
+                        fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey<String>('insights-now-fold'),
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                  onPressed: () => _setNowCollapsed(!_nowCollapsed),
+                  child: Text(_nowCollapsed
+                      ? context.pick('展开', 'Expand')
+                      : context.pick('收起', 'Collapse')),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            if (_nowCollapsed) summary else body,
+          ],
+        ),
+      );
+    }
+    return SkyCard(
+      key: const ValueKey<String>('insights-now-card'),
+      style: context.resolvedCardStyle(
+        scope: CardStyleScope.insights,
+        slotId: 'insights.now',
       ),
+      title: context.pick('现在', 'Now'),
+      trailing: CardStyleEntryButton(
+        slotId: 'insights.now',
+        slotLabel: context.pick('洞察现在卡', 'Insights Now Card'),
+        scope: CardStyleScope.insights,
+        compact: true,
+      ),
+      collapsible: true,
+      expanded: !_nowCollapsed,
+      onExpansionChanged: (bool e) => _setNowCollapsed(!e),
+      foldKey: const ValueKey<String>('insights-now-fold'),
+      collapsedSummary: summary,
+      ignoreFixedHeight: true,
+      keepHeaderControlsInline: true,
+      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: body,
     );
   }
 
