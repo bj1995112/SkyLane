@@ -378,23 +378,45 @@ class ProxyCollapsedSummary extends StatelessWidget {
     );
     final ProxyCardPrimaryAction? action = primaryAction;
     if (action == null) return fieldColumn;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: <Widget>[
-        Expanded(child: fieldColumn),
-        const SizedBox(width: AppSpacing.sm),
-        FilledButton.icon(
-          key: const ValueKey<String>('proxy-summary-primary-action'),
-          onPressed: action.enabled ? action.onTap : null,
-          icon: Icon(action.icon, size: 16),
-          label: Text(context.tr(action.label)),
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 36),
-            padding:
-                const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-          ),
-        ),
-      ],
+    final Widget button = FilledButton.icon(
+      key: const ValueKey<String>('proxy-summary-primary-action'),
+      onPressed: action.enabled ? action.onTap : null,
+      icon: Icon(action.icon, size: 16),
+      label: Text(context.tr(action.label)),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+      ),
+    );
+    // Same stacking rule as the standard head: on a narrow
+    // card at large text scale the action label alone can
+    // claim the whole row, squeezing the fields to nothing
+    // (and overflowing by the gap). The fields then take the
+    // full width and the one action drops to its own
+    // right-aligned row under them, still a single button.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        if (constraints.maxWidth < 380 &&
+            MediaQuery.textScalerOf(context).scale(1) > 1.3) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              fieldColumn,
+              const SizedBox(height: AppSpacing.sm),
+              Align(alignment: Alignment.centerRight, child: button),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Expanded(child: fieldColumn),
+            const SizedBox(width: AppSpacing.sm),
+            button,
+          ],
+        );
+      },
     );
   }
 }

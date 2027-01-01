@@ -508,10 +508,20 @@ void main() {
 
     // Expand the disabled pool card and delete it; the
     // confirmation states the binding impact first.
+    // ensureVisible jumps the scroll position immediately,
+    // but the target's rect only updates on the next frame:
+    // pump before tapping, or the tap uses the stale
+    // off-screen center and misses the real button.
     await tester.ensureVisible(find.text('停用专属池'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('停用专属池'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('删除停用池'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // The delete action is now genuinely on screen.
+    final Rect deleteRect = tester.getRect(find.text('删除停用池'));
+    expect(deleteRect.top, greaterThanOrEqualTo(0));
+    expect(deleteRect.bottom, lessThanOrEqualTo(844));
     await tester.tap(find.text('删除停用池'));
     await tester.pumpAndSettle();
     expect(find.textContaining('未绑定出口'), findsOneWidget);
