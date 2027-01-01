@@ -475,7 +475,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
         if (widget.slotId == null && _scope == CardStyleScope.home) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           for (final (String slot, String label) in const <(String, String)>[
+            ('home.connection', '连接状态'),
             ('home.traffic', '流量与会话'),
+            ('home.exit', '默认出口'),
             ('home.network', '网络出口'),
           ])
             ListTile(
@@ -503,9 +505,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
         _sectionTitle(context, '外观模板', 'Appearance Templates'),
         _appearanceGrid(context, resolved),
         if (_hasCustom) _hint(context, '已自定义：切换模板会清掉自定义数值，改回跟随新模板（可撤销）。'),
-        // Home traffic / network shells are appearance-only:
-        // their real content is never field-gated, so offering
-        // info styles there would be dead settings.
+        // Home card shells are appearance-only: their real
+        // content is never field-gated, so offering info
+        // styles there would be dead settings.
         if (_preview.fields.isNotEmpty) ...<Widget>[
           _sectionTitle(context, '信息样式', 'Information Style'),
           _infoStyleRow(context, resolved),
@@ -514,7 +516,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
             _fieldChecks(context, resolved),
           ],
         ] else
-          _hint(context, '首页流量卡与网络卡只改外观，卡内真实内容不按字段隐藏。'),
+          _hint(context, '首页卡只改外观，卡内真实内容不按字段隐藏。'),
         if (_preview.fields.isNotEmpty) ...<Widget>[
           _sectionTitle(context, '卡片高度', 'Card Height'),
           _adaptiveHeightRow(context, resolved),
@@ -809,23 +811,39 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 ],
               ],
             ),
-          CardKind.homeTraffic || CardKind.homeNetwork || CardKind.home =>
+          CardKind.homeConnection ||
+          CardKind.homeTraffic ||
+          CardKind.homeExit ||
+          CardKind.homeNetwork ||
+          CardKind.home =>
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 nameRow(
-                  kind == CardKind.homeNetwork
-                      ? context.pick('网络出口 · 示例', 'Network Exit · Sample')
-                      : context.pick('流量与会话 · 示例', 'Traffic · Sample'),
+                  switch (kind) {
+                    CardKind.homeConnection =>
+                      context.pick('连接状态 · 示例', 'Connection · Sample'),
+                    CardKind.homeExit =>
+                      context.pick('默认出口 · 示例', 'Default Exit · Sample'),
+                    CardKind.homeNetwork =>
+                      context.pick('网络出口 · 示例', 'Network Exit · Sample'),
+                    _ => context.pick('流量与会话 · 示例', 'Traffic · Sample'),
+                  },
                   <Widget>[chip(context.pick('展开', 'Expand'))],
                 ),
                 const SizedBox(height: AppSpacing.s6),
                 Text(
-                  kind == CardKind.homeNetwork
-                      ? context.pick('日本 · 203.0.113.8 · 纯净度 92',
-                          'Japan · 203.0.113.8 · Purity 92')
-                      : context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
-                          'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
+                  switch (kind) {
+                    CardKind.homeConnection => context.pick(
+                        '已连接 · 规则模式 · 东京 01', 'Connected · Rules · Tokyo 01'),
+                    CardKind.homeExit => context.pick(
+                        '兜底池 · 东京 01 · 自动', 'Fallback pool · Tokyo 01 · Auto'),
+                    CardKind.homeNetwork => context.pick(
+                        '日本 · 203.0.113.8 · 纯净度 92',
+                        'Japan · 203.0.113.8 · Purity 92'),
+                    _ => context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
+                        'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
+                  },
                   style: AppText.of(context).bodySmall(),
                 ),
               ],
@@ -873,7 +891,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
       CardKind.pool ||
       CardKind.proxy ||
       CardKind.subscription ||
+      CardKind.homeConnection ||
       CardKind.homeTraffic ||
+      CardKind.homeExit ||
       CardKind.homeNetwork ||
       CardKind.home =>
         const EdgeInsets.all(AppSpacing.cardPadding),

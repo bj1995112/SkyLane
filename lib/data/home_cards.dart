@@ -31,6 +31,19 @@ abstract final class HomeCards {
   /// Network exit: selected pool + IPv4 / IPv6 exit & region.
   static const String network = 'network';
 
+  /// Per-card theme slot id (single-card card-style override,
+  /// home scope). Every home card — present and future — gets
+  /// its own `home.<card>` slot so the style button's 主题 entry
+  /// restyles exactly that card, while global / home-scope
+  /// defaults stay in Settings.
+  static String slotId(String cardId) => switch (cardId) {
+        connection => 'home.connection',
+        trafficSession => 'home.traffic',
+        exit => 'home.exit',
+        network => 'home.network',
+        _ => 'home.$cardId',
+      };
+
   /// Every card in the library, in library display order.
   static const List<String> all = <String>[
     connection,
@@ -66,4 +79,55 @@ abstract final class HomeCards {
     }
     return result;
   }
+}
+
+/// Folded-summary layout shared by every home card except
+/// traffic (which keeps its four dedicated styles): [line] is
+/// the one-line summary, [tiles] shows the same real values as
+/// labelled info tiles. Unknown persisted names fall back to
+/// [line] (the pre-existing rendering).
+enum HomeCardCollapsedStyle {
+  line,
+  tiles;
+
+  static HomeCardCollapsedStyle fromName(Object? name) =>
+      name == 'tiles' ? tiles : line;
+}
+
+/// Expanded density shared by every home card: [standard] is
+/// the shipped layout, [compact] truly tightens the card's
+/// content padding and section gaps. Unknown persisted names
+/// fall back to [standard].
+enum HomeCardExpandedStyle {
+  standard,
+  compact;
+
+  static HomeCardExpandedStyle fromName(Object? name) =>
+      name == 'compact' ? compact : standard;
+
+  bool get isCompact => this == compact;
+
+  /// Section-gap multiplier applied to the card's own gaps.
+  double get gapFactor => isCompact ? 0.5 : 1.0;
+}
+
+/// Sanitises a persisted per-card style map: only known home
+/// card ids with a recognised style name survive, and entries
+/// equal to the default are dropped (absence = default), so a
+/// corrupt / future-build document can never invent a card or
+/// a style. [validNames] is the owning enum's value names and
+/// [defaultName] its default.
+Map<String, String> sanitizeHomeCardStyles(
+  Map<String, String>? raw, {
+  required Set<String> validNames,
+  required String defaultName,
+}) {
+  if (raw == null) return <String, String>{};
+  return <String, String>{
+    for (final MapEntry<String, String> entry in raw.entries)
+      if (HomeCards.all.contains(entry.key) &&
+          validNames.contains(entry.value) &&
+          entry.value != defaultName)
+        entry.key: entry.value,
+  };
 }

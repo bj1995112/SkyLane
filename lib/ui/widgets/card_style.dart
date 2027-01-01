@@ -153,7 +153,8 @@ enum CardInfoField {
 
 /// Where a style patch applies. [global] is the default layer;
 /// the others override it for their whole area. [home] manages
-/// only the home traffic / network card shells' appearance.
+/// the four home card shells' appearance (connection / traffic /
+/// default exit / network), each with its own slot.
 enum CardStyleScope {
   global('全局', 'Global'),
   home('首页', 'Home'),
@@ -212,15 +213,25 @@ enum CardKind {
     CardInfoField.updatedAt,
   ]),
 
+  /// Home connection shell: appearance only, the power orb /
+  /// mode segment content is never field-gated.
+  homeConnection('首页连接卡', 'Home Connection Card', <CardInfoField>[]),
+
   /// Home traffic shell: appearance only, its real content
   /// （河流 / 统计 / 实时进出） is never field-gated.
   homeTraffic('首页流量卡', 'Home Traffic Card', <CardInfoField>[]),
+
+  /// Home default-exit shell: appearance only, the pool mode /
+  /// current-node content is never field-gated. Its slot is
+  /// `home.exit`, distinct from the pool card's `pool.<id>`
+  /// slot on the proxy page.
+  homeExit('首页默认出口卡', 'Home Default Exit Card', <CardInfoField>[]),
 
   /// Home network shell: appearance only, exit measurement
   /// content is never field-gated.
   homeNetwork('首页网络卡', 'Home Network Card', <CardInfoField>[]),
 
-  /// The home scope spans the traffic and network shells.
+  /// The home scope spans all four home card shells.
   home('首页卡片', 'Home Cards', <CardInfoField>[]),
 
   /// The global layer: every field any real card renders.
@@ -246,7 +257,9 @@ enum CardKind {
       }
       if (slotId.startsWith('node.')) return CardKind.node;
       if (slotId.startsWith('subscription.')) return CardKind.subscription;
+      if (slotId == 'home.connection') return CardKind.homeConnection;
       if (slotId == 'home.traffic') return CardKind.homeTraffic;
+      if (slotId == 'home.exit') return CardKind.homeExit;
       if (slotId == 'home.network') return CardKind.homeNetwork;
     }
     return switch (scope) {
@@ -270,7 +283,9 @@ enum CardKind {
           ],
         CardKind.proxy => const <CardKind>[CardKind.pool, CardKind.node],
         CardKind.home => const <CardKind>[
+            CardKind.homeConnection,
             CardKind.homeTraffic,
+            CardKind.homeExit,
             CardKind.homeNetwork,
           ],
         _ => <CardKind>[this],

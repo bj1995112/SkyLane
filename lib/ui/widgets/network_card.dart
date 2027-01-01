@@ -43,9 +43,12 @@ import '../../data/exit_probe_cache.dart';
 import '../../data/exit_risk.dart';
 import '../../data/exit_risk_keys.dart';
 import '../../data/geo_names_zh.dart';
+import '../../data/home_cards.dart';
 import '../../data/network_info.dart';
 import 'card_system.dart';
 import 'exit_risk_report_view.dart';
+import 'home_card_style_menu.dart'
+    show HomeCardSummaryTiles, homeCardContentPadding;
 
 /// One selectable measurement exit on the network card: the
 /// default exit (default pool or direct) or one exit pool.
@@ -126,6 +129,9 @@ class NetworkCard extends StatefulWidget {
     this.style,
     this.collapsed = false,
     this.onExpansionChanged,
+    this.collapsedStyle = HomeCardCollapsedStyle.line,
+    this.expandedStyle = HomeCardExpandedStyle.standard,
+    this.styleButton,
   });
 
   final bool connected;
@@ -178,6 +184,16 @@ class NetworkCard extends StatefulWidget {
   /// Folded: title row + summary only, measurement continues.
   final bool collapsed;
   final ValueChanged<bool>? onExpansionChanged;
+
+  /// Folded summary layout （单行摘要 / 信息小格） and expanded
+  /// density （标准 / 紧凑）, from the home style menu.
+  final HomeCardCollapsedStyle collapsedStyle;
+  final HomeCardExpandedStyle expandedStyle;
+
+  /// Unified home-card style button, shown left of the fold
+  /// capsule (refresh stays left of it). Null in isolated
+  /// tests that do not wire the menu.
+  final Widget? styleButton;
 
   @override
   State<NetworkCard> createState() => _NetworkCardState();
@@ -596,42 +612,38 @@ class _NetworkCardState extends State<NetworkCard> {
             )
           : const Icon(Icons.refresh, size: 20),
     );
+    // Expanded density: compact truly tightens section gaps
+    // (and the card inset below); content and entries stay.
+    final double gap = AppSpacing.md * widget.expandedStyle.gapFactor;
+    final double smallGap = AppSpacing.sm * widget.expandedStyle.gapFactor;
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
           _poolSelector(context, selected),
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: gap),
         ],
         _hero(context, exit, selected, leak),
-        const SizedBox(height: AppSpacing.md),
+        SizedBox(height: gap),
         _exitRow(context,
-            ipv6: false,
-            state: v4,
-            snap: snap,
-            selected: selected,
-            leak: leak),
-        const SizedBox(height: AppSpacing.sm),
+            ipv6: false, state: v4, snap: snap, selected: selected, leak: leak),
+        SizedBox(height: smallGap),
         _exitRow(context,
-            ipv6: true,
-            state: v6,
-            snap: snap,
-            selected: selected,
-            leak: leak),
+            ipv6: true, state: v6, snap: snap, selected: selected, leak: leak),
         if (_report != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: gap),
           ExitRiskHitChips(report: _report!),
-          const SizedBox(height: AppSpacing.sm),
+          SizedBox(height: smallGap),
           ExitRiskSourceChips(report: _report!),
         ] else if (_riskLoading) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: gap),
           Text(
             context.pick(
                 '纯净度检测中（多源查询等齐合并）…', 'Checking purity across sources…'),
             style: AppText.of(context).caption(),
           ),
         ],
-        const SizedBox(height: AppSpacing.md),
+        SizedBox(height: gap),
         _footer(context, snap, leak),
       ],
     );
@@ -648,19 +660,51 @@ class _NetworkCardState extends State<NetworkCard> {
         key: const ValueKey<String>('home-network-card'),
         style: widget.style!,
         title: context.pick('网络出口', 'Network exit'),
-        trailing: refresh,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            refresh,
+            if (widget.styleButton != null) widget.styleButton!,
+          ],
+        ),
         collapsible: true,
         expanded: !widget.collapsed,
         onExpansionChanged: widget.onExpansionChanged,
         foldKey: const ValueKey<String>('home-network-fold'),
         ignoreFixedHeight: true,
-        collapsedSummary: Text(
-          summary.isEmpty
-              ? context.pick('出口待测', 'Exit pending')
-              : summary,
-          style: AppText.of(context).bodySmall(),
-        ),
-        contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+        keepHeaderControlsInline: true,
+        collapsedSummary: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
+            ? HomeCardSummaryTiles(
+                key: const ValueKey<String>('home-network-collapsed-tiles'),
+                items: <(String, String)>[
+                  (
+                    context.pick('地区', 'Region'),
+                    exit != null && exit.hasGeo
+                        ? exit.locationLabelFor(
+                            chinese: !context.l10n.isEnglish)
+                        : context.pick('待测', 'Pending'),
+                  ),
+                  (
+                    'IPv4',
+                    v4.ip.isEmpty ? context.pick('待测', 'Pending') : v4.ip,
+                  ),
+                  (
+                    context.pick('纯净度', 'Purity'),
+                    _report?.score?.toString() ?? context.pick('待测', 'Pending'),
+                  ),
+                  (
+                    context.pick('所选出口', 'Selected exit'),
+                    selected?.name ?? context.pick('实际路线', 'Actual route'),
+                  ),
+                ],
+              )
+            : Text(
+                summary.isEmpty
+                    ? context.pick('出口待测', 'Exit pending')
+                    : summary,
+                style: AppText.of(context).bodySmall(),
+              ),
+        contentPadding: homeCardContentPadding(widget.expandedStyle),
         child: body,
       );
     }

@@ -1,0 +1,381 @@
+// 首页每卡统一样式按钮（只留调色板图标，右上角同一位置）：
+// 菜单含折叠样式 / 展开样式 / 主题；流量保留四种折叠样式，
+// 其余卡单行摘要 / 信息小格，展开标准 / 紧凑密度真生效；
+// 主题共用单卡样式编辑器改各自 slot；选择持久记住。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/data/home_cards.dart';
+import 'package:skylane/data/node_view.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'package:skylane/ui/widgets/card_system.dart';
+
+ProxyNode _node(String id, String name) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-0000-0000-00000000000$id',
+      region: 'HK',
+    );
+
+void main() {
+  test('per-card fold/expand styles persist, garbage sanitised', () {
+    final StoredState state = StoredState(
+      homeCardCollapsedStyles: const <String, String>{
+        HomeCards.connection: 'tiles',
+        HomeCards.exit: 'line', // default: dropped
+        HomeCards.network: 'nope', // unknown style: dropped
+        'futureCard': 'tiles', // unknown card: dropped
+      },
+      homeCardExpandedStyles: const <String, String>{
+        HomeCards.trafficSession: 'compact',
+        HomeCards.exit: 'compact',
+        HomeCards.network: 'standard', // default: dropped
+      },
+    );
+    expect(state.homeCardCollapsedStyles,
+        <String, String>{HomeCards.connection: 'tiles'});
+    final StoredState back = StoredState.fromJson(state.toJson());
+    expect(back.homeCardCollapsedStyles, state.homeCardCollapsedStyles);
+    expect(back.homeCardExpandedStyles, <String, String>{
+      HomeCards.trafficSession: 'compact',
+      HomeCards.exit: 'compact',
+    });
+    // Old documents without the maps read as defaults.
+    final StoredState old = StoredState.fromJson(<String, dynamic>{});
+    expect(old.homeCardCollapsedStyles, isEmpty);
+    expect(old.homeCardExpandedStyles, isEmpty);
+    expect(
+        HomeCardCollapsedStyle.fromName('junk'), HomeCardCollapsedStyle.line);
+    expect(
+        HomeCardExpandedStyle.fromName(null), HomeCardExpandedStyle.standard);
+  });
+
+  test('controller snapshot / recommended reset / restore', () {
+    final AppController controller = AppController();
+    addTearDown(controller.dispose);
+    controller
+        .setHomeTrafficCollapsedStyle(HomeTrafficCollapsedStyle.dualRings);
+    controller.setHomeCardCollapsedStyle(
+        HomeCards.exit, HomeCardCollapsedStyle.tiles);
+    controller.setHomeCardExpandedStyle(
+        HomeCards.connection, HomeCardExpandedStyle.compact);
+    final snapshot = controller.homeCardStyleSnapshot();
+    controller.resetHomeCardStylesToRecommended();
+    expect(controller.homeTrafficCollapsedStyle,
+        HomeTrafficCollapsedStyle.fiveTiles);
+    expect(controller.homeCardCollapsedStyle(HomeCards.exit),
+        HomeCardCollapsedStyle.line);
+    expect(controller.homeCardExpandedStyle(HomeCards.connection),
+        HomeCardExpandedStyle.standard);
+    controller.restoreHomeCardStyles(snapshot);
+    expect(controller.homeTrafficCollapsedStyle,
+        HomeTrafficCollapsedStyle.dualRings);
+    expect(controller.homeCardCollapsedStyle(HomeCards.exit),
+        HomeCardCollapsedStyle.tiles);
+    expect(controller.homeCardExpandedStyle(HomeCards.connection),
+        HomeCardExpandedStyle.compact);
+    // Unknown card ids never write.
+    controller.setHomeCardExpandedStyle(
+        'futureCard', HomeCardExpandedStyle.compact);
+    expect(controller.homeCardExpandedStyle('futureCard'),
+        HomeCardExpandedStyle.standard);
+  });
+
+  test('each home card has its own theme slot and editor kind', () {
+    expect(HomeCards.slotId(HomeCards.connection), 'home.connection');
+    expect(HomeCards.slotId(HomeCards.trafficSession), 'home.traffic');
+    expect(HomeCards.slotId(HomeCards.exit), 'home.exit');
+    expect(HomeCards.slotId(HomeCards.network), 'home.network');
+    expect(CardKind.of(scope: CardStyleScope.home, slotId: 'home.connection'),
+        CardKind.homeConnection);
+    expect(CardKind.of(scope: CardStyleScope.home, slotId: 'home.exit'),
+        CardKind.homeExit);
+    expect(CardKind.home.previewKinds, <CardKind>[
+      CardKind.homeConnection,
+      CardKind.homeTraffic,
+      CardKind.homeExit,
+      CardKind.homeNetwork,
+    ]);
+    // A slot override restyles only that card; siblings keep
+    // following the home scope / global.
+    final CardStyleConfig config = CardStyleConfig.factory.withPatch(
+      const CardStylePatch(appearance: CardAppearance.sakura),
+      scope: CardStyleScope.home,
+      slotId: 'home.connection',
+    );
+    expect(
+        config
+            .resolve(scope: CardStyleScope.home, slotId: 'home.connection')
+            .appearance,
+        CardAppearance.sakura);
+    expect(
+        config
+            .resolve(scope: CardStyleScope.home, slotId: 'home.exit')
+            .appearance,
+        isNot(CardAppearance.sakura));
+  });
+
+  group('dashboard style buttons', () {
+    late AppController controller;
+    late EngineController engine;
+    CardStyleConfig? persistedConfig;
+
+    Future<void> pumpDashboard(WidgetTester tester,
+        {Size physicalSize = const Size(1440, 6400)}) async {
+      tester.view.physicalSize = physicalSize;
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: CardStyleScopeProvider(
+            config: CardStyleConfig.factory,
+            library: const CardPresetLibrary(),
+            onPersist: (CardStyleConfig config, CardPresetLibrary _) =>
+                persistedConfig = config,
+            child: Scaffold(
+              body: DashboardPage(
+                engine: engine,
+                controller: controller,
+                exits: <ExitNode>[
+                  exitNodeOf(_node('1', '香港 01'), sourceName: '测试订阅'),
+                ],
+                selectedExit:
+                    exitNodeOf(_node('1', '香港 01'), sourceName: '测试订阅'),
+                onToggleConnection: () async {},
+                onExitSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+    }
+
+    Future<void> finish(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      engine.dispose();
+      controller.dispose();
+    }
+
+    Future<void> openMenu(WidgetTester tester, String cardId) async {
+      final Finder button =
+          find.byKey(ValueKey<String>('home-$cardId-style-menu'));
+      await tester.ensureVisible(button);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(button);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('折叠样式'), findsOneWidget);
+      expect(find.text('展开样式'), findsOneWidget);
+      expect(find.text('主题'), findsOneWidget);
+    }
+
+    Future<void> pick(WidgetTester tester, String label) async {
+      final Finder item = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(CheckedPopupMenuItem<String>),
+      );
+      await tester.ensureVisible(item);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(item);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+    }
+
+    setUp(() {
+      persistedConfig = null;
+      controller = AppController();
+      engine =
+          EngineController(app: controller, store: MemoryEngineStateStore());
+      engine.applyProfile(
+        engine.profile.copyWith(
+          finalPoolId: 'pool-proxy',
+          finalDirect: false,
+          pools: <ExitPool>[
+            ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
+          ],
+          policies: const <FlowPolicy>[],
+        ),
+      );
+      engine.setNodes(<ProxyNode>[_node('1', '香港 01')]);
+    });
+
+    testWidgets('四卡同一位置调色板图标，无文字胶囊', (WidgetTester tester) async {
+      await pumpDashboard(tester);
+      // No text capsule anywhere; one palette icon per card.
+      expect(find.text('样式'), findsNothing);
+      expect(find.byIcon(Icons.palette_outlined), findsNWidgets(4));
+      const Map<String, String> foldKeys = <String, String>{
+        HomeCards.connection: 'home-connection-fold',
+        HomeCards.trafficSession: 'home-traffic-collapse-toggle',
+        HomeCards.exit: 'home-exit-fold',
+        HomeCards.network: 'home-network-fold',
+      };
+      final List<double> gaps = <double>[];
+      for (final MapEntry<String, String> entry in foldKeys.entries) {
+        final Finder button =
+            find.byKey(ValueKey<String>('home-${entry.key}-style-menu'));
+        expect(button, findsOneWidget, reason: entry.key);
+        final Rect buttonRect = tester.getRect(button);
+        final Rect foldRect =
+            tester.getRect(find.byKey(ValueKey<String>(entry.value)));
+        // Same spot every card: immediately left of the fold
+        // capsule, vertically aligned with it.
+        gaps.add(foldRect.left - buttonRect.right);
+        expect((buttonRect.center.dy - foldRect.center.dy).abs(), lessThan(12),
+            reason: entry.key);
+      }
+      for (final double gap in gaps) {
+        expect(gap, closeTo(gaps.first, 1.5));
+      }
+      await finish(tester);
+    });
+
+    testWidgets('窄屏 360dp 按钮仍在右上角同一位置', (WidgetTester tester) async {
+      await pumpDashboard(tester, physicalSize: const Size(720, 6400));
+      const Map<String, String> cardKeys = <String, String>{
+        HomeCards.connection: 'home-connection-card',
+        HomeCards.trafficSession: 'home-traffic-card',
+        HomeCards.exit: 'home-exit-card',
+        HomeCards.network: 'home-network-card',
+      };
+      for (final MapEntry<String, String> entry in cardKeys.entries) {
+        final Rect card =
+            tester.getRect(find.byKey(ValueKey<String>(entry.value)));
+        final Rect button = tester.getRect(
+            find.byKey(ValueKey<String>('home-${entry.key}-style-menu')));
+        // Top row of the card, right-hand side — never stacked
+        // under the title on a phone width.
+        expect(button.top - card.top, lessThan(48), reason: entry.key);
+        expect(button.center.dx, greaterThan(card.center.dx),
+            reason: entry.key);
+        expect(card.right - button.right, lessThan(140), reason: entry.key);
+      }
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    });
+
+    testWidgets('折叠样式：连接/出口/网络信息小格真渲染并记住', (WidgetTester tester) async {
+      await pumpDashboard(tester);
+
+      await openMenu(tester, HomeCards.connection);
+      expect(find.text('单行摘要'), findsOneWidget);
+      await pick(tester, '信息小格');
+      expect(controller.homeCardCollapsedStyle(HomeCards.connection),
+          HomeCardCollapsedStyle.tiles);
+      expect(controller.homeConnectionCollapsed, isTrue);
+      expect(
+          find.byKey(const ValueKey<String>('home-connection-collapsed-tiles')),
+          findsOneWidget);
+      expect(find.text('当前节点'), findsOneWidget);
+      expect(find.text('香港 01'), findsWidgets);
+
+      await openMenu(tester, HomeCards.exit);
+      await pick(tester, '信息小格');
+      expect(controller.homeCardCollapsedStyle(HomeCards.exit),
+          HomeCardCollapsedStyle.tiles);
+      expect(controller.homeExitCollapsed, isTrue);
+      expect(find.byKey(const ValueKey<String>('home-exit-collapsed-tiles')),
+          findsOneWidget);
+      expect(find.text('出口池'), findsOneWidget);
+      expect(find.text('兜底池'), findsWidgets);
+      expect(find.text('成员'), findsOneWidget);
+
+      await openMenu(tester, HomeCards.network);
+      await pick(tester, '信息小格');
+      expect(controller.homeCardCollapsedStyle(HomeCards.network),
+          HomeCardCollapsedStyle.tiles);
+      expect(controller.homeNetworkCollapsed, isTrue);
+      expect(find.byKey(const ValueKey<String>('home-network-collapsed-tiles')),
+          findsOneWidget);
+      expect(find.text('所选出口'), findsOneWidget);
+
+      // Back to one-line summary renders the line again.
+      await openMenu(tester, HomeCards.connection);
+      await pick(tester, '单行摘要');
+      expect(controller.homeCardCollapsedStyle(HomeCards.connection),
+          HomeCardCollapsedStyle.line);
+      expect(
+          find.byKey(const ValueKey<String>('home-connection-collapsed-tiles')),
+          findsNothing);
+      await finish(tester);
+    });
+
+    testWidgets('展开样式：紧凑密度四卡高度真变小并记住', (WidgetTester tester) async {
+      await pumpDashboard(tester);
+      // Expand traffic first (folded by default).
+      controller.setHomeTrafficCollapsed(false);
+      await tester.pump(const Duration(milliseconds: 500));
+      const Map<String, String> cardKeys = <String, String>{
+        HomeCards.connection: 'home-connection-card',
+        HomeCards.trafficSession: 'home-traffic-card',
+        HomeCards.exit: 'home-exit-card',
+        HomeCards.network: 'home-network-card',
+      };
+      for (final MapEntry<String, String> entry in cardKeys.entries) {
+        final Finder card = find.byKey(ValueKey<String>(entry.value));
+        await tester.ensureVisible(card);
+        await tester.pump(const Duration(milliseconds: 300));
+        final double standardHeight = tester.getSize(card).height;
+        await openMenu(tester, entry.key);
+        await pick(tester, '紧凑');
+        expect(controller.homeCardExpandedStyle(entry.key),
+            HomeCardExpandedStyle.compact,
+            reason: entry.key);
+        await tester.ensureVisible(card);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getSize(card).height, lessThan(standardHeight - 4),
+            reason: '${entry.key} compact must really shrink');
+        // Standard restores the shipped height.
+        await openMenu(tester, entry.key);
+        await pick(tester, '标准');
+        expect(controller.homeCardExpandedStyle(entry.key),
+            HomeCardExpandedStyle.standard);
+      }
+      await finish(tester);
+    });
+
+    testWidgets('主题：共用单卡编辑器，只写本卡 slot', (WidgetTester tester) async {
+      await pumpDashboard(tester);
+      await openMenu(tester, HomeCards.connection);
+      await tester.ensureVisible(find.text('主题'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('主题'));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('单卡样式'), findsOneWidget);
+      expect(find.textContaining('卡片样式 · 连接状态'), findsOneWidget);
+      // Pick a different appearance and save.
+      final Finder mint = find.text('薄荷');
+      await tester.ensureVisible(mint);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(mint);
+      await tester.pump(const Duration(milliseconds: 400));
+      final Finder save =
+          find.byKey(const ValueKey<String>('card-editor-save'));
+      await tester.ensureVisible(save);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(save);
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(tester.takeException(), isNull);
+      expect(persistedConfig, isNotNull);
+      expect(persistedConfig!.hasOverride(slotId: 'home.connection'), isTrue);
+      expect(persistedConfig!.hasOverride(slotId: 'home.exit'), isFalse);
+      expect(
+          persistedConfig!
+              .resolve(scope: CardStyleScope.home, slotId: 'home.connection')
+              .appearance,
+          CardAppearance.mint);
+      await finish(tester);
+    });
+  });
+}

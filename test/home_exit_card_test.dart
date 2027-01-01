@@ -160,8 +160,9 @@ void main() {
     expect(find.text('默认出口'), findsOneWidget);
     // Default exit is the same pool card as every other exit:
     // pool name on the card itself (never squeezed into the
-    // title row), 本池当前 node, member · health meta, and no
-    // card-style edit entry anywhere on home.
+    // title row), 本池当前 node, member · health meta. The
+    // unified home style button (palette icon only) sits at
+    // the card's top-right like every other home card.
     final Finder defaultCard =
         find.byKey(const ValueKey<String>('home-exit-card'));
     expect(defaultCard, findsOneWidget);
@@ -173,8 +174,12 @@ void main() {
         find.descendant(
             of: defaultCard, matching: find.textContaining('节点 · 健康')),
         findsOneWidget);
-    expect(find.byIcon(Icons.palette_outlined), findsNothing);
-    expect(find.byIcon(Icons.palette), findsNothing);
+    expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: defaultCard, matching: find.byIcon(Icons.palette_outlined)),
+        findsOneWidget);
     expect(find.textContaining('自动：每 15 分钟'), findsOneWidget);
     expect(find.textContaining('50ms'), findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsOneWidget);
@@ -568,8 +573,7 @@ void main() {
     // the rule-pinned card are all the same full width, and
     // none of them carries a card-style edit entry.
     final double cardWidth = tester
-        .getSize(
-            find.byKey(const ValueKey<String>('home-exit-card')))
+        .getSize(find.byKey(const ValueKey<String>('home-exit-card')))
         .width;
     expect(
         tester
@@ -583,8 +587,14 @@ void main() {
                 find.byKey(const ValueKey<String>('exit-route-rule-rule-1')))
             .width,
         cardWidth);
-    expect(find.byIcon(Icons.palette_outlined), findsNothing);
-    expect(find.byIcon(Icons.palette), findsNothing);
+    // Route rows carry no style entry; only the home cards'
+    // unified palette button does.
+    expect(
+        find.descendant(
+            of: find
+                .byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+            matching: find.byIcon(Icons.palette_outlined)),
+        findsNothing);
 
     // Tap the rule row: node picker scoped to the rule; picking
     // rewrites only this rule, never the pool selector.

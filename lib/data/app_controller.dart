@@ -381,6 +381,77 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  /// 首页每卡折叠摘要样式（流量卡除外，它有四种专用样式）。
+  /// 缺省单行摘要；选择后持久记住。
+  HomeCardCollapsedStyle homeCardCollapsedStyle(String cardId) =>
+      HomeCardCollapsedStyle.fromName(_state.homeCardCollapsedStyles[cardId]);
+
+  void setHomeCardCollapsedStyle(String cardId, HomeCardCollapsedStyle style) {
+    if (!HomeCards.all.contains(cardId)) return;
+    if (homeCardCollapsedStyle(cardId) == style) return;
+    if (style == HomeCardCollapsedStyle.line) {
+      _state.homeCardCollapsedStyles.remove(cardId);
+    } else {
+      _state.homeCardCollapsedStyles[cardId] = style.name;
+    }
+    _persist();
+  }
+
+  /// 首页每卡展开密度（四卡共用）。缺省标准；选择后持久记住。
+  HomeCardExpandedStyle homeCardExpandedStyle(String cardId) =>
+      HomeCardExpandedStyle.fromName(_state.homeCardExpandedStyles[cardId]);
+
+  void setHomeCardExpandedStyle(String cardId, HomeCardExpandedStyle style) {
+    if (!HomeCards.all.contains(cardId)) return;
+    if (homeCardExpandedStyle(cardId) == style) return;
+    if (style == HomeCardExpandedStyle.standard) {
+      _state.homeCardExpandedStyles.remove(cardId);
+    } else {
+      _state.homeCardExpandedStyles[cardId] = style.name;
+    }
+    _persist();
+  }
+
+  /// Snapshot of every home-card fold/expand style, for the
+  /// settings 一键推荐 undo (apply resets to the recommended
+  /// defaults; undo restores this exact snapshot).
+  ({
+    HomeTrafficCollapsedStyle trafficCollapsed,
+    Map<String, String> collapsed,
+    Map<String, String> expanded,
+  }) homeCardStyleSnapshot() => (
+        trafficCollapsed: _state.homeTrafficCollapsedStyle,
+        collapsed: Map<String, String>.of(_state.homeCardCollapsedStyles),
+        expanded: Map<String, String>.of(_state.homeCardExpandedStyles),
+      );
+
+  /// Recommended home-card styles: traffic 五格小卡， every other
+  /// card 单行摘要， all cards 标准密度. Fold state itself is
+  /// not a style and is left alone.
+  void resetHomeCardStylesToRecommended() {
+    _state.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles;
+    _state.homeCardCollapsedStyles.clear();
+    _state.homeCardExpandedStyles.clear();
+    _persist();
+  }
+
+  void restoreHomeCardStyles(
+    ({
+      HomeTrafficCollapsedStyle trafficCollapsed,
+      Map<String, String> collapsed,
+      Map<String, String> expanded,
+    }) snapshot,
+  ) {
+    _state.homeTrafficCollapsedStyle = snapshot.trafficCollapsed;
+    _state.homeCardCollapsedStyles
+      ..clear()
+      ..addAll(snapshot.collapsed);
+    _state.homeCardExpandedStyles
+      ..clear()
+      ..addAll(snapshot.expanded);
+    _persist();
+  }
+
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 

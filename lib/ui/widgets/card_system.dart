@@ -1128,6 +1128,7 @@ class SkyCard extends StatefulWidget {
     this.ignoreFixedHeight = false,
     this.margin,
     this.contentPadding,
+    this.keepHeaderControlsInline = false,
   });
 
   final ResolvedCardStyle style;
@@ -1170,6 +1171,13 @@ class SkyCard extends StatefulWidget {
   /// [_SkyCardState._effectivePadding]), so those settings are
   /// never dead on real cards that pass their own padding.
   final EdgeInsetsGeometry? contentPadding;
+
+  /// Keep trailing + fold capsule on the title row (top-right)
+  /// even on narrow widths, instead of stacking them under the
+  /// title. Home cards set this so the unified style button
+  /// stays at the same top-right spot on a phone; the title /
+  /// subtitle column shrinks and wraps instead.
+  final bool keepHeaderControlsInline;
 
   @override
   State<SkyCard> createState() => _SkyCardState();
@@ -1234,8 +1242,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (hasHeader)
-            SizedBox(height: AppSpacing.md * spec.density.factor),
+          if (hasHeader) SizedBox(height: AppSpacing.md * spec.density.factor),
           if (widget.items.isNotEmpty)
             CardInfoView(style: widget.style, items: widget.items, spec: spec),
           if (widget.child != null) ...<Widget>[
@@ -1257,8 +1264,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        if (hasHeader)
-          SizedBox(height: AppSpacing.sm * spec.density.factor),
+        if (hasHeader) SizedBox(height: AppSpacing.sm * spec.density.factor),
         _scaledContent(context, spec, widget.collapsedSummary!),
       ],
     );
@@ -1295,8 +1301,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
             (widget.collapsedSummary != null
                 ? _bodyOrSummary(context, spec, hasHeader)
                 : AnimatedSize(
-                    duration:
-                        AppMotion.effective(context, AppMotion.standard),
+                    duration: AppMotion.effective(context, AppMotion.standard),
                     curve: AppMotion.easeOut,
                     alignment: Alignment.topCenter,
                     child: _bodyOrSummary(context, spec, hasHeader),
@@ -1542,6 +1547,8 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
+                if (!(widget.keepHeaderControlsInline &&
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3))
                 Flexible(
                   child: Text(
                     _isExpanded
@@ -1569,8 +1576,9 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
           );
     final Widget header = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final bool stack = constraints.maxWidth < 380 ||
-            MediaQuery.textScalerOf(context).scale(1) > 1.3;
+        final bool stack = !widget.keepHeaderControlsInline &&
+            (constraints.maxWidth < 380 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.3);
         final List<Widget> controls = <Widget>[
           if (widget.trailing != null) widget.trailing!,
           if (capsule != null) ...<Widget>[
@@ -1635,5 +1643,4 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       ),
     );
   }
-
 }

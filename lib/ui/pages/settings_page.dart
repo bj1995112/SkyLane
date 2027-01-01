@@ -16,6 +16,7 @@ import '../../core/probe_auth.dart'
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/exit_probe_cache.dart' show ExitProbeRetention;
+import '../../data/home_cards.dart';
 import '../../data/exit_risk.dart'
     show kExitRiskDefaultSourceIds, sanitizeExitRiskSourceIds;
 import '../../data/update_service.dart';
@@ -27,6 +28,11 @@ import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
 import '../widgets/exit_risk_settings.dart';
+import '../widgets/home_card_style_menu.dart'
+    show
+        homeCardCollapsedStyleLabel,
+        homeCardExpandedStyleLabel,
+        homeTrafficCollapsedStyleLabel;
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/probe_url_field.dart';
@@ -2131,6 +2137,35 @@ class _SettingsContentState extends State<_SettingsContent>
   String _onOff(bool v) =>
       v ? context.pick('开', 'On') : context.pick('关', 'Off');
 
+  /// One home card's fold/expand style as a diff line value:
+  /// current choice, or the recommended default when
+  /// [recommended] （流量五格小卡 / 其余单行摘要 · 展开标准）.
+  String _homeCardStyleSummary(String cardId, {bool recommended = false}) {
+    final String collapsed = cardId == HomeCards.trafficSession
+        ? homeTrafficCollapsedStyleLabel(
+            context,
+            recommended
+                ? HomeTrafficCollapsedStyle.fiveTiles
+                : _controller.homeTrafficCollapsedStyle,
+          )
+        : homeCardCollapsedStyleLabel(
+            context,
+            recommended
+                ? HomeCardCollapsedStyle.line
+                : _controller.homeCardCollapsedStyle(cardId),
+          );
+    final String expanded = homeCardExpandedStyleLabel(
+      context,
+      recommended
+          ? HomeCardExpandedStyle.standard
+          : _controller.homeCardExpandedStyle(cardId),
+    );
+    return context.pick(
+      '折叠：$collapsed · 展开：$expanded',
+      'Collapsed: $collapsed · Expanded: $expanded',
+    );
+  }
+
   /// Current vs recommended for every value [_applyRecommended]
   /// would write in [group], mirroring its logic exactly
   /// (including port-collision keep-current cases). Drives the
@@ -2203,6 +2238,20 @@ class _SettingsContentState extends State<_SettingsContent>
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
+          // 首页每卡折叠/展开样式（右上角样式菜单选择）：推荐 =
+          // 流量五格小卡、其余单行摘要、展开标准密度。折叠状态
+          // 本身不是样式，恢复推荐不动它。
+          item('首页连接卡样式', _homeCardStyleSummary(HomeCards.connection),
+              _homeCardStyleSummary(HomeCards.connection, recommended: true)),
+          item(
+              '首页流量卡样式',
+              _homeCardStyleSummary(HomeCards.trafficSession),
+              _homeCardStyleSummary(HomeCards.trafficSession,
+                  recommended: true)),
+          item('首页默认出口卡样式', _homeCardStyleSummary(HomeCards.exit),
+              _homeCardStyleSummary(HomeCards.exit, recommended: true)),
+          item('首页网络卡样式', _homeCardStyleSummary(HomeCards.network),
+              _homeCardStyleSummary(HomeCards.network, recommended: true)),
         ];
       case '连接':
         return <({String label, String current, String recommended})>[
@@ -2504,6 +2553,7 @@ class _SettingsContentState extends State<_SettingsContent>
               s.connectionOrbShowProtocolRegion;
           final bool connectionOrbShowProbeTime = s.connectionOrbShowProbeTime;
           final CardStyleConfig cardStyleConfig = s.cardStyleConfig;
+          final homeCardStyles = _controller.homeCardStyleSnapshot();
           _save((AppSettings v) {
             v.trafficRefreshSeconds = 2;
             v.backgroundTrafficStatsSeconds = 60;
@@ -2522,6 +2572,7 @@ class _SettingsContentState extends State<_SettingsContent>
           if (context.hasCardStyleProvider) {
             context.setCardStyleConfig(CardStyleConfig.factory);
           }
+          _controller.resetHomeCardStylesToRecommended();
           _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.trafficRefreshSeconds = trafficRefresh;
@@ -2542,6 +2593,7 @@ class _SettingsContentState extends State<_SettingsContent>
             if (context.hasCardStyleProvider) {
               context.setCardStyleConfig(cardStyleConfig);
             }
+            _controller.restoreHomeCardStyles(homeCardStyles);
             _showUndone();
           });
         }
@@ -4661,9 +4713,9 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页流量/网络、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
-            '再按首页/规则/代理/订阅分别覆盖（首页只改外观，流量与网络卡可在首页范围里单独改）；'
-            '单张卡点卡上的调色板图标单独改，'
+        subtitle: '首页四卡、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
+            '再按首页/规则/代理/订阅分别覆盖（首页只改外观，四张卡可在首页范围里单独改）；'
+            '单张卡点卡上的样式按钮选「主题」单独改，'
             '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
             '信息样式决定卡上显示哪些字段；点保存后生效，'
             '自适应高度默认开，关则固定高度；恢复推荐回到奶油渐变 · 详细 · 自适应（我的样式不删）。',

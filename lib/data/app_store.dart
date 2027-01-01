@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/models.dart';
 import '../ui/widgets/card_style.dart';
+import 'home_cards.dart';
 import 'net_diagnostics.dart';
 
 /// One persisted automation rule (Wi-Fi SSID, time-of-day window or
@@ -1941,6 +1942,8 @@ class StoredState {
     this.homeExitCollapsed = false,
     this.homeNetworkCollapsed = false,
     this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
+    Map<String, String>? homeCardCollapsedStyles,
+    Map<String, String>? homeCardExpandedStyles,
     this.activeProfile,
     AppSettings? settings,
   })  : subscriptionOrder = subscriptionOrder ?? <String>[],
@@ -1967,6 +1970,20 @@ class StoredState {
         userScenarios = userScenarios ?? <RoutingProfile>[],
         customImportTemplates =
             customImportTemplates ?? <CustomImportTemplate>[],
+        homeCardCollapsedStyles = sanitizeHomeCardStyles(
+          homeCardCollapsedStyles,
+          validNames: HomeCardCollapsedStyle.values
+              .map((HomeCardCollapsedStyle s) => s.name)
+              .toSet(),
+          defaultName: HomeCardCollapsedStyle.line.name,
+        ),
+        homeCardExpandedStyles = sanitizeHomeCardStyles(
+          homeCardExpandedStyles,
+          validNames: HomeCardExpandedStyle.values
+              .map((HomeCardExpandedStyle s) => s.name)
+              .toSet(),
+          defaultName: HomeCardExpandedStyle.standard.name,
+        ),
         settings = settings ?? AppSettings();
 
   /// Current on-disk schema. History:
@@ -2048,6 +2065,15 @@ class StoredState {
 
   /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
   HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
+
+  /// 首页每卡折叠摘要样式（卡 id → [HomeCardCollapsedStyle]
+  /// 名；缺省 = 单行摘要）。流量卡用上面四种专用样式，不进
+  /// 这张表。右上角样式菜单选择并持久记住。
+  final Map<String, String> homeCardCollapsedStyles;
+
+  /// 首页每卡展开密度（卡 id → [HomeCardExpandedStyle] 名；
+  /// 缺省 = 标准）。四卡共用，右上角样式菜单选择并持久记住。
+  final Map<String, String> homeCardExpandedStyles;
 
   /// User-saved custom import field-mapping templates, newest first.
   final List<CustomImportTemplate> customImportTemplates;
@@ -2217,6 +2243,10 @@ class StoredState {
         if (homeNetworkCollapsed) 'homeNetworkCollapsed': true,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
+        if (homeCardCollapsedStyles.isNotEmpty)
+          'homeCardCollapsedStyles': homeCardCollapsedStyles,
+        if (homeCardExpandedStyles.isNotEmpty)
+          'homeCardExpandedStyles': homeCardExpandedStyles,
         'customImportTemplates':
             customImportTemplates.map((t) => t.toJson()).toList(),
         if (subscriptionOrder.isNotEmpty)
@@ -2306,6 +2336,8 @@ class StoredState {
       homeNetworkCollapsed: json['homeNetworkCollapsed'] == true,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
+      homeCardCollapsedStyles: asStringMap(json['homeCardCollapsedStyles']),
+      homeCardExpandedStyles: asStringMap(json['homeCardExpandedStyles']),
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,

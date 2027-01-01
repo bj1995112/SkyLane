@@ -24,6 +24,7 @@ import '../mock_data.dart';
 import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
+import '../widgets/home_card_style_menu.dart';
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
@@ -163,8 +164,20 @@ class _DashboardPageState extends State<DashboardPage>
       widget.controller.homeConnectionCollapsed,
       widget.controller.homeExitCollapsed,
       widget.controller.homeNetworkCollapsed,
+      _homeCardStyleSignature(),
     ]);
   }
+
+  /// Every home card's fold/expand style choice, so a style
+  /// pick (or a recommended reset from Settings) rebuilds the
+  /// cards immediately instead of serving the memoised layout.
+  int _homeCardStyleSignature() => Object.hashAll(<Object?>[
+        for (final String cardId in HomeCards.all) ...<Object?>[
+          widget.controller.homeCardCollapsedStyle(cardId),
+          widget.controller.homeCardExpandedStyle(cardId),
+        ],
+        widget.controller.homeTrafficCollapsedStyle,
+      ]);
 
   int? _lastStructuralSignature;
 
@@ -686,6 +699,7 @@ class _DashboardPageState extends State<DashboardPage>
       widget.controller.homeConnectionCollapsed,
       widget.controller.homeExitCollapsed,
       widget.controller.homeNetworkCollapsed,
+      _homeCardStyleSignature(),
     ]);
   }
 
@@ -933,33 +947,116 @@ class _DashboardPageState extends State<DashboardPage>
     return signature;
   }
 
-  Widget _cardById(BuildContext context, String id) => switch (id) {
-        HomeCards.connection => SkyCard(
-            key: const ValueKey<String>('home-connection-card'),
-            style: context.resolvedCardStyle(),
-            title: context.tr('连接状态'),
-            subtitle: context.pick(
-                connected ? '已连接' : '未连接', connected ? 'Connected' : 'Disconnected'),
-            collapsible: true,
-            expanded: !widget.controller.homeConnectionCollapsed,
-            onExpansionChanged: (bool expanded) =>
-                widget.controller.setHomeConnectionCollapsed(!expanded),
-            foldKey: const ValueKey<String>('home-connection-fold'),
-            collapsedSummary: Text(
+  /// The one style button every home card carries at the same
+  /// top-right spot (left of the fold capsule): 折叠样式 /
+  /// 展开样式 / 主题（单卡 slot）. Picking a collapsed style
+  /// folds the card to preview it; picking an expanded density
+  /// unfolds it. Both persist via the controller.
+  Widget _homeStyleButton(
+    BuildContext context, {
+    required String cardId,
+    required String label,
+    required List<HomeCardStyleOption> collapsedOptions,
+    required String collapsedId,
+    required ValueChanged<String> onCollapsedSelected,
+    required ValueChanged<bool> setCollapsed,
+  }) {
+    return HomeCardStyleButton(
+      cardId: cardId,
+      slotId: HomeCards.slotId(cardId),
+      slotLabel: label,
+      collapsedOptions: collapsedOptions,
+      collapsedId: collapsedId,
+      onCollapsedSelected: (String id) {
+        onCollapsedSelected(id);
+        setCollapsed(true);
+      },
+      expandedStyle: widget.controller.homeCardExpandedStyle(cardId),
+      onExpandedSelected: (HomeCardExpandedStyle style) {
+        widget.controller.setHomeCardExpandedStyle(cardId, style);
+        setCollapsed(false);
+      },
+    );
+  }
+
+  /// 单行摘要 / 信息小格 options shared by the non-traffic cards.
+  List<HomeCardStyleOption> _genericCollapsedOptions(BuildContext context) =>
+      <HomeCardStyleOption>[
+        for (final HomeCardCollapsedStyle style
+            in HomeCardCollapsedStyle.values)
+          HomeCardStyleOption(
+            id: style.name,
+            label: homeCardCollapsedStyleLabel(context, style),
+          ),
+      ];
+
+  Widget _connectionCard(BuildContext context) {
+    final HomeCardCollapsedStyle collapsedStyle =
+        widget.controller.homeCardCollapsedStyle(HomeCards.connection);
+    final HomeCardExpandedStyle expandedStyle =
+        widget.controller.homeCardExpandedStyle(HomeCards.connection);
+    final ExitNode? node = widget.selectedExit;
+    final int? latency = node == null ? null : _latencyMs[node.id];
+    return SkyCard(
+      key: const ValueKey<String>('home-connection-card'),
+      style: context.resolvedCardStyle(
+          scope: CardStyleScope.home,
+          slotId: HomeCards.slotId(HomeCards.connection)),
+      title: context.tr('连接状态'),
+      subtitle: context.pick(
+          connected ? '已连接' : '未连接', connected ? 'Connected' : 'Disconnected'),
+      trailing: _homeStyleButton(
+        context,
+        cardId: HomeCards.connection,
+        label: context.tr('连接状态'),
+        collapsedOptions: _genericCollapsedOptions(context),
+        collapsedId: collapsedStyle.name,
+        onCollapsedSelected: (String id) => widget.controller
+            .setHomeCardCollapsedStyle(
+                HomeCards.connection, HomeCardCollapsedStyle.fromName(id)),
+        setCollapsed: widget.controller.setHomeConnectionCollapsed,
+      ),
+      collapsible: true,
+      expanded: !widget.controller.homeConnectionCollapsed,
+      onExpansionChanged: (bool expanded) =>
+          widget.controller.setHomeConnectionCollapsed(!expanded),
+      foldKey: const ValueKey<String>('home-connection-fold'),
+      collapsedSummary: collapsedStyle == HomeCardCollapsedStyle.tiles
+          ? HomeCardSummaryTiles(
+              key: const ValueKey<String>('home-connection-collapsed-tiles'),
+              items: <(String, String)>[
+                (context.pick('状态', 'State'), context.tr(_stateLabel)),
+                (context.pick('模式', 'Mode'), context.tr(_modeLabels[_mode]!)),
+                (
+                  context.pick('当前节点', 'Current node'),
+                  node?.name ?? context.pick('暂无', 'None'),
+                ),
+                (
+                  context.pick('延迟', 'Latency'),
+                  latency == null ? '—' : '${latency}ms',
+                ),
+              ],
+            )
+          : Text(
               '${context.tr(_stateLabel)} · ${_modeLabels[_mode]}'
-              '${widget.selectedExit == null ? '' : ' · ${widget.selectedExit!.name}'}',
+              '${node == null ? '' : ' · ${node.name}'}',
               style: AppText.of(context).bodySmall(),
             ),
-            ignoreFixedHeight: true,
-            contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-            child: Column(
-              children: <Widget>[
-                _powerSection(context),
-                const SizedBox(height: AppSpacing.md),
-                _modeSegment(context),
-              ],
-            ),
-          ),
+      ignoreFixedHeight: true,
+      keepHeaderControlsInline: true,
+      contentPadding: homeCardContentPadding(expandedStyle),
+      child: Column(
+        children: <Widget>[
+          _powerSection(context),
+          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+          _modeSegment(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _cardById(BuildContext context, String id) => switch (id) {
+        HomeCards.connection => _connectionCard(context),
         HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
         HomeCards.network => _networkCard(context),
@@ -988,10 +1085,26 @@ class _DashboardPageState extends State<DashboardPage>
         engine.profile.mixedPort > 0;
     return NetworkCard(
       style: context.resolvedCardStyle(
-          scope: CardStyleScope.home, slotId: 'home.network'),
+          scope: CardStyleScope.home,
+          slotId: HomeCards.slotId(HomeCards.network)),
       collapsed: widget.controller.homeNetworkCollapsed,
       onExpansionChanged: (bool expanded) =>
           widget.controller.setHomeNetworkCollapsed(!expanded),
+      collapsedStyle:
+          widget.controller.homeCardCollapsedStyle(HomeCards.network),
+      expandedStyle: widget.controller.homeCardExpandedStyle(HomeCards.network),
+      styleButton: _homeStyleButton(
+        context,
+        cardId: HomeCards.network,
+        label: context.pick('网络出口', 'Network exit'),
+        collapsedOptions: _genericCollapsedOptions(context),
+        collapsedId:
+            widget.controller.homeCardCollapsedStyle(HomeCards.network).name,
+        onCollapsedSelected: (String id) => widget.controller
+            .setHomeCardCollapsedStyle(
+                HomeCards.network, HomeCardCollapsedStyle.fromName(id)),
+        setCollapsed: widget.controller.setHomeNetworkCollapsed,
+      ),
       connected: connected,
       proxyPort: connected ? engine.profile.mixedPort : 0,
       pools: _networkProbeOptions(),
@@ -1944,6 +2057,8 @@ class _DashboardPageState extends State<DashboardPage>
     final bool collapsed = widget.controller.homeTrafficCollapsed;
     final HomeTrafficCollapsedStyle style =
         widget.controller.homeTrafficCollapsedStyle;
+    final HomeCardExpandedStyle expandedStyle =
+        widget.controller.homeCardExpandedStyle(HomeCards.trafficSession);
     final String subtitle = connected
         ? context.pick(
             '实时速率 · 自连接建立起累计', 'Live rates · since this connection started')
@@ -1953,10 +2068,28 @@ class _DashboardPageState extends State<DashboardPage>
     return SkyCard(
       key: const ValueKey<String>('home-traffic-card'),
       style: context.resolvedCardStyle(
-          scope: CardStyleScope.home, slotId: 'home.traffic'),
+          scope: CardStyleScope.home,
+          slotId: HomeCards.slotId(HomeCards.trafficSession)),
       title: context.tr('流量与会话'),
       subtitle: subtitle,
-      trailing: _trafficStyleMenu(context, style: style),
+      trailing: _homeStyleButton(
+        context,
+        cardId: HomeCards.trafficSession,
+        label: context.tr('流量与会话'),
+        collapsedOptions: <HomeCardStyleOption>[
+          for (final HomeTrafficCollapsedStyle option
+              in HomeTrafficCollapsedStyle.values)
+            HomeCardStyleOption(
+              id: option.name,
+              label: homeTrafficCollapsedStyleLabel(context, option),
+            ),
+        ],
+        collapsedId: style.name,
+        onCollapsedSelected: (String id) => widget.controller
+            .setHomeTrafficCollapsedStyle(
+                HomeTrafficCollapsedStyle.fromName(id)),
+        setCollapsed: widget.controller.setHomeTrafficCollapsed,
+      ),
       collapsible: true,
       expanded: !collapsed,
       onExpansionChanged: (bool expanded) =>
@@ -1974,7 +2107,8 @@ class _DashboardPageState extends State<DashboardPage>
         uploadBps: uploadBps,
       ),
       ignoreFixedHeight: true,
-      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+      keepHeaderControlsInline: true,
+      contentPadding: homeCardContentPadding(expandedStyle),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1985,7 +2119,7 @@ class _DashboardPageState extends State<DashboardPage>
             downloadBps: downloadBps,
             uploadBps: uploadBps,
           ),
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
           _trafficStatGrid(
             context,
             snap: snap,
@@ -1993,109 +2127,13 @@ class _DashboardPageState extends State<DashboardPage>
             flow: flow,
             sessionTotal: sessionTotal,
           ),
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
           _liveFlowSection(
             context,
             flow,
             totalBps: downloadBps + uploadBps,
           ),
         ],
-      ),
-    );
-  }
-
-  String _trafficStyleLabel(
-    BuildContext context,
-    HomeTrafficCollapsedStyle style,
-  ) =>
-      switch (style) {
-        HomeTrafficCollapsedStyle.fiveTiles =>
-          context.pick('五格小卡', 'Five tiles'),
-        HomeTrafficCollapsedStyle.rateHero =>
-          context.pick('速率主视觉', 'Rate hero'),
-        HomeTrafficCollapsedStyle.miniRiver =>
-          context.pick('深色迷你河流', 'Dark mini river'),
-        HomeTrafficCollapsedStyle.dualRings =>
-          context.pick('双圆环', 'Dual rings'),
-      };
-
-  /// 右上角样式选择：四种折叠样式归类在一个菜单里，选中即
-  /// 折叠预览该样式并记住（不进设置页）。
-  Widget _trafficStyleMenu(
-    BuildContext context, {
-    required HomeTrafficCollapsedStyle style,
-  }) {
-    final SkyPalette palette = context.palette;
-    return PopupMenuButton<HomeTrafficCollapsedStyle>(
-      key: const ValueKey<String>('home-traffic-style-menu'),
-      tooltip: context.pick(
-        '折叠样式：${_trafficStyleLabel(context, style)}',
-        'Collapsed style: ${_trafficStyleLabel(context, style)}',
-      ),
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-      onSelected: (HomeTrafficCollapsedStyle picked) {
-        widget.controller.setHomeTrafficCollapsedStyle(picked);
-        widget.controller.setHomeTrafficCollapsed(true);
-      },
-      itemBuilder: (BuildContext context) =>
-          <PopupMenuEntry<HomeTrafficCollapsedStyle>>[
-        PopupMenuItem<HomeTrafficCollapsedStyle>(
-          enabled: false,
-          child: Text(
-            context.pick('折叠样式', 'Collapsed style'),
-            style: AppText.of(context).caption().copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: palette.textSecondary,
-                ),
-          ),
-        ),
-        for (final HomeTrafficCollapsedStyle option
-            in HomeTrafficCollapsedStyle.values)
-          CheckedPopupMenuItem<HomeTrafficCollapsedStyle>(
-            value: option,
-            checked: option == style,
-            child: Text(_trafficStyleLabel(context, option)),
-          ),
-      ],
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 36),
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s10,
-          vertical: AppSpacing.xs,
-        ),
-        decoration: BoxDecoration(
-          color: palette.surfaceMuted,
-          border: Border.all(color: palette.border),
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(
-              Icons.style_outlined,
-              size: 16,
-              color: palette.textSecondary,
-            ),
-            const SizedBox(width: AppSpacing.xs),
-            Flexible(
-              child: Text(
-                context.pick('样式', 'Style'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.of(context).caption().copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: palette.textSecondary,
-                    ),
-              ),
-            ),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 18,
-              color: palette.textMuted,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3555,10 +3593,15 @@ class _DashboardPageState extends State<DashboardPage>
         pool == null ? const <ProxyNode>[] : engine.poolMembers(pool);
     final ({ProxyNode? node, String basis}) current =
         pool == null ? (node: null, basis: '') : _currentExitOf(pool, members);
-    final ResolvedCardStyle style = pool == null
-        ? context.resolvedCardStyle()
-        : context.resolvedCardStyle(
-            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}');
+    // This home card's own slot (home.exit): 主题 restyles only
+    // this card; the pool card on the proxy page keeps its
+    // pool.<id> slot.
+    final ResolvedCardStyle style = context.resolvedCardStyle(
+        scope: CardStyleScope.home, slotId: HomeCards.slotId(HomeCards.exit));
+    final HomeCardCollapsedStyle collapsedStyle =
+        widget.controller.homeCardCollapsedStyle(HomeCards.exit);
+    final HomeCardExpandedStyle expandedStyle =
+        widget.controller.homeCardExpandedStyle(HomeCards.exit);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -3566,16 +3609,34 @@ class _DashboardPageState extends State<DashboardPage>
           key: const ValueKey<String>('home-exit-card'),
           style: style,
           title: context.tr('默认出口'),
-          trailing: IconButton(
-            tooltip: context.tr(_probing ? '测速中…' : '测速'),
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            onPressed:
-                widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-            icon: Icon(
-              _probing ? Icons.hourglass_top_outlined : Icons.speed_outlined,
-              size: 20,
-              color: AppColors.accentBlue,
-            ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IconButton(
+                tooltip: context.tr(_probing ? '测速中…' : '测速'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                onPressed:
+                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+                icon: Icon(
+                  _probing
+                      ? Icons.hourglass_top_outlined
+                      : Icons.speed_outlined,
+                  size: 20,
+                  color: AppColors.accentBlue,
+                ),
+              ),
+              _homeStyleButton(
+                context,
+                cardId: HomeCards.exit,
+                label: context.tr('默认出口'),
+                collapsedOptions: _genericCollapsedOptions(context),
+                collapsedId: collapsedStyle.name,
+                onCollapsedSelected: (String id) => widget.controller
+                    .setHomeCardCollapsedStyle(
+                        HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
+                setCollapsed: widget.controller.setHomeExitCollapsed,
+              ),
+            ],
           ),
           collapsible: true,
           expanded: !widget.controller.homeExitCollapsed,
@@ -3583,20 +3644,48 @@ class _DashboardPageState extends State<DashboardPage>
               widget.controller.setHomeExitCollapsed(!expanded),
           foldKey: const ValueKey<String>('home-exit-fold'),
           ignoreFixedHeight: true,
-          collapsedSummary: Text(
-            pool == null
-                ? context.pick('暂无默认出口', 'No default exit')
-                : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
-            style: AppText.of(context).bodySmall(),
-          ),
-          contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+          keepHeaderControlsInline: true,
+          collapsedSummary: collapsedStyle == HomeCardCollapsedStyle.tiles
+              ? HomeCardSummaryTiles(
+                  key: const ValueKey<String>('home-exit-collapsed-tiles'),
+                  items: <(String, String)>[
+                    (
+                      context.pick('出口池', 'Exit pool'),
+                      pool?.name ?? context.pick('暂无默认出口', 'No default exit'),
+                    ),
+                    (
+                      context.pick('当前节点', 'Current node'),
+                      current.node?.name ??
+                          context.pick('无当前节点', 'No current node'),
+                    ),
+                    (
+                      context.pick('模式', 'Mode'),
+                      pool == null
+                          ? '—'
+                          : pool.isChain
+                              ? context.pick('代理链', 'Chain')
+                              : context.tr(_selectorLabel(pool.selectorType)),
+                    ),
+                    (
+                      context.pick('成员', 'Members'),
+                      '${members.length}',
+                    ),
+                  ],
+                )
+              : Text(
+                  pool == null
+                      ? context.pick('暂无默认出口', 'No default exit')
+                      : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
+                  style: AppText.of(context).bodySmall(),
+                ),
+          contentPadding: homeCardContentPadding(expandedStyle),
           child: (pool == null || widget.exits.isEmpty)
               ? _emptyExit(context, expandable: pools.isNotEmpty)
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     _exitModeSegment(context, pool),
-                    const SizedBox(height: AppSpacing.md),
+                    SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
                     _currentExitInfo(
                       context,
                       pool,
@@ -3939,37 +4028,37 @@ class _DashboardPageState extends State<DashboardPage>
             scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
         : null;
     final Widget header = PoolCardHeader.fromFields(
-        fields: PoolCardFields.forPool(
-          context,
-          pool: pool,
-          currentName: currentName,
-          chainLabel: pool.isChain,
-          memberCount: engine.poolCandidates(pool).length,
-          healthyCount: healthy,
-          excludedCount: pool.excludedNodeIds.length,
-          profile: engine.profile,
-          currentBasisLabel:
-              node == null ? null : engine.currentExitOf(pool).basisLabel,
-          currentDetailParts: <String>[
-            if (node == null)
-              pool.isChain
-                  ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
-                  : members.isEmpty
-                      ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
-                      : '还没有测速结果，连接后内核会选出当前节点'
-          ],
-          timingLine: _timingLine(pool, node),
-          regionCode: node?.region ?? '',
-          latencyText: latencyLabel,
-          latencyColor: latencyColor,
-        ),
-        style: style,
-        // No trailing: home cards carry no edit entry; the
-        // card style is edited on the exit page for the
-        // same slot.
-        showChevron: tappable,
-        onTap: tappable ? () => _showPoolMemberPicker(context, pool) : null,
-      );
+      fields: PoolCardFields.forPool(
+        context,
+        pool: pool,
+        currentName: currentName,
+        chainLabel: pool.isChain,
+        memberCount: engine.poolCandidates(pool).length,
+        healthyCount: healthy,
+        excludedCount: pool.excludedNodeIds.length,
+        profile: engine.profile,
+        currentBasisLabel:
+            node == null ? null : engine.currentExitOf(pool).basisLabel,
+        currentDetailParts: <String>[
+          if (node == null)
+            pool.isChain
+                ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
+                : members.isEmpty
+                    ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
+                    : '还没有测速结果，连接后内核会选出当前节点'
+        ],
+        timingLine: _timingLine(pool, node),
+        regionCode: node?.region ?? '',
+        latencyText: latencyLabel,
+        latencyColor: latencyColor,
+      ),
+      style: style,
+      // No trailing: home cards carry no edit entry; the
+      // card style is edited on the exit page for the
+      // same slot.
+      showChevron: tappable,
+      onTap: tappable ? () => _showPoolMemberPicker(context, pool) : null,
+    );
     if (embedded) {
       return KeyedSubtree(
         key: ValueKey<String>('exit-default-pool-${pool.id}'),

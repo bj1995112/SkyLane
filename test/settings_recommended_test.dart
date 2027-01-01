@@ -13,6 +13,7 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/ui/pages/settings_page.dart';
 
 Finder _recommended(String group) =>
@@ -121,6 +122,15 @@ void main() {
       ..rulesetDownloadViaProxy = false
       ..askImportScope = false;
     s.perAppPackages.add('com.example.bank');
+    // 首页每卡折叠/展开样式偏离推荐（右上角样式菜单选择）。
+    controller
+        .setHomeTrafficCollapsedStyle(HomeTrafficCollapsedStyle.dualRings);
+    controller.setHomeCardCollapsedStyle(
+        HomeCards.connection, HomeCardCollapsedStyle.tiles);
+    controller.setHomeCardExpandedStyle(
+        HomeCards.exit, HomeCardExpandedStyle.compact);
+    controller.setHomeCardExpandedStyle(
+        HomeCards.network, HomeCardExpandedStyle.compact);
     final EngineController engine =
         EngineController(app: controller, store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -158,6 +168,15 @@ void main() {
     expect(s.connectionOrbColor, 0xFF5B4BDB);
     expect(s.connectionOrbSpeedPercent, 100);
     expect(s.connectionOrbParticles, isTrue);
+    // 首页样式回推荐：流量五格、其余单行摘要、展开标准。
+    expect(controller.homeTrafficCollapsedStyle,
+        HomeTrafficCollapsedStyle.fiveTiles);
+    expect(controller.homeCardCollapsedStyle(HomeCards.connection),
+        HomeCardCollapsedStyle.line);
+    expect(controller.homeCardExpandedStyle(HomeCards.exit),
+        HomeCardExpandedStyle.standard);
+    expect(controller.homeCardExpandedStyle(HomeCards.network),
+        HomeCardExpandedStyle.standard);
 
     // 连接 -> 自连关 / 严格路由开 / 局域网关，凭据保留。
     await _tapRecommended(tester, '连接');
@@ -301,6 +320,41 @@ void main() {
     expect(engine.profile.tunEnabled, isFalse);
     expect(engine.profile.mixedPort, 1081);
     expect(controller.settings.tunMtu, 1420);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    // 首页折叠/展开样式：恢复推荐回默认，撤销恢复原选择，
+    // 差异预览里逐卡列明。
+    controller
+        .setHomeTrafficCollapsedStyle(HomeTrafficCollapsedStyle.miniRiver);
+    controller.setHomeCardCollapsedStyle(
+        HomeCards.network, HomeCardCollapsedStyle.tiles);
+    controller.setHomeCardExpandedStyle(
+        HomeCards.connection, HomeCardExpandedStyle.compact);
+    await tester.pump();
+    await tester.ensureVisible(_recommended('显示与省电'));
+    await tester.pump();
+    await tester.tap(_recommended('显示与省电'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('首页流量卡样式'), findsOneWidget);
+    expect(find.textContaining('深色迷你河流'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.pump();
+    expect(controller.homeTrafficCollapsedStyle,
+        HomeTrafficCollapsedStyle.fiveTiles);
+    expect(controller.homeCardCollapsedStyle(HomeCards.network),
+        HomeCardCollapsedStyle.line);
+    expect(controller.homeCardExpandedStyle(HomeCards.connection),
+        HomeCardExpandedStyle.standard);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(controller.homeTrafficCollapsedStyle,
+        HomeTrafficCollapsedStyle.miniRiver);
+    expect(controller.homeCardCollapsedStyle(HomeCards.network),
+        HomeCardCollapsedStyle.tiles);
+    expect(controller.homeCardExpandedStyle(HomeCards.connection),
+        HomeCardExpandedStyle.compact);
   });
 
   testWidgets('DNS 抽屉每组恢复推荐 + 高级组撤销', (tester) async {

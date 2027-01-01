@@ -1,7 +1,8 @@
 // 首页「流量与会话」卡折叠：默认收起，用户展开后记住，右上角
 // 样式菜单归类四种折叠样式（五格小卡 / 速率主视觉 /
 // 深色迷你河流 / 双圆环），切换即预览并经 StoredState 持久
-// 记住，不进设置页。折叠数据与展开同源真实值，入口保留。
+// 记住。菜单为首页每卡统一组件（折叠样式/展开样式/主题），
+// 折叠数据与展开同源真实值，入口保留。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -181,8 +182,8 @@ void main() {
     }
 
     Future<void> pickStyle(WidgetTester tester, String label) async {
-      await tester
-          .tap(find.byKey(const ValueKey<String>('home-traffic-style-menu')));
+      await tester.tap(
+          find.byKey(const ValueKey<String>('home-trafficSession-style-menu')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('折叠样式'), findsOneWidget);
       for (final String option in <String>[
@@ -195,7 +196,7 @@ void main() {
       }
       final Finder item = find.ancestor(
         of: find.text(label),
-        matching: find.byType(CheckedPopupMenuItem<HomeTrafficCollapsedStyle>),
+        matching: find.byType(CheckedPopupMenuItem<String>),
       );
       await tester.ensureVisible(item);
       await tester.pump(const Duration(milliseconds: 400));
@@ -241,7 +242,9 @@ void main() {
           HomeTrafficCollapsedStyle.fiveTiles);
       expect(find.text('流量与会话'), findsOneWidget);
       expect(find.text('收起'), findsOneWidget);
-      expect(find.text('样式'), findsOneWidget);
+      // 样式按钮只留调色板图标，无文字胶囊。
+      expect(find.text('样式'), findsNothing);
+      expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-packet-river-panel')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-live-flow-card')),
