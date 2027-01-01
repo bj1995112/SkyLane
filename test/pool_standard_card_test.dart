@@ -1,0 +1,299 @@
+/// Unified pool head: 首页 / 策略 pool cards render through
+/// PoolStandardCard (the proxy standard template) — pool name
+/// + 展开文字， attribute badges, 当前 / 成员 / 测速 summary
+/// with status stated once, bottom actions allocated
+/// right-to-left with 更多 at the bottom-right. The embedded
+/// expansion panel repeats neither the summary (no current
+/// banner / 健康 recount) nor the bottom actions (no edit /
+/// speed / set-default capsules), the scope note is stated
+/// once, and the five mode segments split 3 + 2 instead of
+/// folding labels on phone width.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/node_view.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
+import 'package:skylane/ui/widgets/pool_card.dart';
+import 'package:skylane/ui/widgets/pool_expansion_panel.dart';
+import 'package:skylane/ui/widgets/proxy_card_standard.dart';
+
+ProxyNode _node(String id, String name) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+      region: 'JP',
+    );
+
+Future<void> _pump(WidgetTester tester, Widget child,
+    {double width = 390}) async {
+  tester.view.physicalSize = Size(width, 1600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(
+    theme: AppTheme.light(),
+    home: Scaffold(
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSpacing.page),
+        child: child,
+      ),
+    ),
+  ));
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+      'PoolStandardCard: standard head, summary once, bottom '
+      'actions right-to-left with 更多 bottom-right',
+      (WidgetTester tester) async {
+    late PoolCardFields fields;
+    await _pump(
+      tester,
+      Builder(builder: (BuildContext context) {
+        fields = PoolCardFields.forPool(
+          context,
+          pool: ExitPool(id: 'pool-a', name: '流媒体池', includeAll: true),
+          currentName: '日本 01',
+          memberCount: 2,
+          healthyCount: 2,
+          profile: RoutingProfile(
+            id: 'p1',
+            name: '测试',
+            pools: <ExitPool>[
+              ExitPool(id: 'pool-a', name: '流媒体池', includeAll: true),
+            ],
+            policies: <FlowPolicy>[
+              FlowPolicy(
+                id: 'pol-1',
+                name: '流媒体',
+                flowClass: FlowClass(id: 'cls-1', name: '流媒体'),
+                poolId: 'pool-a',
+              ),
+            ],
+          ),
+          timingLine: '08:00 已测 · 下次 08:15',
+          regionCode: 'JP',
+          latencyText: '60 ms',
+          latencyColor: Colors.green,
+        );
+        return PoolStandardCard(
+          kind: ProxyCardKind.pool,
+          id: 'pool-a',
+          fields: fields,
+          expanded: false,
+          onToggle: () {},
+          primaryAction: ProxyCardPrimaryAction(
+            label: '测速',
+            icon: Icons.bolt_outlined,
+            onTap: () {},
+          ),
+          extraActions: <Widget>[
+            PoolBottomAction(
+              icon: Icons.edit_outlined,
+              label: '编辑出口池',
+              onTap: () {},
+            ),
+          ],
+          moreAction: SkyMoreActionsButton<String>(
+            tooltip: '更多操作',
+            onPressed: () {},
+          ),
+          content: const Text('内容段'),
+          actions: const Text('操作段'),
+        );
+      }),
+    );
+    expect(tester.takeException(), isNull);
+    // Title + expand capsule text + attribute badges.
+    expect(find.text('流媒体池'), findsOneWidget);
+    expect(find.text('展开'), findsOneWidget);
+    expect(find.text('共用 · 1条'), findsOneWidget);
+    expect(find.text('自动'), findsOneWidget);
+    // Summary: 当前 / 成员 / 测速, each once; latency is not
+    // in the folded summary (expanded 信息 only).
+    expect(find.textContaining('当前 日本 01'), findsOneWidget);
+    expect(find.textContaining('成员 2节点 · 健康 2'), findsOneWidget);
+    expect(find.textContaining('测速 08:00 已测'), findsOneWidget);
+    expect(find.textContaining('当前延迟'), findsNothing);
+    // Bottom bar: 编辑 left of 测速 left of 更多, same row,
+    // 更多 at the bottom-right.
+    final Offset edit = tester.getCenter(find.text('编辑出口池'));
+    final Offset speed = tester.getCenter(find.text('测速'));
+    final Offset more = tester.getCenter(find.text('更多'));
+    expect(edit.dx, lessThan(speed.dx));
+    expect(speed.dx, lessThan(more.dx));
+    expect((edit.dy - more.dy).abs(), lessThan(2));
+    expect((speed.dy - more.dy).abs(), lessThan(2));
+  });
+
+  testWidgets('unused pool: 未被使用 stated once (badge, not timing)',
+      (WidgetTester tester) async {
+    late PoolCardFields fields;
+    await _pump(
+      tester,
+      Builder(builder: (BuildContext context) {
+        final ExitPool pool =
+            ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true);
+        fields = PoolCardFields.forPool(
+          context,
+          pool: pool,
+          currentName: '日本 01',
+          memberCount: 2,
+          healthyCount: 0,
+          profile: RoutingProfile(
+            id: 'p1',
+            name: '测试',
+            pools: <ExitPool>[pool],
+          ),
+          timingLine: '未被使用 · 不测速',
+          regionCode: 'JP',
+          latencyText: '无',
+          latencyColor: Colors.grey,
+        );
+        return const SizedBox.shrink();
+      }),
+    );
+    expect(fields.badges.map((CardBadge b) => b.label), contains('未被使用'));
+    expect(fields.timingLine, '不测速');
+  });
+
+  testWidgets(
+      'embedded panel: no banner / capsules / scope repeat, '
+      'mode segments split 3+2 without folding', (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final List<ProxyNode> nodes = <ProxyNode>[
+      _node('n1', '日本 01'),
+      _node('n2', '日本 02'),
+    ];
+    controller.state.manualNodes.addAll(nodes);
+    controller.state.activeProfile = RoutingProfile(
+      id: 'p1',
+      name: '测试',
+      pools: <ExitPool>[
+        ExitPool(
+          id: 'pool-a',
+          name: '流媒体池',
+          nodeIds: const <String>['n1', 'n2'],
+          selectedNodeId: 'n1',
+        ),
+      ],
+      policies: <FlowPolicy>[
+        FlowPolicy(
+          id: 'pol-1',
+          name: '流媒体',
+          flowClass: FlowClass(id: 'cls-1', name: '流媒体'),
+          poolId: 'pool-a',
+        ),
+      ],
+    );
+    final EngineController engine = EngineController(app: controller);
+    final ExitGroup group = exitGroupForPool(
+      pool: engine.profile.poolById('pool-a')!,
+      members: nodes,
+      candidates: nodes,
+      selectedNodeId: 'n1',
+      ruleCount: 1,
+      policiesEnabled: true,
+    );
+    await _pump(
+      tester,
+      PoolExpansionPanel(
+        group: group,
+        nodes: <ExitNode>[
+          for (final ProxyNode n in nodes) exitNodeOf(n, sourceName: '手动添加'),
+        ],
+        isPool: true,
+        connected: false,
+        controller: controller,
+        engine: engine,
+        embeddedInStandardCard: true,
+        onEditPool: () {},
+        onSpeedTestGroup: () {},
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    // Host card owns summary + bottom actions: panel repeats
+    // neither the current banner nor the capsules.
+    expect(find.text('本池当前节点'), findsNothing);
+    expect(find.text('编辑出口池'), findsNothing);
+    expect(find.text('测速本池'), findsNothing);
+    expect(find.text('设为默认出口'), findsNothing);
+    // Locate + enable switch + member header stay.
+    expect(find.text('定位当前'), findsOneWidget);
+    expect(find.text('启用策略'), findsOneWidget);
+    expect(find.text('池内节点'), findsOneWidget);
+    expect(find.textContaining('池内节点 · 健康'), findsNothing);
+    // Scope note exactly once.
+    expect(find.textContaining('共用出口：改这里'), findsOneWidget);
+    // Mode segments: 3 + 2 rows, labels whole on one line.
+    final Offset auto = tester.getCenter(find.text('自动'));
+    final Offset failover = tester.getCenter(find.text('故障转移'));
+    final Offset balance = tester.getCenter(find.text('负载均衡'));
+    expect(failover.dy, greaterThan(auto.dy + 20));
+    expect((failover.dy - balance.dy).abs(), lessThan(2));
+    for (final String label in <String>['故障转移', '负载均衡']) {
+      expect(tester.getSize(find.text(label)).height, lessThan(24),
+          reason: label);
+    }
+  });
+
+  testWidgets('standalone panel: banner + right-aligned capsules stay',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final List<ProxyNode> nodes = <ProxyNode>[_node('n1', '日本 01')];
+    controller.state.manualNodes.addAll(nodes);
+    controller.state.activeProfile = RoutingProfile(
+      id: 'p1',
+      name: '测试',
+      pools: <ExitPool>[
+        ExitPool(
+          id: 'pool-a',
+          name: '流媒体池',
+          nodeIds: const <String>['n1'],
+          selectedNodeId: 'n1',
+        ),
+      ],
+    );
+    final EngineController engine = EngineController(app: controller);
+    final ExitGroup group = exitGroupForPool(
+      pool: engine.profile.poolById('pool-a')!,
+      members: nodes,
+      candidates: nodes,
+      selectedNodeId: 'n1',
+    );
+    await _pump(
+      tester,
+      PoolExpansionPanel(
+        group: group,
+        nodes: <ExitNode>[
+          for (final ProxyNode n in nodes) exitNodeOf(n, sourceName: '手动添加'),
+        ],
+        isPool: true,
+        connected: false,
+        controller: controller,
+        engine: engine,
+        onEditPool: () {},
+        onSpeedTestGroup: () {},
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('本池当前节点'), findsOneWidget);
+    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('测速本池'), findsOneWidget);
+    expect(find.textContaining('共用出口：改这里'), findsOneWidget);
+    // Capsules hug the right edge, not the left.
+    final double editRight = tester.getTopRight(find.text('编辑出口池')).dx;
+    expect(editRight, greaterThan(390 / 2));
+  });
+}

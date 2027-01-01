@@ -151,11 +151,12 @@ core.ProxyNode? singleShareLinkNodeForSelfBuilt(
 /// circular add button, segmented 订阅·N / 出口·N / 全部·N capsule,
 /// subscription cards, exit cards （专属 / 共用 / 单一） and the flat
 /// node list (ungrouped nodes are a filter on 全部， not a card).
-/// Adding goes through the + drawer: six dashed cards in a 2x3 grid
-/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, 本地文件 /
-/// 粘贴配置 as secondary entries, and exit creation （新建出口池 /
-/// 新建代理链 / 按地区生成） folded into the same drawer instead of
-/// a button row on the 出口 tab.
+/// Adding imports goes through the + drawer: six dashed cards in
+/// a 2x3 grid （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）
+/// plus 本地文件 / 粘贴配置 as secondary entries — import only.
+/// Exit creation （新建出口池 / 新建代理链 / 按地区生成） lives on
+/// the 出口 tab itself: the + 新建出口 button at the right end of
+/// the filter row (and in the empty-exit state).
 /// Importing a
 /// subscription that also carries strategy data asks for the import
 /// scope in a sheet stacked over the import sheet.
@@ -1530,12 +1531,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Add drawer （右上角 +): six dashed cards (2 columns x 3 rows:
-  /// 链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, same in the
-  /// empty and populated states; 本地文件 / 粘贴配置 stay reachable
-  /// as secondary entries, and exit creation （新建出口池 /
-  /// 新建代理链 / 按地区生成） lives here too — the 出口 tab no
-  /// longer carries its own creation button row.
+  /// Add drawer （右上角 +): import only — six dashed cards
+  /// (2 columns x 3 rows: 链接 / 扫码 / 协议地址 / 自建节点 /
+  /// 端点 / 局域网）, same in the empty and populated states;
+  /// 本地文件 / 粘贴配置 stay reachable as secondary entries.
+  /// Exit creation is not here any more: it sits on the 出口
+  /// tab's filter row (+ 新建出口， see [_openNewExitSheet]).
   Future<void> _openAddSheet() async {
     final String? action = await showModalBottomSheet<String>(
       context: context,
@@ -1562,6 +1563,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         await _startEndpoint();
       case 'lan':
         await _startLanShare();
+    }
+  }
+
+  /// 新建出口 (出口 tab filter row, right end; also the
+  /// empty-exit state's button): three creation entries —
+  /// 新建出口池 / 新建代理链 / 按地区生成 — in one sheet, then
+  /// the same editors the old add-drawer entries opened.
+  Future<void> _openNewExitSheet() async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) => const _NewExitSheet(),
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
       case 'pool':
         await _openPoolEditor();
       case 'chain':
@@ -3232,14 +3248,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   /// One subscription as a proxy standard card （一种模板）:
-  /// left status dot + full name + four summary fields
-  /// （属性 / 格式 / 节点 / 更新）; palette+展开 on the title
-  /// row, 拖拽 → 启用主开关 in the switch layer below the
-  /// expanded content, 更新主操作 → 「更多」 in the bottom bar,
-  /// unmoved by expanding. Expanded 信息 / 内容 / 操作 run full width
-  /// below; 操作 keeps only what the rail does not already
-  /// carry （测速 for a normal source; 手动添加's primary is
-  /// 测速 itself). The 「更多」 menu keeps every management entry.
+  /// left status dot + full name, 属性行 （含策略 / 格式） and
+  /// a folded summary of at most four fields （节点 / 更新）;
+  /// palette+展开 on the title row, 拖拽 → 启用主开关 in the
+  /// switch layer, and the bottom bar right-to-left: 「更多」
+  /// rightmost, then 更新主操作， then 测速 as the extra action
+  /// (手动添加's primary is 测速 itself, so no extra copy).
+  /// Expanding hides the summary — its 节点 / 更新 fields move
+  /// into 信息 instead of being said twice — and 信息 / 内容 /
+  /// 操作 run full width below; 操作 only points at the bottom
+  /// bar / 「更多」, never repeating a bottom-bar action. The
+  /// 「更多」 menu keeps every management entry.
   Widget _sourceCard(
     BuildContext context,
     SubscriptionSource source, {
@@ -3351,19 +3370,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ],
         ),
         attributeRow: attributeChips,
-        summaryFields: <ProxySummaryField>[
-          if (shows(CardInfoField.node))
-            ProxySummaryField(
-              label: '节点',
-              child: _countCapsule(source.nodeCount),
-            ),
-          if (shows(CardInfoField.updatedAt))
-            ProxySummaryField(
-              label: '更新',
-              value: '${source.updatedLabel}'
-                  '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-            ),
-        ],
+        // 摘要硬封四字段（这里两字段）；展开隐藏摘要，
+        // 节点 / 更新改在信息段说一次，不与摘要重复。
+        summaryFields: expanded
+            ? const <ProxySummaryField>[]
+            : <ProxySummaryField>[
+                if (shows(CardInfoField.node))
+                  ProxySummaryField(
+                    label: '节点',
+                    child: _countCapsule(source.nodeCount),
+                  ),
+                if (shows(CardInfoField.updatedAt))
+                  ProxySummaryField(
+                    label: '更新',
+                    value: '${source.updatedLabel}'
+                        '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                  ),
+              ],
         // Rail primary action, folded and expanded alike
         // (never repeated in 操作）. 手动添加 has no update,
         // so its primary action is 测速.
@@ -3387,11 +3410,50 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 属性行已说含策略/代理拉取/格式、摘要说节点/更新
-        // 且展开保留，信息段只
-        // 留摘要没说的主机（长主机独占一行，不挤芯片）。
-        info: source.host.isEmpty
-            ? Text(
+        // 测速并入底部条右往左排：更多（最右）→ 更新主操作
+        // → 测速附加操作，折叠展开都在，不再只藏在操作段。
+        // 手动添加主操作就是测速，不再加一份。测速在停用时
+        // 仍可用（手动测速/更新不受停用影响）。
+        extraActions: source.id == 'manual'
+            ? const <Widget>[]
+            : <Widget>[
+                OutlinedButton.icon(
+                  key: ValueKey<String>('source-speedtest-${source.id}'),
+                  onPressed: _speedTesting
+                      ? null
+                      : () => _speedTestNodes(
+                            _sourceNodes(source),
+                            scopeLabel: '「${source.name}」',
+                            forceTcp: !source.enabled,
+                            coverAll: true,
+                          ),
+                  icon: _speedTesting
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.bolt_outlined, size: 16),
+                  label: Text(context.pick(_speedTesting ? '测速中' : '测速',
+                      _speedTesting ? 'Testing' : 'Speed test')),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize:
+                        const Size(0, SkyCardTemplate.railSlotMaxHeight),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
+        // 属性行已说含策略/代理拉取/格式；展开隐藏摘要后，
+        // 信息段接过摘要的节点 / 更新（只说一次），外加摘要
+        // 没说的主机（长主机独占一行，不挤芯片）。
+        info: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (source.host.isEmpty)
+              Text(
                 source.id == 'manual'
                     ? context.pick('手动添加的节点没有订阅主机。',
                         'Manual nodes have no subscription host.')
@@ -3399,25 +3461,52 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         'No host info; edit the subscription URL from More.'),
                 style: AppText.of(context).caption(),
               )
-            : badgeOrCustom
-                ? CardInfoView(style: style, items: <CardInfoItem>[
-                    CardInfoItem(
-                        field: CardInfoField.node,
-                        label: context.pick('主机', 'Host'),
-                        value: source.host),
-                  ])
-                : shows(CardInfoField.node)
-                    ? Text(
-                        source.host,
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontSize: AppType.bodyCompact),
-                      )
-                    : Text(
-                        context.pick(
-                            '主机字段已在卡片样式中隐藏', 'Host hidden by card style'),
-                        style: AppText.of(context).caption(),
+            else if (badgeOrCustom)
+              CardInfoView(style: style, items: <CardInfoItem>[
+                CardInfoItem(
+                    field: CardInfoField.node,
+                    label: context.pick('主机', 'Host'),
+                    value: source.host),
+              ])
+            else if (shows(CardInfoField.node))
+              Text(
+                source.host,
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact),
+              )
+            else
+              Text(
+                context.pick('主机字段已在卡片样式中隐藏', 'Host hidden by card style'),
+                style: AppText.of(context).caption(),
+              ),
+            if (shows(CardInfoField.node) ||
+                shows(CardInfoField.updatedAt)) ...<Widget>[
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: AppSpacing.s7,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  if (shows(CardInfoField.node))
+                    _countCapsule(source.nodeCount),
+                  if (shows(CardInfoField.updatedAt))
+                    Text(
+                      context.pick(
+                        '更新 ${source.updatedLabel}'
+                            '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                        'Updated ${source.updatedLabel}'
+                            '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
                       ),
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: AppType.bodyCompact),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
         content: badgeOrCustom
             ? CardInfoView(style: style, items: <CardInfoItem>[
                 CardInfoItem(
@@ -3459,35 +3548,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             .bodySmall()
                             .copyWith(fontSize: AppType.bodyCompact),
                       ),
-        // 操作段只放开关层/底部条没有的：启用主开关在
-        // 摘要下方的开关层、更新主操作在底部条，
-        // 这里不重复。手动添加的主操作就是测速，操作段
-        // 说明去向。测速在停用时仍可用（手动测速/更新
-        // 不受停用影响）。
-        actions: source.id == 'manual'
-            ? Text(
-                context.pick('启用开关在摘要下方的开关层，测速是底部条的主操作，删除等管理在「更多」里。',
-                    'The enable switch sits in the switch layer below, speed test is the bottom bar primary action, and management lives in More.'),
-                style: AppText.of(context).caption(),
-              )
-            : Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: AppSpacing.sm,
-                children: <Widget>[
-                  TextButton.icon(
-                    onPressed: _speedTesting
-                        ? null
-                        : () => _speedTestNodes(
-                              _sourceNodes(source),
-                              scopeLabel: '「${source.name}」',
-                              forceTcp: !source.enabled,
-                              coverAll: true,
-                            ),
-                    icon: const Icon(Icons.bolt_outlined, size: 16),
-                    label: const Text('测速'),
-                  ),
-                ],
-              ),
+        // 操作段只说明去向，不重复底部条：启用主开关在
+        // 开关层、更新与测速在底部条右往左排、删除等
+        // 管理在「更多」里。
+        actions: Text(
+          source.id == 'manual'
+              ? context.pick('启用开关在开关层，测速是底部条的主操作，删除等管理在「更多」里。',
+                  'The enable switch sits in the switch layer, speed test is the bottom bar primary action, and management lives in More.')
+              : context.pick('启用开关在开关层，更新与测速在底部条，删除等管理在「更多」里。',
+                  'The enable switch sits in the switch layer, update and speed test are in the bottom bar, and management lives in More.'),
+          style: AppText.of(context).caption(),
+        ),
       ),
     );
   }
@@ -3536,11 +3607,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         SliverToBoxAdapter(
           child: _emptyState(
             icon: Icons.folder_off_outlined,
-            title: '暂无出口',
-            subtitle: '导入订阅后会生成共用出口，规则也会生成专属/单一出口；'
-                '点右上角 + 可新建出口池或代理链。',
-            actionLabel: '添加',
-            onAction: _openAddSheet,
+            title: context.pick('暂无出口', 'No exits yet'),
+            subtitle: context.pick(
+              '导入订阅后会生成共用出口，规则也会生成专属/单一出口；'
+                  '也可以直接新建出口池或代理链。',
+              'Importing a subscription creates shared exits and rules '
+                  'create dedicated / single exits; or create an exit '
+                  'pool or proxy chain directly.',
+            ),
+            actionLabel: context.pick('新建出口', 'New exit'),
+            onAction: _openNewExitSheet,
           ),
         ),
       ];
@@ -3648,19 +3724,41 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               const SizedBox(height: AppSpacing.sm),
             ],
             const SizedBox(height: AppSpacing.md),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  filterChip('全部', shownGroups.length + singlePolicies.length),
-                  const SizedBox(width: AppSpacing.sm),
-                  filterChip('专属', dedicatedCount),
-                  const SizedBox(width: AppSpacing.sm),
-                  filterChip('共用', sharedCount),
-                  const SizedBox(width: AppSpacing.sm),
-                  filterChip('单一', singlePolicies.length),
-                ],
-              ),
+            // 筛选行：种类筛选可横滚，右侧钉 + 新建出口
+            // （点开新建出口池 / 新建代理链 / 按地区生成）。
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        filterChip(
+                            '全部', shownGroups.length + singlePolicies.length),
+                        const SizedBox(width: AppSpacing.sm),
+                        filterChip('专属', dedicatedCount),
+                        const SizedBox(width: AppSpacing.sm),
+                        filterChip('共用', sharedCount),
+                        const SizedBox(width: AppSpacing.sm),
+                        filterChip('单一', singlePolicies.length),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                FilledButton.icon(
+                  key: const ValueKey<String>('new-exit-button'),
+                  onPressed: _openNewExitSheet,
+                  icon: const Icon(Icons.add, size: 16),
+                  label: Text(context.pick('新建出口', 'New exit')),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 40),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: AppSpacing.md),
           ],
@@ -3691,8 +3789,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ? '有 $disabledCount 个已停用专属池被隐藏，'
                     '打开顶部「显示已停用」开关查看。'
                 : shownGroups.isEmpty && singlePolicies.isEmpty
-                    ? '点右上角 + 新建出口池/代理链，或导入带策略组的订阅。'
+                    ? '点上方「新建出口」新建出口池/代理链，或导入带策略组的订阅。'
                     : '切换筛选查看其他出口。',
+            // 真空出口（不是筛选没命中）给新建按钮；
+            // 筛选没命中时切换筛选即可，不重复入口。
+            actionLabel: shownGroups.isEmpty && singlePolicies.isEmpty
+                ? context.pick('新建出口', 'New exit')
+                : null,
+            onAction: shownGroups.isEmpty && singlePolicies.isEmpty
+                ? _openNewExitSheet
+                : null,
           ),
         ),
     ];
@@ -4465,7 +4571,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final String latency = fields.latencyText.trim();
     final bool hasLatency =
         latency.isNotEmpty && latency != '无' && latency != '—';
-    return <ProxySummaryField>[
+    // 摘要四字段硬封：池三字段、单一至多四字段，构造上
+    // 就封顶，不靠模板截断（截断会静默丢字段）。
+    final List<ProxySummaryField> summary = <ProxySummaryField>[
       ProxySummaryField(label: '当前', value: current),
       ProxySummaryField(label: '成员', value: fields.metaLine),
       if (!isPool && hasLatency)
@@ -4485,6 +4593,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         value: fields.timingLine.isEmpty ? '未测速' : fields.timingLine,
       ),
     ];
+    assert(summary.length <= ProxyCardStandard.maxSummaryFields);
+    return summary;
   }
 
   /// One single-node exit as a proxy standard card. 内容 is
@@ -4559,13 +4669,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           showTiming: false,
         ),
         content: PoolExpansionPanel(
+          embeddedInStandardCard: true,
           key: ValueKey<String>('pool-panel-$keyId'),
           group: group,
           nodes: _nodes,
           isPool: false,
           connected: widget.engine?.connected ?? false,
           controller: widget.controller,
-          engine: widget.engine,
+          engine: widget.engine!,
           selectionOverrideId: policy.directNodeId,
           onSelectionOverride: (String nodeId) {
             widget.engine?.updatePolicy(policy.id, selectedNodeId: nodeId);
@@ -4770,6 +4881,33 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             poolId: _isPoolGroup(group.id) ? group.id : null,
           ),
         ),
+        extraActions: <Widget>[
+          PoolBottomAction(
+            icon: Icons.edit_outlined,
+            label: group.isChain ? '编辑代理链' : '编辑出口池',
+            onTap: () => group.isChain
+                ? _openChainEditor(existing: group)
+                : _openPoolEditor(existing: group),
+          ),
+          if (pool != null &&
+              profile != null &&
+              widget.engine != null &&
+              poolCanSetDefaultExit(pool))
+            PoolBottomAction(
+              icon: poolIsDefaultExit(profile, pool)
+                  ? Icons.check_circle_outline
+                  : Icons.outlined_flag_outlined,
+              label: poolIsDefaultExit(profile, pool) ? '已是默认出口' : '设为默认出口',
+              onTap: poolIsDefaultExit(profile, pool)
+                  ? null
+                  : () => setPoolAsDefaultExit(
+                        context,
+                        engine: widget.engine!,
+                        pool: pool,
+                        connected: widget.engine?.connected ?? false,
+                      ),
+            ),
+        ],
         // 属性（兜底/专属·共用/模式）在标题下属性行，
         // 摘要说当前/成员/测速且展开保留，信息段只留
         // 当前延迟/详情，状态只说一次。
@@ -4779,13 +4917,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           showLatency: true,
         ),
         content: PoolExpansionPanel(
+          embeddedInStandardCard: true,
           key: ValueKey<String>('pool-panel-${group.id}'),
           group: group,
           nodes: _nodes,
           isPool: _isPoolGroup(group.id),
           connected: widget.engine?.connected ?? false,
           controller: widget.controller,
-          engine: widget.engine,
+          engine: widget.engine!,
           onEditPool: () => group.isChain
               ? _openChainEditor(existing: group)
               : _openPoolEditor(existing: group),
@@ -5728,13 +5867,12 @@ class _AddEntry {
   final Color color;
 }
 
-/// Add drawer （右上角 +): six dashed cards in a 2-column x 3-row
-/// grid （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, shown
-/// the same whether or not any subscription exists yet. 本地文件 /
-/// 粘贴配置 are secondary entries, and exit creation （新建出口池 /
-/// 新建代理链 / 按地区生成） is folded in at the bottom — it used
-/// to be a button row on the 出口 tab. Pops with the chosen
-/// action name.
+/// Add drawer （右上角 +): import only — six dashed cards in a
+/// 2-column x 3-row grid （链接 / 扫码 / 协议地址 / 自建节点 /
+/// 端点 / 局域网）, shown the same whether or not any
+/// subscription exists yet, plus 本地文件 / 粘贴配置 as
+/// secondary entries. No exit creation here: that lives on
+/// the 出口 tab (+ 新建出口）. Pops with the chosen action name.
 class _AddSheet extends StatelessWidget {
   const _AddSheet({required this.lanShareEnabled});
 
@@ -5802,35 +5940,12 @@ class _AddSheet extends StatelessWidget {
         AppColors.accentViolet,
       ),
     ];
-    const List<_AddEntry> exits = <_AddEntry>[
-      _AddEntry(
-        Icons.add_circle_outline,
-        '新建出口池',
-        '一组节点共用一个出口，多条规则可共用；改池一起变',
-        'pool',
-        AppColors.accent,
-      ),
-      _AddEntry(
-        Icons.alt_route_outlined,
-        '新建代理链',
-        '流量按顺序经每一跳转发，最后一跳为出口',
-        'chain',
-        AppColors.accentViolet,
-      ),
-      _AddEntry(
-        Icons.public_outlined,
-        '按地区生成',
-        '按当前节点地区生成/更新地区出口池',
-        'region',
-        AppColors.accentBlue,
-      ),
-    ];
     return _SheetScaffold(
       title: '添加',
       subtitle: '支持主流订阅格式，节点全部保留（不去重）；'
           '带策略的订阅导入前会询问范围。'
           '自建节点手动填写各协议参数（含 socks/http 网页代理），'
-          '保存到「手动添加」。新建出口在最下方。',
+          '保存到「手动添加」。新建出口在「代理 → 出口」筛选行右侧。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[
           // IntrinsicHeight + stretch: when a label/subtitle
@@ -5861,73 +5976,7 @@ class _AddSheet extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: AppSpacing.lg),
-        Text(
-          context.pick('新建出口', 'New exit'),
-          style: AppText.of(context)
-              .bodySmall(context.palette.textPrimary)
-              .copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        for (int i = 0; i < exits.length; i++) ...<Widget>[
-          _exitEntry(context, exits[i]),
-          if (i != exits.length - 1) const SizedBox(height: AppSpacing.sm),
-        ],
       ],
-    );
-  }
-
-  /// Exit-creation entry at the drawer bottom: full-width row
-  /// with the purpose spelled out, same pop-with-action
-  /// contract as the cards above.
-  Widget _exitEntry(BuildContext context, _AddEntry entry) {
-    return Material(
-      color: context.palette.surface,
-      borderRadius: BorderRadius.circular(AppRadius.gridTile),
-      child: InkWell(
-        key: ValueKey<String>('add-exit-${entry.action}'),
-        onTap: () => Navigator.of(context).pop(entry.action),
-        borderRadius: BorderRadius.circular(AppRadius.gridTile),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.md,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.gridTile),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: Row(
-            children: <Widget>[
-              Icon(entry.icon, size: 20, color: entry.color),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      context.tr(entry.label),
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      context.tr(entry.subtitle),
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: context.palette.textMuted,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -6008,6 +6057,111 @@ class _AddSheet extends StatelessWidget {
                     context,
                   ).body().copyWith(fontWeight: FontWeight.w600),
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 新建出口 sheet, opened from the 出口 tab's filter-row
+/// + 新建出口 button (and the empty-exit state): exactly the
+/// three creation entries — 新建出口池 / 新建代理链 /
+/// 按地区生成 — each with its purpose spelled out. Pops with
+/// 'pool' / 'chain' / 'region'.
+class _NewExitSheet extends StatelessWidget {
+  const _NewExitSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    const List<_AddEntry> exits = <_AddEntry>[
+      _AddEntry(
+        Icons.add_circle_outline,
+        '新建出口池',
+        '一组节点共用一个出口，多条规则可共用；改池一起变',
+        'pool',
+        AppColors.accent,
+      ),
+      _AddEntry(
+        Icons.alt_route_outlined,
+        '新建代理链',
+        '流量按顺序经每一跳转发，最后一跳为出口',
+        'chain',
+        AppColors.accentViolet,
+      ),
+      _AddEntry(
+        Icons.public_outlined,
+        '按地区生成',
+        '按当前节点地区生成/更新地区出口池',
+        'region',
+        AppColors.accentBlue,
+      ),
+    ];
+    return _SheetScaffold(
+      title: context.pick('新建出口', 'New exit'),
+      subtitle: context.pick(
+        '出口池是一组节点共用一个出口；代理链按顺序经每一跳转发；'
+            '按地区生成会按当前节点地区生成/更新地区出口池。',
+        'An exit pool shares one exit across a group of nodes; '
+            'a proxy chain forwards hop by hop; generate-by-region '
+            'creates or updates region pools from current nodes.',
+      ),
+      children: <Widget>[
+        for (int i = 0; i < exits.length; i++) ...<Widget>[
+          _exitEntry(context, exits[i]),
+          if (i != exits.length - 1) const SizedBox(height: AppSpacing.sm),
+        ],
+      ],
+    );
+  }
+
+  /// One creation entry: full-width row with the purpose
+  /// spelled out, pops with the action name.
+  Widget _exitEntry(BuildContext context, _AddEntry entry) {
+    return Material(
+      color: context.palette.surface,
+      borderRadius: BorderRadius.circular(AppRadius.gridTile),
+      child: InkWell(
+        key: ValueKey<String>('new-exit-${entry.action}'),
+        onTap: () => Navigator.of(context).pop(entry.action),
+        borderRadius: BorderRadius.circular(AppRadius.gridTile),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.md,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.gridTile),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(entry.icon, size: 20, color: entry.color),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.tr(entry.label),
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      context.tr(entry.subtitle),
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: context.palette.textMuted,
               ),
             ],
           ),

@@ -183,6 +183,66 @@ Future<void> runPoolSpeedTest(
   }
 }
 
+/// Whether [pool] is the profile's default exit pool
+/// (`finalPoolId`, not overridden by final-direct): unmatched
+/// traffic exits through it, and the home 默认出口 card / orb /
+/// network card all name it. One definition for the panel
+/// capsule and the standard card's bottom action alike.
+bool poolIsDefaultExit(core.RoutingProfile profile, core.ExitPool pool) =>
+    !profile.finalDirect && profile.finalPoolId == pool.id;
+
+/// 设为默认出口 is offered only for a stored, non-exclusive
+/// pool: a rule's exclusive pool serves that one rule and
+/// must never silently become the unmatched-traffic exit.
+bool poolCanSetDefaultExit(core.ExitPool pool) =>
+    !poolIsRuleExclusivePool(pool);
+
+/// Point the profile's final exit at [pool] and clear
+/// final-direct, through [EngineController.applyProfile] —
+/// the one profile-write path — so it persists, notifies
+/// (home 默认出口 card, connection orb and network-exit card
+/// all re-derive from `finalPoolId`) and hot-reloads the
+/// kernel while connected. Shared by the panel capsule and
+/// the standard card's bottom 设为默认出口 action, so both
+/// write and report identically.
+void setPoolAsDefaultExit(
+  BuildContext context, {
+  required EngineController engine,
+  required core.ExitPool pool,
+  required bool connected,
+}) {
+  if (poolIsDefaultExit(engine.profile, pool)) return;
+  final profile = engine.profile;
+  engine.applyProfile(
+    profile.copyWith(
+      finalPoolId: pool.id,
+      finalDirect: false,
+      // A stashed template becomes live as the default exit;
+      // the live definition supersedes the stash entry.
+      pools: profile.poolById(pool.id) == null
+          ? <core.ExitPool>[...profile.pools, pool]
+          : profile.pools,
+      preservedBuiltinPools: <String, core.ExitPool>{
+        for (final MapEntry<String, core.ExitPool> e
+            in profile.preservedBuiltinPools.entries)
+          if (e.key != pool.id) e.key: e.value,
+      },
+    ),
+  );
+  if (!context.mounted) return;
+  showSkySnackBar(
+    context,
+    context.pick(
+      '已设为默认出口：「${pool.name}」池，未命中规则的流量走它；'
+          '首页默认出口、圆环与网络出口卡已同步'
+          '${connected ? '，配置热重载中' : '，下次连接生效'}',
+      'Default exit is now the "${pool.name}" pool; unmatched '
+          'traffic uses it and home / orb / network card follow'
+          '${connected ? ', hot-reloading' : ', applies on next connect'}',
+    ),
+  );
+}
+
 /// The one expanded-pool panel shared by 代理 → 分组 and
 /// 策略 → 出口池: same mode control （自动 / 智能 / 手动 segmented
 /// + 高级故障转移 / 负载均衡）, same action capsules, same member
@@ -214,6 +274,7 @@ class PoolExpansionPanel extends StatefulWidget {
     this.onDraftModeChanged,
     this.onDraftNodeExcludedChanged,
     this.onDraftPoliciesEnabledChanged,
+    this.embeddedInStandardCard = false,
   });
 
   final ExitGroup group;
@@ -265,6 +326,24 @@ class PoolExpansionPanel extends StatefulWidget {
   /// syncs its selected exit / closes its sheet). The panel
   /// itself still performs the pin exactly as on 代理分组.
   final ValueChanged<String>? onMemberPinned;
+
+  /// True when this panel is the 内容 section of a standard
+  /// pool card (`PoolStandardCard` / `ProxyStandardCard`)
+  /// whose head summary already states 当前 / 成员 / 测速 and
+  /// whose bottom bar already carries 编辑 / 测速 / 设为默认
+  /// 出口 (right-to-left, 「更多」 bottom-right). The panel then
+  /// repeats none of it: no current-node banner (the summary
+  /// names the current node; 定位当前 stays as a capsule in
+  /// the member header), no 健康 recount in the member
+  /// header, and no left-aligned edit / speed / set-default
+  /// capsule row duplicating the bottom bar. The 启用策略
+  /// switch, the one scope note and the member list stay.
+  ///
+  /// False (default) for standalone panels — picker sheets and
+  /// the rule editor, where the banner is the only current
+  /// indication and the capsules are the only edit / speed /
+  /// set-default entries (right-aligned, same order).
+  final bool embeddedInStandardCard;
 
   /// Exclusive-pool draft isolation: when [onDraftModeChanged]
   /// is wired (rule editor / 首页规则指定）, the mode segment
@@ -508,9 +587,9 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   /// card / orb / network card all name it.
   bool get _isDefaultPool {
     final EngineController? engine = widget.engine;
-    if (engine == null || !widget.isPool) return false;
-    return !engine.profile.finalDirect &&
-        engine.profile.finalPoolId == _group.id;
+    final core.ExitPool? pool = _pool;
+    if (engine == null || !widget.isPool || pool == null) return false;
+    return poolIsDefaultExit(engine.profile, pool);
   }
 
   /// What editing this pool in place affects, for snackbars.
@@ -547,7 +626,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       return false;
     }
     final core.ExitPool? pool = _pool;
-    return pool != null && !poolIsRuleExclusivePool(pool);
+    return pool != null && poolCanSetDefaultExit(pool);
   }
 
   bool get _isExclusivePool {
@@ -561,47 +640,20 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         poolIsRuleExclusivePool(pool);
   }
 
-  /// Point the profile's final exit at this pool and clear
-  /// final-direct. Goes through [EngineController.applyProfile]
-  /// — the one profile-write path — so it persists, notifies
-  /// (home 默认出口 card, connection orb and network-exit card
-  /// all re-derive from `finalPoolId` / the primary pool) and
-  /// hot-reloads the kernel while connected (a final-exit
-  /// change is never a live selector switch).
+  /// 设为默认出口 via the shared [setPoolAsDefaultExit]
+  /// (same write + report as the standard card's bottom
+  /// action).
   void _setAsDefaultExit() {
     final EngineController? engine = widget.engine;
     final core.ExitPool? pool = _pool;
     if (engine == null || pool == null || _isDefaultPool) return;
-    final profile = engine.profile;
-    engine.applyProfile(
-      profile.copyWith(
-        finalPoolId: pool.id,
-        finalDirect: false,
-        // A stashed template becomes live as the default exit;
-        // the live definition supersedes the stash entry.
-        pools: profile.poolById(pool.id) == null
-            ? <core.ExitPool>[...profile.pools, pool]
-            : profile.pools,
-        preservedBuiltinPools: <String, core.ExitPool>{
-          for (final MapEntry<String, core.ExitPool> e
-              in profile.preservedBuiltinPools.entries)
-            if (e.key != pool.id) e.key: e.value,
-        },
-      ),
-    );
-    if (!mounted) return;
-    setState(() {});
-    showSkySnackBar(
+    setPoolAsDefaultExit(
       context,
-      context.pick(
-        '已设为默认出口：「${pool.name}」池，未命中规则的流量走它；'
-            '首页默认出口、圆环与网络出口卡已同步'
-            '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
-        'Default exit is now the "${pool.name}" pool; unmatched '
-            'traffic uses it and home / orb / network card follow'
-            '${widget.connected ? ', hot-reloading' : ', applies on next connect'}',
-      ),
+      engine: engine,
+      pool: pool,
+      connected: widget.connected,
     );
+    if (mounted) setState(() {});
   }
 
   void _applyMode(String mode, {String? pinNodeId}) {
@@ -793,24 +845,16 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       toleranceMs: tolerance,
       manualFailoverEnabled: _manualFailoverEnabled,
     );
-    if (_isDraftMode) {
-      final String scope = context.pick(
-        '保存规则后生效。',
-        'Pool mode: this edits this rule\'s own-pool draft. '
-            'Saving updates that pool in place (switching mode '
-            'adds no pool); the template pool stays untouched. '
-            'Pinning one node is direct.',
-      );
-      return type == core.SelectorType.manual
-          ? '$note可点「$_restoreLabel」回到之前的自动模式。$scope'
-          : '$note$scope';
+    // The scope consequence （共用改这里一起变 / 专属只影响
+    // 对应规则 / 草稿保存后生效） is stated once, under the
+    // action row in build — not again at the end of the mode
+    // note (it used to read twice in one expanded panel, and
+    // a third time on the strategy page).
+    if (type == core.SelectorType.manual) {
+      return '$note可点「$_restoreLabel」回到之前的自动模式。';
     }
-    final String scope =
-        widget.isPool && pool != null ? poolScopeNote(context, pool) : '';
-    return type == core.SelectorType.manual
-        ? '$note可点「$_restoreLabel」回到之前的自动模式。$scope'
-        : '$note$scope'
-            '${widget.connected ? '连接中切换将热重载，沿用最近测速结果。' : ''}';
+    return '$note'
+        '${widget.connected && !_isDraftMode ? '连接中切换将热重载，沿用最近测速结果。' : ''}';
   }
 
   /// The one global manual-fault-switching switch (same settings
@@ -830,6 +874,46 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     if (mounted) setState(() {});
   }
 
+  /// Five mode segments without label folding: one row only
+  /// when it is wide enough for 故障转移 / 负载均衡 to stay on
+  /// one line; on phone-width cards (the panel sits inside
+  /// two card paddings) it splits 3 + 2 — 自动/智能/手动 over
+  /// 故障转移/负载均衡 — each label whole, never wrapped to
+  /// two lines inside its segment.
+  Widget _modeSegmentsControl() {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double textScale =
+            MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
+        final bool oneRow = constraints.maxWidth >= 440 * textScale;
+        final String selected = _segmentOfMode(_group.mode);
+        if (oneRow) {
+          return SegmentedCapsule(
+            options: _modeSegments,
+            selected: selected,
+            onSelected: _switchSegment,
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SegmentedCapsule(
+              options: _modeSegments.sublist(0, 3),
+              selected: selected,
+              onSelected: _switchSegment,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            SegmentedCapsule(
+              options: _modeSegments.sublist(3),
+              selected: selected,
+              onSelected: _switchSegment,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _modeControl() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -843,11 +927,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
               .copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: AppSpacing.xs),
-        SegmentedCapsule(
-          options: _modeSegments,
-          selected: _segmentOfMode(_group.mode),
-          onSelected: _switchSegment,
-        ),
+        _modeSegmentsControl(),
         const SizedBox(height: AppSpacing.sm),
         Text(_modeNote, style: AppText.of(context).caption()),
         if (_group.mode == '手动选择') ...<Widget>[
@@ -1111,114 +1191,106 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       child: LocateGlow(
         key: _rowKey(node.id),
         highlighted: _highlightId == node.id,
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: NodePickerRow(
-                node: node,
-                selected: node.id == _currentExit.node?.id,
-                favoriteScope: _controller?.favoriteScopeOf(_group.id, node.id),
-                detourName: widget.detourNameOf?.call(node),
-                onNodeMenu: widget.onNodeMenu == null
-                    ? null
-                    : () => widget.onNodeMenu!(node),
-                onFavoriteTap: () => _showFavoriteScopeMenu(node),
-                onDetailTap: _controller == null
-                    ? null
-                    : () => showNodeDetailSheet(
-                          context,
-                          controller: _controller!,
-                          node: node,
-                          onConfigChanged: () =>
-                              widget.engine?.notifyExternalConfigChange(),
-                        ),
-                // Standard template behaviour first: chain hops
-                // are read-only in every scope. Otherwise only
-                // the save target differs （规则指定 vs 固定本池）.
-                onTap: _group.isChain
-                    ? () => showSkySnackBar(
-                        context, '这是代理链的跳，点选不能改出口；改顺序或换跳请点「编辑代理链」')
-                    : widget.onSelectionOverride != null
-                        ? excluded
-                            ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                            : () => widget.onSelectionOverride!(node.id)
-                        : excluded
-                            ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                            : () {
-                                final bool wasAuto = _group.mode != '手动选择';
-                                final String restoreLabel = _restoreLabel;
-                                _applyMode('手动选择', pinNodeId: node.id);
-                                widget.onMemberPinned?.call(node.id);
-                                if (wasAuto) {
-                                  _showActionSnackBar(
-                                    '池模式已设为手动 · 固定 ${node.name}（$_scopePhrase）'
-                                    '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
-                                    actionLabel: restoreLabel,
-                                    onAction: _restoreAuto,
-                                  );
-                                }
-                              },
-              ),
-            ),
-            if (widget.isPool &&
-                (widget.engine != null ||
-                    widget.onDraftNodeExcludedChanged != null) &&
-                !_group.isChain)
-              IconButton(
-                tooltip: excluded ? '恢复到本池' : '从本池排除',
-                icon: Icon(
-                  excluded
-                      ? Icons.add_circle_outline
-                      : Icons.remove_circle_outline,
-                  size: 20,
-                ),
-                onPressed: () {
-                  if (_isDraft) {
-                    widget.onDraftNodeExcludedChanged?.call(node.id, !excluded);
-                    showSkySnackBar(
-                      context,
-                      context.pick(
-                        excluded
-                            ? '${node.name} 已恢复，保存规则后生效'
-                            : '${node.name} 已排除，保存规则后生效',
-                        excluded
-                            ? '${node.name} restored in the own-pool '
-                                'draft; saved in place with the rule'
-                            : '${node.name} excluded in the own-pool '
-                                'draft; saved in place with the rule',
-                      ),
-                    );
-                    return;
-                  }
-                  if (_isStashedTemplate && _pool != null) {
-                    final List<String> ids =
-                        List<String>.of(_pool!.excludedNodeIds);
-                    if (excluded) {
-                      ids.remove(node.id);
-                    } else if (!ids.contains(node.id)) {
-                      ids.add(node.id);
-                    }
-                    widget.engine!.upsertPool(_pool!.copyWith(
-                      excludedNodeIds: ids,
-                      clearSelectedNodeId:
-                          !excluded && _pool!.selectedNodeId == node.id,
-                    ));
-                  } else {
-                    widget.engine!.setPoolNodeExcluded(
-                      _group.id,
-                      node.id,
-                      !excluded,
-                    );
-                  }
-                  showSkySnackBar(
+        child: NodePickerRow(
+          node: node,
+          selected: node.id == _currentExit.node?.id,
+          favoriteScope: _controller?.favoriteScopeOf(_group.id, node.id),
+          detourName: widget.detourNameOf?.call(node),
+          onNodeMenu:
+              widget.onNodeMenu == null ? null : () => widget.onNodeMenu!(node),
+          onFavoriteTap: () => _showFavoriteScopeMenu(node),
+          onDetailTap: _controller == null
+              ? null
+              : () => showNodeDetailSheet(
                     context,
-                    excluded
-                        ? '${node.name} 已恢复到本池（$_scopePhrase）'
-                        : '${node.name} 已从本池排除（$_scopePhrase）',
-                  );
-                },
-              ),
-          ],
+                    controller: _controller!,
+                    node: node,
+                    onConfigChanged: () =>
+                        widget.engine?.notifyExternalConfigChange(),
+                  ),
+          // Standard template behaviour first: chain hops
+          // are read-only in every scope. Otherwise only
+          // the save target differs （规则指定 vs 固定本池）.
+          onTap: _group.isChain
+              ? () =>
+                  showSkySnackBar(context, '这是代理链的跳，点选不能改出口；改顺序或换跳请点「编辑代理链」')
+              : widget.onSelectionOverride != null
+                  ? excluded
+                      ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                      : () => widget.onSelectionOverride!(node.id)
+                  : excluded
+                      ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                      : () {
+                          final bool wasAuto = _group.mode != '手动选择';
+                          final String restoreLabel = _restoreLabel;
+                          _applyMode('手动选择', pinNodeId: node.id);
+                          widget.onMemberPinned?.call(node.id);
+                          if (wasAuto) {
+                            _showActionSnackBar(
+                              '池模式已设为手动 · 固定 ${node.name}（$_scopePhrase）'
+                              '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
+                              actionLabel: restoreLabel,
+                              onAction: _restoreAuto,
+                            );
+                          }
+                        },
+          removeAction: widget.isPool &&
+                  (widget.engine != null ||
+                      widget.onDraftNodeExcludedChanged != null) &&
+                  !_group.isChain
+              ? Tooltip(
+                  message: excluded ? '恢复到本池' : '从本池排除',
+                  child: TextButton(
+                    onPressed: () {
+                      if (_isDraft) {
+                        widget.onDraftNodeExcludedChanged
+                            ?.call(node.id, !excluded);
+                        showSkySnackBar(
+                          context,
+                          context.pick(
+                            excluded
+                                ? '${node.name} 已恢复，保存规则后生效'
+                                : '${node.name} 已排除，保存规则后生效',
+                            excluded
+                                ? '${node.name} restored in the own-pool '
+                                    'draft; saved in place with the rule'
+                                : '${node.name} excluded in the own-pool '
+                                    'draft; saved in place with the rule',
+                          ),
+                        );
+                        return;
+                      }
+                      if (_isStashedTemplate && _pool != null) {
+                        final List<String> ids =
+                            List<String>.of(_pool!.excludedNodeIds);
+                        if (excluded) {
+                          ids.remove(node.id);
+                        } else if (!ids.contains(node.id)) {
+                          ids.add(node.id);
+                        }
+                        widget.engine!.upsertPool(_pool!.copyWith(
+                          excludedNodeIds: ids,
+                          clearSelectedNodeId:
+                              !excluded && _pool!.selectedNodeId == node.id,
+                        ));
+                      } else {
+                        widget.engine!.setPoolNodeExcluded(
+                          _group.id,
+                          node.id,
+                          !excluded,
+                        );
+                      }
+                      showSkySnackBar(
+                        context,
+                        excluded
+                            ? '${node.name} 已恢复到本池（$_scopePhrase）'
+                            : '${node.name} 已从本池排除（$_scopePhrase）',
+                      );
+                    },
+                    child: Text(excluded ? '恢复' : '移出'),
+                  ),
+                )
+              : null,
         ),
       ),
     );
@@ -1383,6 +1455,47 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
   }
 
+  /// 定位当前 capsule for the embedded panel (no banner):
+  /// same locate behaviour, without restating the current
+  /// node the card summary already names.
+  Widget _locateCapsule(List<String> memberIds) {
+    return Material(
+      color: context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: () => _locateCurrent(memberIds),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.sm,
+          ),
+          decoration: BoxDecoration(
+            border: Border.all(color: context.palette.border),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.my_location_outlined,
+                  size: 15, color: context.palette.textSecondary),
+              const SizedBox(width: AppSpacing.xs),
+              Flexible(
+                child: Text(
+                  context.pick('定位当前', 'Locate current'),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ExitGroup group = _group;
@@ -1391,6 +1504,15 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         : group.allCandidateIds;
     final String editLabel =
         widget.editLabel ?? (group.isChain ? '编辑代理链' : '编辑出口池');
+    final bool embedded = widget.embeddedInStandardCard;
+    final bool showPoliciesSwitch = widget.isPool &&
+        (widget.engine != null ||
+            widget.onDraftPoliciesEnabledChanged != null) &&
+        group.policiesEnabled != null;
+    final bool showCapsules = !embedded &&
+        (widget.onEditPool != null ||
+            widget.onSpeedTestGroup != null ||
+            _canSetDefaultExit);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1405,52 +1527,63 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           _modeControl(),
           const SizedBox(height: AppSpacing.md),
         ],
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            if (widget.onEditPool != null)
-              _capsuleAction(Icons.edit_outlined, editLabel, widget.onEditPool),
-            if (widget.onSpeedTestGroup != null)
-              _capsuleAction(
-                Icons.bolt_outlined,
-                widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
-                widget.speedTesting ? null : widget.onSpeedTestGroup,
-              ),
-            if (_canSetDefaultExit)
-              _capsuleAction(
-                _isDefaultPool
-                    ? Icons.check_circle_outline
-                    : Icons.outlined_flag_outlined,
-                _isDefaultPool ? '已是默认出口' : '设为默认出口',
-                _isDefaultPool ? null : _setAsDefaultExit,
-              ),
-            if (widget.isPool &&
-                (widget.engine != null ||
-                    widget.onDraftPoliciesEnabledChanged != null) &&
-                group.policiesEnabled != null)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Flexible(
-                    child: Text('启用策略', style: AppText.of(context).caption()),
+        // Standalone panel: edit / speed / set-default capsules
+        // hug the right edge in the same order the standard
+        // card's bottom bar allocates them. Embedded in a
+        // standard card they live in that bottom bar instead
+        // and are not repeated here; only the 启用策略 switch
+        // stays, right-aligned.
+        if (showCapsules || showPoliciesSwitch)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (!embedded && widget.onEditPool != null)
+                  _capsuleAction(
+                      Icons.edit_outlined, editLabel, widget.onEditPool),
+                if (!embedded && widget.onSpeedTestGroup != null)
+                  _capsuleAction(
+                    Icons.bolt_outlined,
+                    widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
+                    widget.speedTesting ? null : widget.onSpeedTestGroup,
                   ),
-                  Switch(
-                    key: const ValueKey<String>('pool-panel-policies-enabled'),
-                    value: group.policiesEnabled!,
-                    onChanged: (bool v) {
-                      if (_isDraft) {
-                        widget.onDraftPoliciesEnabledChanged?.call(v);
-                      } else {
-                        widget.engine!.setPoolPoliciesEnabled(group.id, v);
-                      }
-                    },
+                if (!embedded && _canSetDefaultExit)
+                  _capsuleAction(
+                    _isDefaultPool
+                        ? Icons.check_circle_outline
+                        : Icons.outlined_flag_outlined,
+                    _isDefaultPool ? '已是默认出口' : '设为默认出口',
+                    _isDefaultPool ? null : _setAsDefaultExit,
                   ),
-                ],
-              ),
-          ],
-        ),
+                if (showPoliciesSwitch)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Flexible(
+                        child:
+                            Text('启用策略', style: AppText.of(context).caption()),
+                      ),
+                      Switch(
+                        key: const ValueKey<String>(
+                            'pool-panel-policies-enabled'),
+                        value: group.policiesEnabled!,
+                        onChanged: (bool v) {
+                          if (_isDraft) {
+                            widget.onDraftPoliciesEnabledChanged?.call(v);
+                          } else {
+                            widget.engine!.setPoolPoliciesEnabled(group.id, v);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
         if (_isExclusivePool) ...<Widget>[
           const SizedBox(height: AppSpacing.xs),
           Text(
@@ -1462,9 +1595,11 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             style: AppText.of(context).caption(),
           ),
         ],
-        if (widget.isPool &&
-            widget.onEditPool != null &&
-            !group.isChain) ...<Widget>[
+        // The one scope note (mode note no longer repeats it):
+        // what editing this pool affects, stated once whether
+        // the edit entry is a panel capsule or the host card's
+        // bottom action.
+        if (widget.isPool && !group.isChain) ...<Widget>[
           const SizedBox(height: AppSpacing.xs),
           Text(
             _isDraftMode && !_isDraft
@@ -1519,10 +1654,15 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             style: AppText.of(context).caption(),
           )
         else ...<Widget>[
-          // Current-node banner first (with the one ◎ 定位当前
-          // button — no second locate entry in the header row).
-          _currentNodeBanner(memberIds),
-          const SizedBox(height: AppSpacing.sm),
+          // Standalone: current-node banner first (with the
+          // one ◎ 定位当前 button). Embedded in a standard
+          // card the head summary already names the current
+          // node, so no banner repeats it — 定位当前 moves
+          // into the member header as a capsule.
+          if (!embedded) ...<Widget>[
+            _currentNodeBanner(memberIds),
+            const SizedBox(height: AppSpacing.sm),
+          ],
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             spacing: AppSpacing.sm,
@@ -1530,17 +1670,27 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               Text(
-                context.pick(
-                  '池内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
-                  'Pool members · healthy $_healthyCount/${group.candidateIds.length}',
-                ),
+                embedded
+                    ? context.pick('池内节点', 'Pool members')
+                    : context.pick(
+                        '池内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
+                        'Pool members · healthy $_healthyCount/${group.candidateIds.length}',
+                      ),
                 style: AppText.of(context).caption(),
               ),
-              SummaryCapsule(
-                label: '${context.tr(_sortMode)} ★',
-                icon: Icons.swap_vert,
-                emphasised: _sortMode != '延迟',
-                onTap: _openSortDrawer,
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  if (embedded) _locateCapsule(memberIds),
+                  SummaryCapsule(
+                    label: '${context.tr(_sortMode)} ★',
+                    icon: Icons.swap_vert,
+                    emphasised: _sortMode != '延迟',
+                    onTap: _openSortDrawer,
+                  ),
+                ],
               ),
             ],
           ),

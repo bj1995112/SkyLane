@@ -160,7 +160,9 @@ void main() {
       matching: find.text('流媒体池'),
     ));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('测速本池'), findsOneWidget);
+    // Bottom-bar 测速 primary; panel repeats no 测速本池 capsule.
+    expect(find.text('测速本池'), findsNothing);
+    expect(find.text('测速'), findsWidgets);
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('goldens/current_home_pool_expanded.png'),

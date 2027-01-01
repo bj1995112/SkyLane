@@ -8,13 +8,19 @@ import 'card_style.dart';
 /// SkyLane 卡片标准模板（定版 2027-01-01，
 /// 2027-01-01 晚规矩更新：属性行 + 右锚操作）。
 ///
-/// 一种模板，自上而下：标题行只留标题 + 调色板 +
-/// 展开/收起（展开胶囊保留文字）；标题下属性行
-/// （徽标/芯片等属性，没有属性的卡不渲染、不占位）；
-/// 摘要整宽在属性行下面，最多四字段、去重、状态
-/// 只说一次；展开内容整宽在摘要下面。展开内容
-/// 下面是中间开关层（有主开关/其余开关时才渲染，
-/// 在摘要正下方、展开内容上面，展开不移位）：
+/// 一种模板，左右两列：左列标题 + 属性行 + 摘要，
+/// 右列调色板 + 展开/收起（展开胶囊保留文字）与
+/// 其正下方的开关层。标题行只留标题 + 调色板 +
+/// 展开/收起；标题下属性行（徽标/芯片等属性，
+/// 没有属性的卡不渲染、不占位）；先排右侧开关，
+/// 左侧属性/摘要避开右侧开关、保持定版间距，
+/// 不占开关位置、不插入开关之间，摘要长短不把
+/// 开关往下推；摘要在左列内整宽，最多四字段、
+/// 去重、状态只说一次（[summaryWidget] 整块替换
+/// 同守四字段上限，见其字段注释）；展开内容整宽
+/// 在左右列下方、底部操作沉底。中间开关层
+/// （有主开关/其余开关时才渲染，紧跟展开正下方、
+/// 展开内容上面，展开不移位）：
 /// 靠右紧贴排（不做等宽三格），主开关在展开正下方
 /// （最右），收藏/拖拽以固定间距紧贴它前面，其余
 /// 开关右往左续排下一排，每排最多三个，只有两个
@@ -25,10 +31,12 @@ import 'card_style.dart';
 /// 再附加操作/收藏/状态/拖拽，排满续上一排仍右往左；
 /// 只有两个也靠右紧贴，不均分、不拉宽。
 /// 一层什么都没有时不渲染、不占位。全站卡片都
-/// 套这一模板。名称不截断（标题行给标题留出
-/// 调色板/展开之外的全部宽度，长标题换行，不挤
-/// 控件也不被控件挤没）。标题与调色板/展开的
-/// 间距 [gap] 可拖动调节，高度自适应不裁切。
+/// 套这一模板。名称不截断（左列给标题留出右列
+/// 与间距之外的全部宽度，长标题换行，不挤控件
+/// 也不被控件挤没；含 [leading] 的标题区最小宽
+/// [titleMinWidth] 保底，国旗 + 长名不竖排，
+/// 窄卡按比例保底、右侧控件先收缩）。左列与
+/// 右列的间距 [gap] 可拖动调节，高度自适应不裁切。
 ///
 /// 定版间距（2027-01-01 晚补齐，不随卡片拉伸改变）：
 /// 右侧控件之间左右 [controlSpacing]=8、上下
@@ -86,13 +94,20 @@ class SkyCardTemplate extends StatelessWidget {
   /// 展开/收起胶囊高（调色板 compact 钮同高并排）。
   static const double expandCapsuleHeight = 28;
 
-  /// 标题行给标题留的最小宽（随系统字号放大、封顶
-  /// 卡宽 45%，见 build 与 _RenderTitleRowHead）：
-  /// 窄屏大字号英文下调色板+展开胶囊的自然宽会吃光
-  /// 整行，标题被挤到 0 宽且控件行溢出；这时展开
-  /// 胶囊文字先省略收缩（调色板图标不缩），标题
-  /// 至少留这一宽换行，不截断也不被挤没。
-  static const double titleMinWidth = 72;
+  /// 摘要字段上限（定版四字段）：[summary] 与
+  /// [summaryWidget] 同守，超出在调试期断言暴露。
+  static const int maxSummaryFields = 4;
+
+  /// 左列标题区（含 [leading] 国旗/图标块）留的
+  /// 最小宽（随系统字号放大、封顶卡宽 60%，见
+  /// build 与 _RenderCardUpperColumns）：右列
+  /// 调色板+展开胶囊与开关行的自然宽会吃光整行，
+  /// 只留几十宽时国旗 + 长名被挤成一字一行的
+  /// 竖排；这时右侧控件先收缩（展开胶囊文字省略、
+  /// 开关行等比缩小），标题区至少留这一宽换行，
+  /// 不截断也不竖排。卡宽不足约 200 时按 60%
+  /// 比例保底，控件继续收缩、不溢出。
+  static const double titleMinWidth = 120;
 
   const SkyCardTemplate({
     super.key,
@@ -125,13 +140,14 @@ class SkyCardTemplate extends StatelessWidget {
   final String title;
 
   /// 属性行：标题正下方的徽标/芯片行（处置/模式/
-  /// 专属·共用/格式/标签等属性），整宽；没有属性
-  /// 的卡传 null，不渲染、不占位。属性只在这里说
-  /// 一次，摘要与展开内容不再重复同一属性。
+  /// 专属·共用/格式/标签等属性），左列内整宽、
+  /// 避开右列开关；没有属性的卡传 null，不渲染、
+  /// 不占位。属性只在这里说一次，摘要与展开
+  /// 内容不再重复同一属性。
   final Widget? attributeRow;
 
   /// 摘要字段，最多四个、去重，状态只说一次；
-  /// 属性行下面整宽一行。
+  /// 属性行下面左列内整宽排，避开右列开关。
   final List<Widget> summary;
 
   /// 标题前的身份件（图标块 / 地区块等），在标题行内，
@@ -144,7 +160,12 @@ class SkyCardTemplate extends StatelessWidget {
 
   /// 摘要区整块替换（真实字段行）；为空时用 [summary]
   /// 的 Wrap 渲染。给了它就不再渲染 [summary]，状态仍
-  /// 只说一次、字段仍最多四个，由调用方守住。
+  /// 只说一次、字段仍最多四个：模板在 build 里断言
+  /// 它直接排布的字段数（Wrap/Row/Column 等多子容器
+  /// 的非间距子件，单子包装如 Opacity/Padding 会
+  /// 穿透计数），超四字段调试期直接暴露；单个自绘
+  /// 控件（如四格小格）按一块计，其内部字段上限
+  /// 由该控件自己的断言守（如 HomeCardSummaryTiles）。
   final Widget? summaryWidget;
 
   /// 标题行：调色板（单独设画布）。
@@ -167,7 +188,7 @@ class SkyCardTemplate extends StatelessWidget {
   /// 没有开关时进底部操作条。
   final Widget? dragHandle;
 
-  /// 主开关：摘要下方中间层主位（展开正下方），收藏/
+  /// 主开关：中间层主位（展开正下方，先排右侧开关），收藏/
   /// 拖拽/状态都在它前面。
   final Widget? mainSwitch;
 
@@ -189,8 +210,9 @@ class SkyCardTemplate extends StatelessWidget {
   final Widget? removeAction;
   final Widget? moreAction;
 
-  /// 标题与调色板/展开之间的最小间距，调色板面板滑杆
-  /// 调节，8–32、默认 14（见 [CardCustomStyle.railGap]）。
+  /// 左列（标题/属性/摘要）与右列（调色板/展开/开关）
+  /// 之间的最小间距，调色板面板滑杆调节，8–32、
+  /// 默认 14（见 [CardCustomStyle.railGap]）。
   final double gap;
 
   /// 展开胶囊的键（测试定位/存量键复用）；为空用通用键。
@@ -200,8 +222,9 @@ class SkyCardTemplate extends StatelessWidget {
   /// 条目卡摘要与信息段已去重，保持常显（默认）。
   final bool hideSummaryWhenExpanded;
 
-  /// 展开内容，整宽在开关层下面、底部操作条上面；
-  /// 折叠时隐藏（开关层/操作条仍在且不移位）。
+  /// 展开内容，整宽在左右列下面、底部操作条上面；
+  /// 折叠时隐藏（右列开关/操作条顺序不变，开关
+  /// 不随展开移位，底部操作沉底）。
   final Widget? child;
 
   double get _gap => gap.isFinite
@@ -213,7 +236,12 @@ class SkyCardTemplate extends StatelessWidget {
     // In build, not the constructor: a const constructor
     // cannot assert on summary.length, and const use
     // (title-only cards) must stay available.
-    assert(summary.length <= 4, '摘要最多四字段');
+    assert(summary.length <= maxSummaryFields, '摘要最多四字段');
+    assert(
+      summaryWidget == null ||
+          _summaryWidgetFieldCount(summaryWidget!) <= maxSummaryFields,
+      'summaryWidget 摘要最多四字段',
+    );
     final bool isExpanded = expanded ?? true;
     final Widget titleRow = titleWidget ??
         Text(
@@ -290,8 +318,11 @@ class SkyCardTemplate extends StatelessWidget {
         ),
     ];
     // 中间开关层 only exists when the card really has a
-    // switch, below the expanded content, above the bottom
-    // bar. It is a fixed three-column grid anchored right:
+    // switch: right-side switches are laid out first,
+    // directly under the expand capsule, above the expanded
+    // content and bottom bar; left attribute/summary content
+    // avoids the switches at the fixed gap and never sits
+    // between them. It is anchored right:
     // the main switch sits in the top-right cell （展开正
     // 下方）, 收藏/拖拽 immediately before it (left of it,
     // in that order), then 状态 and the remaining switches
@@ -324,29 +355,30 @@ class SkyCardTemplate extends StatelessWidget {
     // before the main switch and two bottom actions sit
     // together at the right instead of splitting the
     // card width. Missing items leave no placeholder;
-    // the rest shift right. A row wider than the card
-    // scales down as a whole (spacing included) rather
-    // than overflowing or wrapping mid-row.
+    // the rest shift right. The row shrink-wraps to its
+    // natural width (the right column is only as wide
+    // as its widest row, so the left column keeps the
+    // rest); a row wider than the space it is given
+    // (right-column cap / card width) scales down as a
+    // whole (spacing included) rather than overflowing
+    // or wrapping mid-row.
     Widget controlRow(List<Widget?> row) {
       final List<Widget> items = <Widget>[
         for (final Widget? item in row)
           if (item != null) item,
       ];
-      return SizedBox(
-        width: double.infinity,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerRight,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              for (int i = 0; i < items.length; i++) ...<Widget>[
-                if (i > 0) const SizedBox(width: controlSpacing),
-                capSlot(items[i]),
-              ],
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            for (int i = 0; i < items.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: controlSpacing),
+              capSlot(items[i]),
             ],
-          ),
+          ],
         ),
       );
     }
@@ -354,6 +386,7 @@ class SkyCardTemplate extends StatelessWidget {
     Widget grid(Key key, List<List<Widget?>> rows) => Column(
           key: key,
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
           children: <Widget>[
             for (int r = 0; r < rows.length; r++) ...<Widget>[
               if (r > 0) const SizedBox(height: layerRowGap),
@@ -414,19 +447,60 @@ class SkyCardTemplate extends StatelessWidget {
       return grid(const ValueKey<String>('sky-card-switch-layer'), rows);
     }
 
-    Widget actionBar() => grid(
-          const ValueKey<String>('sky-card-action-bar'),
-          bottomAnchoredRows(actions),
+    // Bottom bar spans the card width (rows hug its
+    // right edge); the switch layer above shrink-wraps
+    // inside the right column instead.
+    Widget actionBar() => SizedBox(
+          width: double.infinity,
+          child: grid(
+            const ValueKey<String>('sky-card-action-bar'),
+            bottomAnchoredRows(actions),
+          ),
         );
+
+    // Left column under the title: attribute row, then
+    // summary, each filling the left column's width and
+    // avoiding the right column at [_gap]. Absent rows
+    // render nothing and take no space (no placeholder
+    // pushing the switches or the summary down).
+    final Widget? leftRest = attributeRow == null && summaryContent == null
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (attributeRow != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.s6),
+                SizedBox(
+                  key: const ValueKey<String>('sky-card-attribute-row'),
+                  width: double.infinity,
+                  child: attributeRow,
+                ),
+              ],
+              if (summaryContent != null) ...<Widget>[
+                SizedBox(
+                    height:
+                        attributeRow == null ? AppSpacing.s6 : AppSpacing.xs),
+                SizedBox(width: double.infinity, child: summaryContent),
+              ],
+            ],
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        _TitleRowHead(
+        // 左右列：右列先排（调色板+展开，开关层紧跟
+        // 展开正下方），左列标题/属性/摘要避开右列；
+        // 摘要再长也不把开关往下推，展开不移右列。
+        // No switches, no switch layer; no title
+        // controls, the switch layer tops the right
+        // column （缺项顶上）.
+        _CardUpperColumns(
           gap: _gap,
           titleMinWidth: titleMin,
           title: titleWithLeading,
+          leftRest: leftRest,
           controls: titleControls.isEmpty
               ? null
               : Row(
@@ -438,28 +512,10 @@ class SkyCardTemplate extends StatelessWidget {
                     ],
                   ],
                 ),
+          switchLayer: hasSwitchLayer ? switchLayer() : null,
         ),
-        if (attributeRow != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.s6),
-          SizedBox(
-            key: const ValueKey<String>('sky-card-attribute-row'),
-            width: double.infinity,
-            child: attributeRow,
-          ),
-        ],
-        if (summaryContent != null) ...<Widget>[
-          SizedBox(
-              height: attributeRow == null ? AppSpacing.s6 : AppSpacing.xs),
-          SizedBox(width: double.infinity, child: summaryContent),
-        ],
-        // 中间开关层 directly under the summary (main
-        // switch in the right cell, under the expand
-        // capsule): expanding the content below never
-        // moves it. No switches, no layer.
-        if (hasSwitchLayer) ...<Widget>[
-          const SizedBox(height: actionBarTopGap),
-          switchLayer(),
-        ],
+        // 展开内容整宽在左右列下方；底部操作沉底，
+        // 在展开内容下面（折叠时紧跟左右列）。
         if (child != null && isExpanded) ...<Widget>[
           const SizedBox(height: layerRowGap),
           SizedBox(width: double.infinity, child: child),
@@ -474,45 +530,136 @@ class SkyCardTemplate extends StatelessWidget {
   }
 }
 
-/// F 版标题行：标题在左、调色板+展开在右同行。标题拿到
-/// 控件与间距之外的全部宽度（宽松约束，自然宽不被拉满），
-/// 长标题在这一宽度内换行，控件不下移；标题短时控件贴
-/// 右边缘。两者竖直居中对齐。控件自然宽大到会把标题
-/// 挤没时（窄屏大字号英文胶囊），控件宽封顶为卡宽减
-/// 间距减标题最小宽，展开胶囊在封顶内省略收缩，控件
-/// 行不溢出、标题不被挤到 0 宽。
-class _TitleRowHead extends MultiChildRenderObjectWidget {
-  _TitleRowHead({
+/// Fields a [SkyCardTemplate.summaryWidget] directly
+/// lays out, for the four-field cap assert: single-child
+/// wrappers （规则卡的 Opacity 等） are unwrapped, then
+/// a Wrap/Row/Column's non-spacer children are the
+/// fields （连接卡 Column 里的 SizedBox 间距不算字段）.
+/// Anything else （单行 Text、四格小格等自绘控件） is
+/// one block; a self-drawn block's internal field cap
+/// is its own assert （如 HomeCardSummaryTiles 的
+/// items 上限）, not something the template can count
+/// from outside.
+int _summaryWidgetFieldCount(Widget widget) {
+  Widget current = widget;
+  while (true) {
+    final Widget? child = switch (current) {
+      AbsorbPointer(:final child) => child,
+      Align(:final child) => child,
+      ClipOval(:final child) => child,
+      ClipPath(:final child) => child,
+      ClipRRect(:final child) => child,
+      ClipRect(:final child) => child,
+      ColoredBox(:final child) => child,
+      ConstrainedBox(:final child) => child,
+      DecoratedBox(:final child) => child,
+      DefaultTextStyle(:final child) => child,
+      FittedBox(:final child) => child,
+      Flexible(:final child) => child,
+      GestureDetector(:final child) => child,
+      IconTheme(:final child) => child,
+      IgnorePointer(:final child) => child,
+      InkWell(:final child) => child,
+      KeyedSubtree(:final child) => child,
+      Material(:final child) => child,
+      Opacity(:final child) => child,
+      Padding(:final child) => child,
+      Semantics(:final child) => child,
+      SizedBox(:final child) => child,
+      Transform(:final child) => child,
+      Visibility(:final child) => child,
+      _ => null,
+    };
+    if (child == null) break;
+    current = child;
+  }
+  final List<Widget>? fields = switch (current) {
+    Flex(:final children) => children,
+    Wrap(:final children) => children,
+    _ => null,
+  };
+  if (fields == null) return 1;
+  return fields
+      .where((Widget field) =>
+          field is! SizedBox && field is! Spacer && field is! Divider)
+      .length;
+}
+
+/// 左右列上部：左列标题 + 属性/摘要，右列调色板+展开
+/// 与其正下方的开关层。右列先排（宽度取调色板+展开行
+/// 与开关层最宽一排，封顶为卡宽减间距减标题最小宽，
+/// 窄时展开胶囊省略、开关行等比收缩），左列拿到其余
+/// 宽度（至少标题最小宽、含 leading，国旗 + 长名
+/// 不竖排），属性/摘要在左列内整宽避开开关、与右列
+/// 保持 [gap]，不占开关位置、不插入开关之间。
+/// 标题与调色板/展开竖直居中对齐（标题区高取两者
+/// 较高者，属性/摘要在其下）；开关层顶边钉在
+/// 调色板/展开行底边 + [SkyCardTemplate.layerRowGap]，
+/// 与左列摘要长短无关；没有调色板/展开时开关层
+/// 顶到右列顶部（缺项顶上）。整块高取左右列较高者，
+/// 展开内容与底部操作在其下整宽/沉底。
+class _CardUpperColumns extends MultiChildRenderObjectWidget {
+  _CardUpperColumns({
     required this.gap,
     required this.titleMinWidth,
     required Widget title,
+    required Widget? leftRest,
     required Widget? controls,
-  }) : super(children: <Widget>[title, if (controls != null) controls]);
+    required Widget? switchLayer,
+  })  : hasLeftRest = leftRest != null,
+        hasControls = controls != null,
+        hasSwitchLayer = switchLayer != null,
+        super(children: <Widget>[
+          title,
+          leftRest ?? const SizedBox.shrink(),
+          controls ?? const SizedBox.shrink(),
+          switchLayer ?? const SizedBox.shrink(),
+        ]);
 
   final double gap;
   final double titleMinWidth;
+  final bool hasLeftRest;
+  final bool hasControls;
+  final bool hasSwitchLayer;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderTitleRowHead(gap: gap, titleMinWidth: titleMinWidth);
+      _RenderCardUpperColumns(
+        gap: gap,
+        titleMinWidth: titleMinWidth,
+        hasLeftRest: hasLeftRest,
+        hasControls: hasControls,
+        hasSwitchLayer: hasSwitchLayer,
+      );
 
   @override
   void updateRenderObject(
-      BuildContext context, _RenderTitleRowHead renderObject) {
+      BuildContext context, _RenderCardUpperColumns renderObject) {
     renderObject.gap = gap;
     renderObject.titleMinWidth = titleMinWidth;
+    renderObject.hasLeftRest = hasLeftRest;
+    renderObject.hasControls = hasControls;
+    renderObject.hasSwitchLayer = hasSwitchLayer;
   }
 }
 
-class _HeadParentData extends ContainerBoxParentData<RenderBox> {}
+class _ColumnsParentData extends ContainerBoxParentData<RenderBox> {}
 
-class _RenderTitleRowHead extends RenderBox
+class _RenderCardUpperColumns extends RenderBox
     with
-        ContainerRenderObjectMixin<RenderBox, _HeadParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _HeadParentData> {
-  _RenderTitleRowHead({required double gap, required double titleMinWidth})
-      : _gap = gap,
-        _titleMinWidth = titleMinWidth;
+        ContainerRenderObjectMixin<RenderBox, _ColumnsParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _ColumnsParentData> {
+  _RenderCardUpperColumns({
+    required double gap,
+    required double titleMinWidth,
+    required bool hasLeftRest,
+    required bool hasControls,
+    required bool hasSwitchLayer,
+  })  : _gap = gap,
+        _titleMinWidth = titleMinWidth,
+        _hasLeftRest = hasLeftRest,
+        _hasControls = hasControls,
+        _hasSwitchLayer = hasSwitchLayer;
 
   double _gap;
   double get gap => _gap;
@@ -530,96 +677,169 @@ class _RenderTitleRowHead extends RenderBox
     markNeedsLayout();
   }
 
-  /// Widest the controls may be: everything except the
-  /// gap and the title's reserved minimum (itself capped
-  /// at 45% of the row so a very narrow card still leaves
-  /// the controls a usable share). Unbounded rows keep
-  /// the controls at natural width.
-  double _controlsMaxWidth(double maxWidth) {
-    if (!maxWidth.isFinite) return maxWidth;
-    final double reserve =
-        _titleMinWidth < maxWidth * 0.45 ? _titleMinWidth : maxWidth * 0.45;
-    final double cap = maxWidth - _gap - reserve;
-    return cap > 0 ? cap : 0;
+  bool _hasLeftRest;
+  bool get hasLeftRest => _hasLeftRest;
+  set hasLeftRest(bool value) {
+    if (_hasLeftRest == value) return;
+    _hasLeftRest = value;
+    markNeedsLayout();
+  }
+
+  bool _hasControls;
+  bool get hasControls => _hasControls;
+  set hasControls(bool value) {
+    if (_hasControls == value) return;
+    _hasControls = value;
+    markNeedsLayout();
+  }
+
+  bool _hasSwitchLayer;
+  bool get hasSwitchLayer => _hasSwitchLayer;
+  set hasSwitchLayer(bool value) {
+    if (_hasSwitchLayer == value) return;
+    _hasSwitchLayer = value;
+    markNeedsLayout();
   }
 
   @override
   void setupParentData(RenderBox child) {
-    if (child.parentData is! _HeadParentData) {
-      child.parentData = _HeadParentData();
+    if (child.parentData is! _ColumnsParentData) {
+      child.parentData = _ColumnsParentData();
     }
   }
 
   RenderBox get _title => firstChild!;
-  RenderBox? get _controls => childAfter(_title);
+  RenderBox get _leftRest => childAfter(_title)!;
+  RenderBox get _controls => childAfter(_leftRest)!;
+  RenderBox get _switchLayer => childAfter(_controls)!;
 
-  double _titleMaxWidth(double maxWidth, Size? controlsSize) {
-    if (!maxWidth.isFinite || controlsSize == null) return maxWidth;
-    final double available = maxWidth - _gap - controlsSize.width;
-    return available > 0 ? available : 0;
+  bool get _hasRight => _hasControls || _hasSwitchLayer;
+
+  /// Widest the right column may be: everything except
+  /// the gap and the title area's reserved minimum
+  /// (itself capped at 60% of the card so a very narrow
+  /// card still leaves the controls a usable share and
+  /// they shrink instead of overflowing). Unbounded
+  /// widths keep the right column at natural width.
+  double _rightMaxWidth(double maxWidth) {
+    if (!maxWidth.isFinite) return maxWidth;
+    final double reserve =
+        _titleMinWidth < maxWidth * 0.6 ? _titleMinWidth : maxWidth * 0.6;
+    final double cap = maxWidth - _gap - reserve;
+    return cap > 0 ? cap : 0;
+  }
+
+  /// One layout pass shared by dry and real layout:
+  /// right column first, then the left column in the
+  /// width that remains.
+  ({
+    Size size,
+    Offset title,
+    Offset leftRest,
+    Offset controls,
+    Offset switchLayer,
+  }) _layout(
+    BoxConstraints constraints,
+    Size Function(RenderBox child, BoxConstraints constraints) layoutChild,
+  ) {
+    final double maxWidth = constraints.maxWidth;
+    final double rightCap = _hasRight ? _rightMaxWidth(maxWidth) : 0;
+    final Size controlsSize =
+        layoutChild(_controls, BoxConstraints(maxWidth: rightCap));
+    final Size switchSize =
+        layoutChild(_switchLayer, BoxConstraints(maxWidth: rightCap));
+    final double rightWidth = controlsSize.width > switchSize.width
+        ? controlsSize.width
+        : switchSize.width;
+    final double leftWidth = !maxWidth.isFinite
+        ? maxWidth
+        : _hasRight
+            ? (maxWidth - _gap - rightWidth > 0
+                ? maxWidth - _gap - rightWidth
+                : 0)
+            : maxWidth;
+    final Size titleSize =
+        layoutChild(_title, BoxConstraints(maxWidth: leftWidth));
+    final Size leftRestSize =
+        layoutChild(_leftRest, BoxConstraints(maxWidth: leftWidth));
+    final double titleAreaHeight = titleSize.height > controlsSize.height
+        ? titleSize.height
+        : controlsSize.height;
+    final double leftContentWidth = titleSize.width > leftRestSize.width
+        ? titleSize.width
+        : leftRestSize.width;
+    final double width = maxWidth.isFinite
+        ? maxWidth
+        : leftContentWidth + (_hasRight ? _gap + rightWidth : 0);
+    final Offset controlsOffset = Offset(
+      width - controlsSize.width,
+      (titleAreaHeight - controlsSize.height) / 2,
+    );
+    final Offset switchOffset = Offset(
+      width - switchSize.width,
+      _hasControls
+          ? controlsOffset.dy +
+              controlsSize.height +
+              SkyCardTemplate.layerRowGap
+          : 0,
+    );
+    double height = titleAreaHeight + leftRestSize.height;
+    final double switchBottom = switchOffset.dy + switchSize.height;
+    if (switchBottom > height) height = switchBottom;
+    return (
+      size: constraints.constrain(Size(width, height)),
+      title: Offset(0, (titleAreaHeight - titleSize.height) / 2),
+      leftRest: Offset(0, titleAreaHeight),
+      controls: controlsOffset,
+      switchLayer: switchOffset,
+    );
   }
 
   @override
-  Size computeDryLayout(BoxConstraints constraints) {
-    final double maxWidth = constraints.maxWidth;
-    final RenderBox? controls = _controls;
-    final Size? controlsSize = controls
-        ?.getDryLayout(BoxConstraints(maxWidth: _controlsMaxWidth(maxWidth)));
-    final Size titleSize = _title.getDryLayout(
-        BoxConstraints(maxWidth: _titleMaxWidth(maxWidth, controlsSize)));
-    final double height =
-        controlsSize == null || titleSize.height >= controlsSize.height
-            ? titleSize.height
-            : controlsSize.height;
-    final double width = maxWidth.isFinite
-        ? maxWidth
-        : titleSize.width +
-            (controlsSize == null ? 0 : _gap + controlsSize.width);
-    return constraints.constrain(Size(width, height));
-  }
+  Size computeDryLayout(BoxConstraints constraints) => _layout(constraints,
+      (RenderBox child, BoxConstraints c) => child.getDryLayout(c)).size;
 
   @override
   void performLayout() {
-    final double maxWidth = constraints.maxWidth;
-    final RenderBox title = _title;
-    final RenderBox? controls = _controls;
-    controls?.layout(BoxConstraints(maxWidth: _controlsMaxWidth(maxWidth)),
-        parentUsesSize: true);
-    title.layout(
-        BoxConstraints(maxWidth: _titleMaxWidth(maxWidth, controls?.size)),
-        parentUsesSize: true);
-    final double height =
-        controls == null || title.size.height >= controls.size.height
-            ? title.size.height
-            : controls.size.height;
-    final double width = maxWidth.isFinite
-        ? maxWidth
-        : title.size.width +
-            (controls == null ? 0 : _gap + controls.size.width);
-    (title.parentData! as _HeadParentData).offset =
-        Offset(0, (height - title.size.height) / 2);
-    if (controls != null) {
-      (controls.parentData! as _HeadParentData).offset = Offset(
-          width - controls.size.width, (height - controls.size.height) / 2);
-    }
-    size = constraints.constrain(Size(width, height));
+    final ({
+      Size size,
+      Offset title,
+      Offset leftRest,
+      Offset controls,
+      Offset switchLayer,
+    }) result = _layout(constraints, (RenderBox child, BoxConstraints c) {
+      child.layout(c, parentUsesSize: true);
+      return child.size;
+    });
+    (_title.parentData! as _ColumnsParentData).offset = result.title;
+    (_leftRest.parentData! as _ColumnsParentData).offset = result.leftRest;
+    (_controls.parentData! as _ColumnsParentData).offset = result.controls;
+    (_switchLayer.parentData! as _ColumnsParentData).offset =
+        result.switchLayer;
+    size = result.size;
+  }
+
+  double _intrinsicWidth(
+      double height, double Function(RenderBox child) measure) {
+    final double titleWidth = measure(_title);
+    final double leftRestWidth = _hasLeftRest ? measure(_leftRest) : 0;
+    final double leftWidth =
+        titleWidth > leftRestWidth ? titleWidth : leftRestWidth;
+    if (!_hasRight) return leftWidth;
+    final double controlsWidth = _hasControls ? measure(_controls) : 0;
+    final double switchWidth = _hasSwitchLayer ? measure(_switchLayer) : 0;
+    final double rightWidth =
+        controlsWidth > switchWidth ? controlsWidth : switchWidth;
+    return leftWidth + _gap + rightWidth;
   }
 
   @override
-  double computeMaxIntrinsicWidth(double height) {
-    final RenderBox? controls = _controls;
-    final double titleWidth = _title.getMaxIntrinsicWidth(height);
-    if (controls == null) return titleWidth;
-    return titleWidth + _gap + controls.getMaxIntrinsicWidth(height);
-  }
+  double computeMaxIntrinsicWidth(double height) => _intrinsicWidth(
+      height, (RenderBox child) => child.getMaxIntrinsicWidth(height));
 
   @override
-  double computeMinIntrinsicWidth(double height) {
-    final RenderBox? controls = _controls;
-    final double titleWidth = _title.getMinIntrinsicWidth(height);
-    if (controls == null) return titleWidth;
-    return titleWidth + _gap + controls.getMinIntrinsicWidth(height);
-  }
+  double computeMinIntrinsicWidth(double height) => _intrinsicWidth(
+      height, (RenderBox child) => child.getMinIntrinsicWidth(height));
 
   @override
   double computeMaxIntrinsicHeight(double width) =>

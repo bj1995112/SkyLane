@@ -169,7 +169,13 @@ void main() {
     expect(defaultCard, findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('兜底池')),
         findsOneWidget);
-    expect(find.descendant(of: defaultCard, matching: find.text('本池当前 日本 01')),
+    // Standard summary field: 当前 label + node, stated once
+    // (pool name titles the card, 默认出口 is an attribute).
+    expect(
+        find.descendant(
+            of: defaultCard, matching: find.textContaining('当前 日本 01')),
+        findsOneWidget);
+    expect(find.descendant(of: defaultCard, matching: find.text('默认出口')),
         findsOneWidget);
     expect(
         find.descendant(
@@ -187,7 +193,8 @@ void main() {
     expect(find.textContaining('智能评分'), findsNothing);
     expect(find.textContaining('场景'), findsNothing);
     expect(find.text('最快节点'), findsNothing);
-    expect(find.text('换节点'), findsNothing);
+    // 换节点 is the bottom-bar action (picker entry).
+    expect(find.text('换节点'), findsOneWidget);
     expect(find.text('全部路线'), findsNothing);
 
     // Smart has its own interval/tolerance settings (defaults
@@ -214,8 +221,8 @@ void main() {
     expect(find.text('香港 01'), findsNothing);
     expect(find.text('恢复自动选择'), findsNothing);
 
-    // Tap the current node: shared picker with search.
-    await tester.tap(find.text('本池当前 日本 01'));
+    // Bottom 换节点： shared picker with search.
+    await tester.tap(find.text('换节点'));
     await tester.pumpAndSettle();
     expect(find.text('香港 01'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, '美国');
@@ -348,11 +355,11 @@ void main() {
     expect(find.text('最快节点'), findsNothing);
     expect(find.text(longName), findsNothing);
 
-    // Manual mode has no inline list; tap current node for picker.
+    // Manual mode has no inline list; bottom 换节点 opens picker.
     await tester.tap(find.text('手动'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('节点08'), findsNothing);
-    await tester.tap(find.text('本池当前 节点02'));
+    await tester.tap(find.text('换节点'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '节点08');
     await tester.pump(const Duration(milliseconds: 300));
@@ -561,11 +568,13 @@ void main() {
         findsOneWidget);
     expect(
         inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.text('本池当前 日本 01')),
-        findsOneWidget);
     expect(
-        inRow('exit-route-pool-pool-stream', find.textContaining('当前延迟 60 ms')),
+        inRow('exit-route-pool-pool-stream', find.textContaining('当前 日本 01')),
         findsOneWidget);
+    // 当前延迟 lives in the expanded 信息 section (proxy
+    // caliber), not the folded summary.
+    expect(inRow('exit-route-pool-pool-stream', find.textContaining('当前延迟')),
+        findsNothing);
     expect(
       inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
       findsOneWidget,
@@ -577,8 +586,13 @@ void main() {
       inRow('exit-route-pool-pool-stream', find.text('未被使用')),
       findsOneWidget,
     );
+    // 状态只说一次：未被使用只在属性徽标，测速字段只说不测速。
     expect(
       inRow('exit-route-pool-pool-stream', find.textContaining('未被使用 · 不测速')),
+      findsNothing,
+    );
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('测速 不测速')),
       findsOneWidget,
     );
     expect(
@@ -610,14 +624,22 @@ void main() {
                 find.byKey(const ValueKey<String>('exit-route-rule-rule-1')))
             .width,
         routeWidth);
-    // Route rows carry no style entry; only the home cards'
-    // unified palette button does.
+    // Route pool cards are standard cards: 展开 text on the
+    // title row (palette renders with the card-style provider
+    // in the real app, same slot as the proxy page) and the
+    // bottom 编辑 / 测速 actions.
     expect(
         find.descendant(
             of: find
                 .byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-            matching: find.byIcon(Icons.palette_outlined)),
-        findsNothing);
+            matching: find.text('编辑出口池')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: find
+                .byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+            matching: find.text('展开')),
+        findsOneWidget);
 
     // Tap the rule row: node picker scoped to the rule; picking
     // rewrites only this rule, never the pool selector.
@@ -633,7 +655,8 @@ void main() {
     // Complete standard pool template in the sheet: mode
     // segments, edit capsule and current-node banner.
     expect(find.text('故障转移'), findsWidgets);
-    expect(find.text('编辑出口池'), findsOneWidget);
+    // Sheet capsule + the pool cards' bottom 编辑 behind it.
+    expect(find.text('编辑出口池'), findsWidgets);
     expect(find.text('本池当前节点'), findsOneWidget);
     await tester.ensureVisible(find.text('香港 01').last);
     await tester.pump(const Duration(milliseconds: 300));
@@ -789,7 +812,14 @@ void main() {
     await tester.ensureVisible(exclHeader);
     await tester.tap(exclHeader);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('设为默认出口'), findsNothing);
+    // No 设为默认出口 on the exclusive card itself (other
+    // pools' bottom bars legitimately carry it folded).
+    expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
+          matching: find.text('设为默认出口'),
+        ),
+        findsNothing);
     expect(find.textContaining('专属出口不能设默认出口'), findsOneWidget);
     await tester.tap(exclHeader);
     await tester.pump(const Duration(milliseconds: 400));
@@ -807,11 +837,17 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.profile.finalPoolId, 'pool-proxy');
 
-    // 设为默认出口： finalPoolId moves, home card re-heads with
-    // the new default pool, the old default joins 其他路线.
-    await tester.ensureVisible(
-        find.descendant(of: panel, matching: find.text('设为默认出口')));
-    await tester.tap(find.descendant(of: panel, matching: find.text('设为默认出口')));
+    // 设为默认出口 lives in the card bottom bar (not repeated
+    // in the panel): finalPoolId moves, home card re-heads
+    // with the new default pool, the old default joins 其他路线.
+    expect(find.descendant(of: panel, matching: find.text('设为默认出口')),
+        findsNothing);
+    final Finder setDefault = find.descendant(
+      of: find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+      matching: find.text('设为默认出口'),
+    );
+    await tester.ensureVisible(setDefault);
+    await tester.tap(setDefault);
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.profile.finalPoolId, 'pool-stream');
     expect(engine.profile.finalDirect, isFalse);

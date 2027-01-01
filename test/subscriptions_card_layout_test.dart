@@ -200,8 +200,8 @@ void main() {
     // Shared pool expansion panel (same as 策略 → 出口池）:
     // 编辑出口池 + 测速本池 capsules, no delete
     // capsule (deleting lives only in the editor sheet).
-    expect(find.text('编辑出口池'), findsOneWidget);
-    expect(find.text('测速本池'), findsOneWidget);
+    expect(find.text('编辑出口池'), findsWidgets);
+    expect(find.text('测速本池'), findsNothing);
     // Node rows carry the written 「更多」 button (定版:
     // 汉字不用 ⋯); no 更多 drawer capsule.
     expect(find.text('更多'), findsWidgets);

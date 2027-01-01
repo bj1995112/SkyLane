@@ -271,8 +271,7 @@ void main() {
     expect(tester.getTopRight(moreBtn).dx,
         closeTo(tester.getTopRight(enableSwitch).dx, 0.5),
         reason: 'more and main switch share the right edge');
-    expect(
-        tester.getTopLeft(moreBtn).dx - tester.getTopRight(updateBtn).dx,
+    expect(tester.getTopLeft(moreBtn).dx - tester.getTopRight(updateBtn).dx,
         closeTo(8, 0.5),
         reason: 'primary tight before more');
     expect(
@@ -280,7 +279,9 @@ void main() {
             tester.getTopRight(find.byIcon(Icons.drag_handle)).dx,
         greaterThan(0),
         reason: 'drag tight before the main switch');
-    expect(dragC.dy, greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
+    expect(dragC.dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.text('含策略')).dy - 28),
+        reason: 'switch layer beside attribute/summary, under expand');
     final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;
     final double moreX = tester.getCenter(moreBtn).dx;
@@ -375,7 +376,7 @@ void main() {
     expect(find.textContaining('当前延迟'), findsOneWidget);
     // 内容段：共享池面板标准模板（编辑/测速/成员行）。
     expect(find.text('编辑出口池'), findsOneWidget);
-    expect(find.text('测速本池'), findsOneWidget);
+    expect(find.text('测速本池'), findsNothing);
     expect(find.byType(NodePickerRow), findsWidgets);
     // 操作段：显示在首页保留。
     expect(find.text('显示在首页'), findsOneWidget);

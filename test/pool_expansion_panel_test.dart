@@ -60,7 +60,7 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
   return (app: app, engine: EngineController(app: app));
 }
 
-void _expectSharedPanel() {
+void _expectSharedPanel({required bool embedded}) {
   // Mode control: five modes in one row + numeric note.
   expect(find.text('自动'), findsWidgets);
   expect(find.text('智能'), findsOneWidget);
@@ -69,10 +69,18 @@ void _expectSharedPanel() {
   expect(find.textContaining('每 15 分钟'), findsOneWidget);
   expect(find.text('故障转移'), findsOneWidget);
   expect(find.text('负载均衡'), findsOneWidget);
-  // Actions: edit + speed capsules, enable switch; delete and
-  // the old 更多 drawer are gone.
-  expect(find.text('编辑出口池'), findsOneWidget);
-  expect(find.text('测速本池'), findsOneWidget);
+  // Actions: embedded in a standard card （策略）, edit / speed
+  // live in the card bottom bar （编辑出口池 + 测速， folded and
+  // expanded) and the panel repeats neither; standalone
+  // （代理， until it adopts the embedded panel) the capsules
+  // stay in the panel. Delete / 更多 drawer are gone either way.
+  expect(find.text('编辑出口池'), findsWidgets);
+  expect(find.text('测速本池'), embedded ? findsNothing : findsOneWidget);
+  if (embedded) {
+    expect(find.text('测速'), findsWidgets);
+    // Summary already names the current node: no banner repeat.
+    expect(find.text('本池当前节点'), findsNothing);
+  }
   expect(find.text('启用策略'), findsOneWidget);
   // Node rows carry the written 「更多」 button (定版:
   // 汉字不用 ⋯); no 更多 drawer capsule.
@@ -81,7 +89,9 @@ void _expectSharedPanel() {
   expect(find.text('删除出口池'), findsNothing);
   expect(find.text('编辑成员'), findsNothing);
   // Members: health line, search, sort, favorite pinning, rich rows.
-  expect(find.textContaining('池内节点 · 健康'), findsOneWidget);
+  expect(find.textContaining('池内节点 · 健康'),
+      embedded ? findsNothing : findsOneWidget);
+  if (embedded) expect(find.text('池内节点'), findsOneWidget);
   expect(find.text('搜索池内节点'), findsOneWidget);
   // Sort collapsed into a summary capsule; 收藏置顶 inline text
   // is gone (drawer footer explains it), 定位当前 stays visible.
@@ -129,7 +139,7 @@ void main() {
     await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    _expectSharedPanel();
+    _expectSharedPanel(embedded: true);
 
     // Failover segment writes through to the dedicated pool
     // in place; the template pool is untouched.
@@ -194,7 +204,7 @@ void main() {
     await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    _expectSharedPanel();
+    _expectSharedPanel(embedded: true);
 
     // Favorite scope sheet is reachable from the panel star.
     await tester.ensureVisible(find.byIcon(Icons.star_border).first);
@@ -233,7 +243,8 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byIcon(Icons.expand_more).first);
+    await tester.ensureVisible(find.text('兜底代理'));
+    await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(find.text('显示更多（已显示 60 / 65）'), findsOneWidget);

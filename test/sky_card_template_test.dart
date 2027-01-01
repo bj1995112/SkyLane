@@ -1,11 +1,19 @@
-// SkyCardTemplate 定版 + 2027-01-01 晚规矩更新：
-// title row holds only the title + palette + expand/
-// collapse capsule （留字）; attribute row under the
-// title (absent attributes take no space); summary
-// full-width under it, capped at four deduped fields;
-// expanded content full-width under the summary. Below
-// it the middle switch layer (main switch top-right
-// under the expand capsule, 收藏/拖拽 immediately before
+// SkyCardTemplate 定版 + 2027-01-01 晚规矩更新 +
+// 左右列： left column title + attribute row +
+// summary, right column palette + expand/collapse
+// capsule （留字） with the switch layer directly
+// under it. Title row holds only the title + palette
+// + expand; attribute row under the title in the
+// left column (absent attributes take no space);
+// summary fills the left column avoiding the right
+// switches at the fixed gap, capped at four deduped
+// fields (summaryWidget whole-block replacement
+// asserts the same cap); a long summary never pushes
+// the switches down (switch top = expand bottom +
+// 10). Expanded content full-width under both
+// columns, bottom actions sunk below it. The middle
+// switch layer (main switch top-right under the
+// expand capsule, 收藏/拖拽 immediately before
 // it, 状态/其余开关 right-to-left below, at most three
 // per row, two items right-anchored not evenly split)
 // when the card has a switch,
@@ -20,8 +28,10 @@
 // use fixed 8 horizontal / 10 vertical spacing; a
 // 44-tall button scales into its slot, never squeezed. 「更多」 is
 // written as text, never a ⋯ icon. An empty layer renders nothing and
-// takes no space. Title never truncates (wraps in the
-// width the title controls leave it). Also the railGap
+// takes no space. Title never truncates and never
+// goes vertical: the title area including leading
+// keeps at least ~120 (proportional on very narrow
+// cards, right controls shrink first). Also the railGap
 // （标题与调色板/展开间距 8–32, default 14) style chain
 // and its picker slider / preview.
 import 'package:flutter/material.dart';
@@ -83,7 +93,7 @@ void main() {
   group('SkyCardTemplate F layout', () {
     testWidgets(
         'title row: title+palette+expand only; summary '
-        'full-width below; bottom three per row right-to-'
+        'left column below; bottom three per row right-to-'
         'left, more pinned bottom-right', (WidgetTester tester) async {
       await _pump(
         tester,
@@ -112,7 +122,7 @@ void main() {
       expect(find.text('展开'), findsOneWidget);
       expect(
           tester.getSize(_capsule).height, SkyCardTemplate.expandCapsuleHeight);
-      // Summary full-width below the title row, fields on
+      // Summary in the left column below the title, fields on
       // one line starting at the left edge.
       expect(_dx(tester, 'summary-a'), 0);
       expect(_dy(tester, 'summary-a'),
@@ -421,6 +431,57 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    // summaryWidget 整块替换同守四字段：直接排布的
+    // 字段超四断言（单子包装穿透计数），间距件不算
+    // 字段，四字段 + 间距正常渲染。
+    testWidgets('summaryWidget over four fields asserts, spacers free',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: 'x',
+          summaryWidget: Wrap(
+            children: List<Widget>.filled(5, const Text('f')),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isAssertionError);
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: 'x',
+          summaryWidget: Opacity(
+            opacity: 0.5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: List<Widget>.filled(5, const Text('f')),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isAssertionError);
+      await _pump(
+        tester,
+        const SkyCardTemplate(
+          title: 'x',
+          summaryWidget: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('a'),
+              SizedBox(height: 4),
+              Text('b'),
+              SizedBox(height: 4),
+              Text('c'),
+              SizedBox(height: 4),
+              Text('d'),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('d'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('title never truncates', (WidgetTester tester) async {
       const String longTitle = '这是一个很长很长的订阅名称不应该被截断掉任何一个字';
       await _pump(
@@ -510,8 +571,9 @@ void main() {
     });
 
     // Rule-style card: palette+展开 on the title row,
-    // drag → main switch in the switch layer below the
-    // summary, ⋯ alone in the bottom bar under it.
+    // drag → main switch in the right column directly
+    // under the expand capsule (beside the summary,
+    // not below it), 更多 alone in the bottom bar.
     testWidgets('rule-style card: drag before main switch layer',
         (WidgetTester tester) async {
       await _pump(
@@ -542,13 +604,19 @@ void main() {
         ),
         width: 360,
       );
-      // Title 28 + 6 + summary 18 + 10 + switch layer 32
-      // + 10 + bottom bar 32 = 136. Drag hugs the main
-      // switch (fixed 8, not an equal cell away), 更多
-      // alone at the bottom-right below.
+      // Left column title 28 + 6 + summary 18 = 52;
+      // right column capsule 28 + 10 + switch layer 32
+      // = 70; upper block 70 + 10 + bottom bar 32 =
+      // 112 (the switch no longer sinks below the
+      // summary). Switch top pinned at expand bottom
+      // + 10. Drag hugs the main switch (fixed 8, not
+      // an equal cell away), 更多 alone at the
+      // bottom-right below.
       expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
           findsOneWidget);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 136);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 112);
+      expect(_dy(tester, 'switch-slot'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
       expect(_right(tester, 'switch-slot'), closeTo(360, 0.5));
       expect(
           _dx(tester, 'switch-slot') -
@@ -563,7 +631,7 @@ void main() {
 
     // 长标题： wraps inside the width left of palette+展开，
     // controls stay on the title row at the right edge,
-    // summary full-width below, actions in the bottom bar.
+    // summary in the left column below, actions in the bottom bar.
     testWidgets('long title wraps, title controls stay put',
         (WidgetTester tester) async {
       const String longTitle = '香港高速专线 03 | BGP | 流媒体解锁';
@@ -600,7 +668,7 @@ void main() {
       expect(_dy(tester, 'palette'), lessThan(titleSize.height));
       expect(_dx(tester, 'palette'), greaterThanOrEqualTo(titleSize.width + 8));
       expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
-      // Summary full-width below the title; bar below that.
+      // Summary in the left column below the title; bar below.
       expect(tester.getTopLeft(find.text('vless · tcp')).dx, 0);
       expect(tester.getTopLeft(find.text('vless · tcp')).dy,
           greaterThan(titleSize.height));
@@ -619,8 +687,8 @@ void main() {
 
   group('SkyCardTemplate switch layer and three-per-row wrap', () {
     // 收藏/拖拽在主开关前，其余开关跟后；中间层每排
-    // 最多三个，溢出右往左往下排，位置在摘要下方
-    // （展开正下方）、展开内容与底部操作上方。
+    // 最多三个，溢出右往左往下排，位置在右列展开
+    // 正下方、展开内容与底部操作上方。
     testWidgets('switch layer order, overflow wrap, above child above bar',
         (WidgetTester tester) async {
       await _pump(
@@ -808,7 +876,8 @@ void main() {
     });
 
     // 只有其余开关（无主开关）也出开关层；折叠时开关层
-    // 仍在摘要下面，不随展开内容隐藏。
+    // 仍在右列展开正下方（与摘要并排，不沉到摘要
+    // 下面），不随展开内容隐藏。
     testWidgets('switches without main switch still form the layer',
         (WidgetTester tester) async {
       await _pump(
@@ -831,8 +900,171 @@ void main() {
       expect(_right(tester, 'sw1'), closeTo(400, 0.5));
       expect(_gapBetween(tester, 'drag', 'sw1'),
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      // Switch row pinned under the expand capsule,
+      // beside the summary: its top is above the
+      // summary's bottom, not pushed below it.
       expect(_dy(tester, 'drag'),
-          greaterThan(tester.getBottomLeft(find.text('摘要字段')).dy));
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(_dy(tester, 'drag'),
+          lessThan(tester.getBottomLeft(find.text('摘要字段')).dy));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('SkyCardTemplate left/right columns', () {
+    // 开关钉在展开正下方（dy = 展开底 + 10），与左列
+    // 摘要长短无关；摘要在左列内整宽、与开关保持
+    // gap 14，不进开关之间；底部操作沉底（随摘要
+    // 变长下移），展开内容整宽在左右列下方且右列
+    // 开关不移位。
+    testWidgets(
+        'switch pinned under expand regardless of summary '
+        'length; bottom sunk; expand keeps right column',
+        (WidgetTester tester) async {
+      Widget card(double summaryHeight,
+              {bool expanded = false, ValueChanged<bool>? onChanged}) =>
+          SkyCardTemplate(
+            title: '订阅卡',
+            summaryWidget: Container(
+              key: const ValueKey<String>('summary-block'),
+              width: double.infinity,
+              height: summaryHeight,
+              color: Colors.blueGrey,
+            ),
+            palette: _box('palette', 28, 28),
+            expanded: expanded,
+            onExpansionChanged: onChanged ?? (_) {},
+            favoriteAction: _box('fav', 24, 20),
+            dragHandle: _box('drag', 24, 20),
+            mainSwitch: _box('main-switch', 44, 20),
+            primaryAction: _box('primary', 72, 20),
+            moreAction: _box('more', 40, 20),
+            child: _box('child', 10, 30),
+          );
+
+      await _pump(tester, card(18));
+      final double shortSwitchDy = _dy(tester, 'main-switch');
+      final double shortMoreDy = _dy(tester, 'more');
+      expect(shortSwitchDy,
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      // Summary fills the left column and stops gap 14
+      // before the favourite switch; it never sits
+      // between the switches.
+      expect(_dx(tester, 'summary-block'), 0);
+      expect(_right(tester, 'summary-block') + 14,
+          closeTo(_dx(tester, 'fav'), 0.5));
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      // Bottom sunk: 更多 bottom is the card bottom.
+      expect(
+          tester.getBottomLeft(find.byKey(const ValueKey<String>('more'))).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
+
+      bool expanded = false;
+      await _pump(
+        tester,
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) => card(
+            180,
+            expanded: expanded,
+            onChanged: (bool v) => setState(() => expanded = v),
+          ),
+        ),
+      );
+      // Long summary: switch dy unchanged (not sunk
+      // below the summary), bottom actions pushed down.
+      expect(_dy(tester, 'main-switch'), shortSwitchDy);
+      expect(_dy(tester, 'main-switch'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(
+          tester
+              .getBottomLeft(
+                  find.byKey(const ValueKey<String>('summary-block')))
+              .dy,
+          greaterThan(_dy(tester, 'main-switch') + 20));
+      expect(_dy(tester, 'more'), greaterThan(shortMoreDy));
+      expect(
+          tester.getBottomLeft(find.byKey(const ValueKey<String>('more'))).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
+
+      // Expanding: content full-width under both
+      // columns, right column switches unmoved, bottom
+      // still sunk below the content.
+      await tester.tap(_capsule);
+      await tester.pump();
+      expect(_dx(tester, 'child'), 0);
+      expect(_w(tester, 'child'), 400);
+      expect(
+          _dy(tester, 'child'),
+          greaterThan(tester
+              .getBottomLeft(
+                  find.byKey(const ValueKey<String>('summary-block')))
+              .dy));
+      expect(_dy(tester, 'main-switch'), shortSwitchDy);
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      expect(
+          _dy(tester, 'more'),
+          greaterThan(tester
+              .getBottomLeft(find.byKey(const ValueKey<String>('child')))
+              .dy));
+      expect(
+          tester.getBottomLeft(find.byKey(const ValueKey<String>('more'))).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
+      await tester.tap(_capsule);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('child')), findsNothing);
+      expect(_dy(tester, 'main-switch'), shortSwitchDy);
+      expect(tester.takeException(), isNull);
+    });
+
+    // 国旗 + 长名不竖排：含 leading 的标题区至少约
+    // 120 保底，右侧调色板+展开收缩让位；更窄时按
+    // 比例保底（60%），控件继续收缩不溢出。
+    testWidgets('flag + long name keeps title area, controls shrink',
+        (WidgetTester tester) async {
+      const String longName = '香港高速专线节点名称很长很长';
+      Widget nodeCard() => SkyCardTemplate(
+            title: longName,
+            leading: _box('flag', 32, 32),
+            summary: const <Widget>[Text('vless · tcp')],
+            palette: _box('palette', 28, 28),
+            expanded: false,
+            onExpansionChanged: (_) {},
+            favoriteAction: _box('star', 28, 28),
+            moreAction: _box('more', 40, 20),
+          );
+
+      await _pump(tester, nodeCard(), width: 220);
+      Size nameSize = tester.getSize(find.text(longName));
+      // Title area (flag 32 + spacing 12 + name) keeps
+      // the 120 floor: name gets ~76, several characters
+      // per line instead of one-character vertical text.
+      expect(_dx(tester, 'flag'), 0);
+      expect(tester.getTopLeft(find.text(longName)).dx, 32 + AppSpacing.md);
+      expect(nameSize.width, greaterThanOrEqualTo(70));
+      expect(tester.getTopLeft(find.text(longName)).dx + nameSize.width,
+          lessThanOrEqualTo(SkyCardTemplate.titleMinWidth + 0.5));
+      expect(
+          _dx(tester, 'palette') -
+              (tester.getTopLeft(find.text(longName)).dx + nameSize.width),
+          greaterThanOrEqualTo(14 - 0.5));
+      // Palette + expand shrank into the remaining
+      // width, still right-aligned with fixed 8 spacing.
+      expect(tester.getTopRight(_capsule).dx, closeTo(220, 0.5));
+      expect(tester.getTopLeft(_capsule).dx - _right(tester, 'palette'),
+          SkyCardTemplate.controlSpacing);
+      expect(tester.takeException(), isNull);
+
+      await _pump(tester, nodeCard(), width: 180);
+      nameSize = tester.getSize(find.text(longName));
+      // Proportional floor (60% of 180 = 108): name
+      // still gets ~64 beside the flag, controls shrink
+      // further, nothing overflows.
+      expect(nameSize.width, greaterThanOrEqualTo(60));
+      expect(tester.getTopRight(_capsule).dx, closeTo(180, 0.5));
+      expect(
+          _dx(tester, 'palette') -
+              (tester.getTopLeft(find.text(longName)).dx + nameSize.width),
+          greaterThanOrEqualTo(14 - 0.5));
       expect(tester.takeException(), isNull);
     });
   });
@@ -878,8 +1110,9 @@ void main() {
   });
 
   group('SkyCardTemplate attribute row and summary dedupe', () {
-    // 属性行在标题正下方、摘要上方，整宽；没有属性
-    // 不渲染不占位（高度与无属性行时一致）。
+    // 属性行在标题正下方、摘要上方，左列内整宽避开
+    // 右列（与调色板保持 gap）；没有属性不渲染
+    // 不占位（高度与无属性行时一致）。
     testWidgets('attribute row under title above summary, absent = no space',
         (WidgetTester tester) async {
       await _pump(
@@ -896,7 +1129,11 @@ void main() {
       final Finder attr =
           find.byKey(const ValueKey<String>('sky-card-attribute-row'));
       expect(attr, findsOneWidget);
-      expect(tester.getSize(attr).width, 400);
+      // Left-column width, not card width: its right
+      // edge keeps the default gap 14 from the palette.
+      expect(tester.getSize(attr).width, lessThan(400));
+      expect(tester.getTopRight(attr).dx + 14,
+          closeTo(_dx(tester, 'palette'), 0.5));
       expect(_dy(tester, 'attributes'),
           greaterThan(tester.getBottomLeft(find.text('香港池')).dy - 1));
       expect(_dy(tester, 'summary-a'),

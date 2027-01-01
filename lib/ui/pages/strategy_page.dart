@@ -43,6 +43,7 @@ import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/proxy_card_standard.dart';
 import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/scene_switch_residue.dart';
 import '../widgets/status_dot.dart';
@@ -615,6 +616,41 @@ class _StrategyPageState extends State<StrategyPage> {
       ],
       scopeLabel: '本池',
       poolId: group.id,
+      onProgress: (int done, int total) {
+        if (mounted) {
+          setState(() {
+            _poolSpeedDone = done;
+            _poolSpeedTotal = total;
+          });
+        }
+      },
+    );
+    if (mounted) setState(() => _poolSpeedTesting = false);
+  }
+
+  /// 测速 for a single pinned node （策略单一卡底部主操作，
+  /// 与代理单一卡同一位置）: just that node, no pool urltest.
+  Future<void> _speedTestSingleNode(ProxyNode node) async {
+    final AppController? controller = widget.controller;
+    if (_poolSpeedTesting || controller == null) return;
+    setState(() {
+      _poolSpeedTesting = true;
+      _poolSpeedDone = 0;
+      _poolSpeedTotal = 1;
+    });
+    await runPoolSpeedTest(
+      context,
+      controller: controller,
+      engine: _engine,
+      targets: <ExitNode>[
+        exitNodeOf(
+          node,
+          sourceName: widget.sourceNameOf?.call(node) ??
+              (node.subscriptionId == null ? '手动添加' : '订阅节点'),
+          latency: controller.latencyOf(node.id),
+        ),
+      ],
+      scopeLabel: node.name,
       onProgress: (int done, int total) {
         if (mounted) {
           setState(() {
@@ -2012,25 +2048,6 @@ class _StrategyPageState extends State<StrategyPage> {
       context.hasCardStyleProvider
           ? context.resolvedCardStyle(scope: scope, slotId: slotId)
           : null;
-
-  /// Pool-row shell: SkyCard appearance when styled, legacy
-  /// muted inner card otherwise; same inner padding either way.
-  Widget _poolShell(ResolvedCardStyle? style, Widget child) {
-    const EdgeInsets padding = EdgeInsets.fromLTRB(
-        AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14);
-    if (style == null) {
-      return Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          color: context.palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          border: Border.all(color: context.palette.border),
-        ),
-        child: child,
-      );
-    }
-    return SkyCard(style: style, contentPadding: padding, child: child);
-  }
 
   Widget _cardHeader(String title, {Widget? trailing}) {
     return Row(
@@ -4992,70 +5009,73 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// One single-node exit as the standard card （代理 → 出口
+  /// 单一同一模板）: node name + 调色板 + 展开文字， 单一/手动
+  /// attribute badges, 当前 / 成员 / 延迟 / 测速 summary with
+  /// the real measured latency, bottom 测速 primary action.
   Widget _singleExitRow(FlowPolicy policy) {
     final ProxyNode? node = _engine.nodes
         .where((ProxyNode n) => n.id == policy.directNodeId)
         .firstOrNull;
-    final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.proxy, 'proxy.single.${policy.id}');
     final bool expanded = _expandedSingles.contains(policy.id);
-    final Widget header = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        PoolCardHeader.fromFields(
-          fields: PoolCardFields.forSingle(
-            context,
-            nodeName: node?.name ?? policy.directNodeId ?? '单一节点',
-            policyName: policy.name,
-            policyEnabled: policy.enabled,
-            regionCode: node?.region ?? '',
-            latencyText: '—',
-            latencyColor: context.palette.textMuted,
-          ),
-          style: style,
-          trailing: CardStyleEntryButton(
-            slotId: 'proxy.single.${policy.id}',
-            slotLabel: node?.name ?? policy.name,
-            scope: CardStyleScope.proxy,
-            compact: true,
-          ),
-          expanded: expanded,
-          onTap: () => setState(() => expanded
-              ? _expandedSingles.remove(policy.id)
-              : _expandedSingles.add(policy.id)),
-        ),
-        if (expanded) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            '单一节点出口：规则「${policy.name}」固定走此节点，不建池；'
-            '在代理页「出口 → 单一」可换节点或改回专属/共用。',
-            style: AppText.of(context).caption(),
-          ),
-        ],
-      ],
-    );
+    final int? latencyMs =
+        node == null ? null : widget.controller?.latencyOf(node.id)?.latencyMs;
     return Opacity(
       opacity: policy.enabled ? 1 : 0.55,
-      child: style == null
-          ? Container(
-              padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
-              decoration: BoxDecoration(
-                color: context.palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(AppRadius.innerCard),
-                border: Border.all(color: context.palette.border),
+      child: PoolStandardCard(
+        key: ValueKey<String>('strategy-single-${policy.id}'),
+        kind: ProxyCardKind.single,
+        id: policy.id,
+        fields: PoolCardFields.forSingle(
+          context,
+          nodeName: node?.name ?? policy.directNodeId ?? '单一节点',
+          policyName: policy.name,
+          policyEnabled: policy.enabled,
+          regionCode: node?.region ?? '',
+          latencyText: node == null
+              ? '无'
+              : (latencyMs != null && latencyMs > 0)
+                  ? '$latencyMs ms'
+                  : '未测速',
+          latencyColor: (latencyMs != null && latencyMs > 0)
+              ? context.palette.latencyColor(latencyMs)
+              : context.palette.textMuted,
+        ),
+        expanded: expanded,
+        onToggle: () => setState(() => expanded
+            ? _expandedSingles.remove(policy.id)
+            : _expandedSingles.add(policy.id)),
+        primaryAction: widget.controller == null || node == null
+            ? null
+            : ProxyCardPrimaryAction(
+                label: _poolSpeedTesting ? '测速中' : '测速',
+                icon: Icons.bolt_outlined,
+                enabled: !_poolSpeedTesting,
+                busy: _poolSpeedTesting,
+                onTap: () => _speedTestSingleNode(node),
               ),
-              child: header,
-            )
-          : SkyCard(
-              style: style,
-              contentPadding: const EdgeInsets.fromLTRB(
-                  AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
-              child: header,
-            ),
+        content: Text(
+          '单一节点出口：规则「${policy.name}」固定走此节点，不建池；'
+          '在代理页「出口 → 单一」可换节点或改回专属/共用。',
+          style: AppText.of(context).caption(),
+        ),
+        actions: Text(
+          context.pick('暂无额外操作，测速在底部。',
+              'No extra actions; speed test is in the bottom bar.'),
+          style: AppText.of(context).caption(),
+        ),
+      ),
     );
   }
 
+  /// One exit pool as the standard pool card （首页 / 代理 →
+  /// 出口同一模板、同一槽位）: pool name + 调色板 + 展开文字，
+  /// attribute badges, 当前 / 成员 / 测速 summary, expanded
+  /// 信息 / 内容 / 操作， bottom bar 测速 (primary) with 编辑 /
+  /// 设为默认出口 allocated right-to-left. The 内容 panel is
+  /// embedded, so it repeats neither the summary (no current
+  /// banner), the scope note (stated once in the panel) nor
+  /// the bottom actions.
   Widget _poolRow(_Pool pool) {
     final ExitPool? model = _profile.poolById(pool.id);
     final bool inactive = model != null && _profile.isPoolInactive(model);
@@ -5079,148 +5099,167 @@ class _StrategyPageState extends State<StrategyPage> {
       CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
       _ => '当前 ${current!.node!.name}',
     };
-    final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.proxy, 'proxy.pool.${pool.id}');
+    final PoolCardFields fields = model == null
+        ? PoolCardFields(
+            name: pool.name,
+            modeLabel: poolModeBadgeLabel(context, selector),
+            modeColor: poolModeColor(context, selector),
+            currentLabel: currentLabel,
+            metaLine: '${candidates.length}节点 · 健康 0',
+            timingLine: '',
+            regionCode: current?.node?.region ?? '',
+            latencyText: '无',
+            latencyColor: context.palette.textMuted,
+          )
+        : PoolCardFields.forPool(
+            context,
+            pool: model,
+            profile: _profile,
+            currentBasisLabel:
+                current?.node == null ? null : current!.basisLabel,
+            currentName: switch (current?.basis) {
+              CurrentExitBasis.direct => '直连',
+              CurrentExitBasis.reject => '拦截',
+              CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
+              _ => current!.node!.name,
+            },
+            memberCount: candidates.length,
+            healthyCount: candidates
+                .where((ProxyNode n) =>
+                    latencyScore(
+                        widget.controller?.latencyOf(n.id)?.latencyMs) >=
+                    70)
+                .length,
+            excludedCount: excludedIds.length,
+            timingLine: inactive
+                ? (_profile.isUnusedPool(model) ? '未被使用 · 不测速' : '规则已关闭 · 不测速')
+                : () {
+                    final timing = _engine.poolProbeTiming(model);
+                    return poolTimingLine(
+                      lastProbeAt: timing.lastProbeAt,
+                      nextProbeAt: timing.nextProbeAt,
+                      lastAttemptAt: timing.lastAttemptAt,
+                      lastAttemptAllFailed: timing.lastAttemptAllFailed,
+                      connected: _engine.connected,
+                      manual: selector == SelectorType.manual,
+                      chain: model.isChain,
+                      manualFailoverEnabled: _engine.manualFailoverEnabled,
+                      compact: true,
+                      probing: _poolSpeedTesting,
+                    );
+                  }(),
+            regionCode: current?.node?.region ?? '',
+            latencyText: () {
+              final int? ms = current?.node == null
+                  ? null
+                  : widget.controller?.latencyOf(current!.node!.id)?.latencyMs;
+              return current?.node == null
+                  ? '无'
+                  : (ms != null && ms > 0)
+                      ? '$ms ms'
+                      : '未测速';
+            }(),
+            latencyColor: () {
+              final int? ms = current?.node == null
+                  ? null
+                  : widget.controller?.latencyOf(current!.node!.id)?.latencyMs;
+              return (ms != null && ms > 0)
+                  ? context.palette.latencyColor(ms)
+                  : context.palette.textMuted;
+            }(),
+          );
+    // Member view-models are built on expand / on speed tap,
+    // not for every folded pool row on every rebuild.
+    (ExitGroup, List<ExitNode>) groupAndNodes() {
+      final List<ExitNode> nodes = <ExitNode>[
+        for (final ProxyNode n in _engine.nodes)
+          exitNodeOf(
+            n,
+            sourceName: widget.sourceNameOf?.call(n) ??
+                (n.subscriptionId == null ? '手动添加' : '订阅节点'),
+            latency: widget.controller?.latencyOf(n.id),
+          ),
+      ];
+      final ExitGroup group = exitGroupForPool(
+        pool: model!,
+        members: members,
+        candidates: candidates,
+        selectedNodeId: selectedNodeId,
+        ruleCount: refCount,
+        policiesEnabled: refCount == 0
+            ? null
+            : _profile.policies
+                .where((p) => p.poolId == pool.id)
+                .any((p) => p.enabled),
+        purpose: '策略出口池',
+      );
+      return (group, nodes);
+    }
+
+    final bool isDefault = model != null && poolIsDefaultExit(_profile, model);
     return Opacity(
       opacity: inactive ? 0.55 : 1,
-      child: _poolShell(
-        style,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            // Same factory / fields / badge row as 首页 and
-            // 代理 → 出口 for the same pool.
-            PoolCardHeader.fromFields(
-              fields: model == null
-                  ? PoolCardFields(
-                      name: pool.name,
-                      modeLabel: poolModeBadgeLabel(context, selector),
-                      modeColor: poolModeColor(context, selector),
-                      currentLabel: currentLabel,
-                      metaLine: '${candidates.length}节点 · 健康 0',
-                      timingLine: '',
-                      regionCode: current?.node?.region ?? '',
-                      latencyText: '无',
-                      latencyColor: context.palette.textMuted,
-                    )
-                  : PoolCardFields.forPool(
-                      context,
-                      pool: model,
-                      profile: _profile,
-                      currentBasisLabel:
-                          current?.node == null ? null : current!.basisLabel,
-                      currentName: switch (current?.basis) {
-                        CurrentExitBasis.direct => '直连',
-                        CurrentExitBasis.reject => '拦截',
-                        CurrentExitBasis.none ||
-                        null =>
-                          members.isEmpty ? '暂无节点' : '未选',
-                        _ => current!.node!.name,
-                      },
-                      memberCount: candidates.length,
-                      healthyCount: candidates
-                          .where((ProxyNode n) =>
-                              latencyScore(widget.controller
-                                  ?.latencyOf(n.id)
-                                  ?.latencyMs) >=
-                              70)
-                          .length,
-                      excludedCount: excludedIds.length,
-                      timingLine: inactive
-                          ? '规则已关闭 · 不测速'
-                          : () {
-                              final timing = _engine.poolProbeTiming(model);
-                              return poolTimingLine(
-                                lastProbeAt: timing.lastProbeAt,
-                                nextProbeAt: timing.nextProbeAt,
-                                lastAttemptAt: timing.lastAttemptAt,
-                                lastAttemptAllFailed:
-                                    timing.lastAttemptAllFailed,
-                                connected: _engine.connected,
-                                manual: selector == SelectorType.manual,
-                                chain: model.isChain,
-                                manualFailoverEnabled:
-                                    _engine.manualFailoverEnabled,
-                                compact: true,
-                                probing: _poolSpeedTesting,
-                              );
-                            }(),
-                      regionCode: current?.node?.region ?? '',
-                      latencyText: () {
-                        final int? ms = current?.node == null
-                            ? null
-                            : widget.controller
-                                ?.latencyOf(current!.node!.id)
-                                ?.latencyMs;
-                        return current?.node == null
-                            ? '无'
-                            : (ms != null && ms > 0)
-                                ? '$ms ms'
-                                : '未测速';
-                      }(),
-                      latencyColor: () {
-                        final int? ms = current?.node == null
-                            ? null
-                            : widget.controller
-                                ?.latencyOf(current!.node!.id)
-                                ?.latencyMs;
-                        return (ms != null && ms > 0)
-                            ? context.palette.latencyColor(ms)
-                            : context.palette.textMuted;
-                      }(),
-                    ),
-              style: style,
-              trailing: CardStyleEntryButton(
-                slotId: 'proxy.pool.${pool.id}',
-                slotLabel: pool.name,
-                scope: CardStyleScope.proxy,
-                compact: true,
+      child: PoolStandardCard(
+        key: ValueKey<String>('strategy-pool-${pool.id}'),
+        kind: ProxyCardKind.pool,
+        id: pool.id,
+        fields: fields,
+        expanded: pool.expanded,
+        onToggle: () => setState(() {
+          if (pool.expanded) {
+            _expandedPools.remove(pool.id);
+          } else {
+            _expandedPools.add(pool.id);
+          }
+        }),
+        primaryAction: widget.controller == null || model == null
+            ? null
+            : ProxyCardPrimaryAction(
+                label: _poolSpeedTesting ? '测速中' : '测速',
+                icon: Icons.bolt_outlined,
+                enabled: !_poolSpeedTesting,
+                busy: _poolSpeedTesting,
+                onTap: () {
+                  final (ExitGroup group, List<ExitNode> nodes) =
+                      groupAndNodes();
+                  _speedTestPool(group, nodes);
+                },
               ),
-              expanded: pool.expanded,
-              onTap: () => setState(() {
-                if (pool.expanded) {
-                  _expandedPools.remove(pool.id);
-                } else {
-                  _expandedPools.add(pool.id);
-                }
-              }),
-            ),
-            if (pool.expanded && model != null) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              Text(
-                poolScopeNote(context, model),
-                style: AppText.of(context).caption(),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              // The one expanded-pool surface, shared verbatim with
-              // 代理 → 分组 (same panel widget, same pool truth):
-              // mode segmented + 高级， edit / speed capsules,
-              // enable-policy switch, member search / sort /
-              // favorite pinning / rich rows / paging.
-              Builder(
-                builder: (BuildContext context) {
-                  final List<ExitNode> nodes = <ExitNode>[
-                    for (final ProxyNode n in _engine.nodes)
-                      exitNodeOf(
-                        n,
-                        sourceName: widget.sourceNameOf?.call(n) ??
-                            (n.subscriptionId == null ? '手动添加' : '订阅节点'),
-                        latency: widget.controller?.latencyOf(n.id),
+        extraActions: <Widget>[
+          PoolBottomAction(
+            icon: Icons.edit_outlined,
+            // Chain pools: the editor sheet only renames and
+            // preserves hop order here, so keep the honest
+            // 编辑出口池 label (hop order shows in the panel).
+            label: '编辑出口池',
+            onTap: () => _editPool(pool),
+          ),
+          if (model != null && poolCanSetDefaultExit(model))
+            PoolBottomAction(
+              icon: isDefault
+                  ? Icons.check_circle_outline
+                  : Icons.outlined_flag_outlined,
+              label: isDefault ? '已是默认出口' : '设为默认出口',
+              onTap: isDefault
+                  ? null
+                  : () => setPoolAsDefaultExit(
+                        context,
+                        engine: _engine,
+                        pool: model,
+                        connected: _engine.connected,
                       ),
-                  ];
-                  final ExitGroup group = exitGroupForPool(
-                    pool: model,
-                    members: members,
-                    candidates: candidates,
-                    selectedNodeId: selectedNodeId,
-                    ruleCount: refCount,
-                    policiesEnabled: refCount == 0
-                        ? null
-                        : _profile.policies
-                            .where((p) => p.poolId == pool.id)
-                            .any((p) => p.enabled),
-                    purpose: '策略出口池',
-                  );
+            ),
+        ],
+        content: model == null
+            ? Text(
+                context.pick('出口池已不存在，编辑可重新创建。',
+                    'This pool no longer exists; edit to recreate it.'),
+                style: AppText.of(context).caption(),
+              )
+            : Builder(
+                builder: (BuildContext context) {
+                  final (ExitGroup group, List<ExitNode> nodes) =
+                      groupAndNodes();
                   return PoolExpansionPanel(
                     key: ValueKey<String>('pool-panel-${pool.id}'),
                     group: group,
@@ -5229,9 +5268,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     connected: _engine.connected,
                     controller: widget.controller,
                     engine: _engine,
-                    // Chain pools: the editor sheet only renames and
-                    // preserves hop order here, so keep the honest
-                    // 编辑出口池 label (hop order shows in the panel).
+                    embeddedInStandardCard: true,
                     editLabel: group.isChain ? '编辑出口池' : null,
                     onEditPool: () => _editPool(pool),
                     onSpeedTestGroup: widget.controller == null
@@ -5242,8 +5279,10 @@ class _StrategyPageState extends State<StrategyPage> {
                   );
                 },
               ),
-            ],
-          ],
+        actions: Text(
+          context.pick('暂无额外操作，编辑与测速在底部。',
+              'No extra actions; edit and speed test are in the bottom bar.'),
+          style: AppText.of(context).caption(),
         ),
       ),
     );

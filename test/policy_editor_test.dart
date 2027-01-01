@@ -237,7 +237,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(jpCard);
     await tester.pump(const Duration(milliseconds: 400));
-    final Finder edit = find.text('编辑出口池').last;
+    // Bottom-bar edit on the 日本 card itself (every pool card
+    // carries one now, folded and expanded).
+    final Finder edit = find.descendant(
+      of: find.byKey(const ValueKey<String>('strategy-pool-pool-jp')),
+      matching: find.text('编辑出口池'),
+    );
     await tester.scrollUntilVisible(edit, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));

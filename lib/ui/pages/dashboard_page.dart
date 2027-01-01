@@ -32,6 +32,7 @@ import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/proxy_card_standard.dart';
 import '../widgets/scene_switch_residue.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
@@ -3891,6 +3892,15 @@ class _DashboardPageState extends State<DashboardPage>
     return (node: current.node, basis: basis);
   }
 
+  /// Default-exit card: the same pool card every other exit
+  /// uses — the pool name titles the card (same object, same
+  /// title as 代理 / 策略）, 默认出口 rides the attribute row
+  /// (replacing the 兜底 badge, never both), and the summary
+  /// is the standard 当前 / 成员 / 测速 field set. The home
+  /// card keeps its own appearance slot (home.exit), drag /
+  /// remove entries and collapsed-style choice; expanded, the
+  /// standard 信息 / 内容 / 操作 sections carry the latency /
+  /// detail, the mode segment and the speed-test caliber.
   Widget _exitStackCard(BuildContext context,
       {Widget? dragHandle, Widget? removeAction}) {
     final List<ExitPool> pools = engine.profile.pools;
@@ -3899,122 +3909,154 @@ class _DashboardPageState extends State<DashboardPage>
         pool == null ? const <ProxyNode>[] : engine.poolMembers(pool);
     final ({ProxyNode? node, String basis}) current =
         pool == null ? (node: null, basis: '') : _currentExitOf(pool, members);
-    // This home card's own slot (home.exit): 主题 restyles only
-    // this card; the pool card on the proxy page keeps its
-    // pool.<id> slot.
+    final PoolCardFields? fields = pool == null
+        ? null
+        : _defaultPoolFields(context, pool, members, current.node);
+    final bool isDefault =
+        pool != null && engine.profile.isDefaultExitPool(pool.id);
+    // 默认出口语义作属性：兜底徽标换成默认出口（同一事实只说
+    // 一次）；final-direct 时默认是直连，徽标如实说默认直连，
+    // 池本身仍以池名标题。
+    final List<CardBadge> badges = fields == null
+        ? const <CardBadge>[]
+        : <CardBadge>[
+            if (isDefault)
+              CardBadge(
+                  context.pick('默认出口', 'Default exit'), context.palette.warning)
+            else if (engine.profile.finalDirect)
+              CardBadge(context.pick('默认直连', 'Default direct'),
+                  context.palette.success),
+            for (final CardBadge badge in fields.badges)
+              if (badge.label != context.pick('兜底', 'Fallback')) badge,
+          ];
     final ResolvedCardStyle style = context.resolvedCardStyle(
         scope: CardStyleScope.home, slotId: HomeCards.slotId(HomeCards.exit));
     final HomeCardCollapsedStyle collapsedStyle =
         widget.controller.homeCardCollapsedStyle(HomeCards.exit);
     final HomeCardExpandedStyle expandedStyle =
         widget.controller.homeCardExpandedStyle(HomeCards.exit);
+    final bool tiles = collapsedStyle == HomeCardCollapsedStyle.tiles;
+    final bool canPickNode =
+        pool != null && members.isNotEmpty && !pool.isChain;
+    final Widget card = SkyCard(
+      key: const ValueKey<String>('home-exit-card'),
+      style: style,
+      ignoreFixedHeight: true,
+      collapsedSummary: const SizedBox.shrink(),
+      contentPadding: homeCardContentPadding(expandedStyle),
+      child: SkyCardTemplate(
+        // Tiles are a folded-only presentation of the same
+        // summary fields; the standard summary stays visible
+        // expanded like every pool card.
+        hideSummaryWhenExpanded: tiles,
+        title: fields?.name ?? context.tr('默认出口'),
+        leading: fields == null ? null : poolCardLeading(fields),
+        attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
+        foldKey: const ValueKey<String>('home-exit-fold'),
+        summary: fields == null
+            ? const <Widget>[]
+            : proxySummaryFieldWidgets(
+                context,
+                poolSummaryFields(context, fields, isPool: true),
+                keyPrefix: 'home-exit-summary',
+              ),
+        summaryWidget: tiles
+            ? HomeCardSummaryTiles(
+                key: const ValueKey<String>('home-exit-collapsed-tiles'),
+                // Same fields as the standard summary （当前 /
+                // 成员 / 测速） plus 当前延迟；类型/模式已在
+                // 属性行，不在小格里重复。
+                items: <(String, String)>[
+                  (
+                    context.pick('当前', 'Current'),
+                    fields == null
+                        ? context.pick('暂无默认出口', 'No default exit')
+                        : fields.currentLabel
+                            .replaceFirst('本池当前 ', '')
+                            .replaceFirst('当前 ', ''),
+                  ),
+                  (
+                    context.pick('成员', 'Members'),
+                    fields?.metaLine ?? '—',
+                  ),
+                  (
+                    context.pick('测速', 'Probed'),
+                    fields?.timingLine ?? '—',
+                  ),
+                  (
+                    context.pick('延迟', 'Latency'),
+                    fields?.latencyText ?? '—',
+                  ),
+                ],
+              )
+            : fields == null
+                ? Text(
+                    context.pick('暂无默认出口', 'No default exit'),
+                    style: AppText.of(context).bodySmall(),
+                  )
+                : null,
+        palette: _homeStyleButton(
+          context,
+          cardId: HomeCards.exit,
+          label: context.tr('默认出口'),
+          collapsedOptions: _genericCollapsedOptions(context),
+          collapsedId: collapsedStyle.name,
+          onCollapsedSelected: (String id) => widget.controller
+              .setHomeCardCollapsedStyle(
+                  HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
+          setCollapsed: widget.controller.setHomeExitCollapsed,
+        ),
+        expanded: !widget.controller.homeExitCollapsed,
+        onExpansionChanged: (bool expanded) =>
+            widget.controller.setHomeExitCollapsed(!expanded),
+        dragHandle: dragHandle,
+        primaryAction: dragHandle == null
+            ? FilledButton.tonal(
+                key: const ValueKey<String>('home-exit-speed-capsule'),
+                onPressed:
+                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+                child: Text(context.tr(_probing ? '测速中…' : '测速')),
+              )
+            : null,
+        extraActions: <Widget>[
+          if (dragHandle == null && canPickNode)
+            PoolBottomAction(
+              icon: Icons.swap_horiz_outlined,
+              label: '换节点',
+              onTap: () => _showPoolMemberPicker(context, pool),
+            ),
+        ],
+        removeAction: removeAction,
+        gap: style.railGap,
+        child: (pool == null || fields == null || widget.exits.isEmpty)
+            ? _emptyExit(context, expandable: pools.isNotEmpty)
+            : ProxyCardSections(
+                keyPrefix: 'home-exit-section',
+                info: PoolCardAttributeBadges(
+                  fields: fields,
+                  showTiming: false,
+                  showLatency: true,
+                ),
+                content: _exitModeSegment(context, pool),
+                // 测速主操作在底部条，这里只留口径说明。
+                actions: Text(
+                  context.pick('测速测全部节点，不只本池',
+                      'Speed test covers all nodes, not just this pool'),
+                  style: AppText.of(context).caption(),
+                ),
+              ),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        SkyCard(
-          key: const ValueKey<String>('home-exit-card'),
-          style: style,
-          ignoreFixedHeight: true,
-          // Template owns folding/summary; a non-null
-          // collapsedSummary keeps SkyCard off its
-          // AnimatedSize path (live summary content
-          // mutating during AnimatedSize layout throws).
-          collapsedSummary: const SizedBox.shrink(),
-          contentPadding: homeCardContentPadding(expandedStyle),
-          child: SkyCardTemplate(
-            hideSummaryWhenExpanded: true,
-            title: context.tr('默认出口'),
-            foldKey: const ValueKey<String>('home-exit-fold'),
-            summaryWidget: collapsedStyle == HomeCardCollapsedStyle.tiles
-                ? HomeCardSummaryTiles(
-                    key: const ValueKey<String>('home-exit-collapsed-tiles'),
-                    // Pool field归属 类型 / 成员 / 模式 /
-                    // 测速，与代理页池卡同一口径；池名与
-                    // 当前节点在单行样式与展开内容里。
-                    items: <(String, String)>[
-                      (
-                        context.pick('类型', 'Type'),
-                        pool == null
-                            ? context.pick('暂无默认出口', 'No default exit')
-                            : pool.isDedicatedPool
-                                ? context.pick('专属', 'Dedicated')
-                                : context.pick('共用', 'Shared'),
-                      ),
-                      (
-                        context.pick('成员', 'Members'),
-                        '${members.length}',
-                      ),
-                      (
-                        context.pick('模式', 'Mode'),
-                        pool == null
-                            ? '—'
-                            : pool.isChain
-                                ? context.pick('代理链', 'Chain')
-                                : context.tr(_selectorLabel(pool.selectorType)),
-                      ),
-                      (
-                        context.pick('测速', 'Probed'),
-                        pool == null ? '—' : _timingLine(pool, current.node),
-                      ),
-                    ],
-                  )
-                : Text(
-                    pool == null
-                        ? context.pick('暂无默认出口', 'No default exit')
-                        : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
-                    style: AppText.of(context).bodySmall(),
-                  ),
-            palette: _homeStyleButton(
-              context,
-              cardId: HomeCards.exit,
-              label: context.tr('默认出口'),
-              collapsedOptions: _genericCollapsedOptions(context),
-              collapsedId: collapsedStyle.name,
-              onCollapsedSelected: (String id) => widget.controller
-                  .setHomeCardCollapsedStyle(
-                      HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
-              setCollapsed: widget.controller.setHomeExitCollapsed,
-            ),
-            expanded: !widget.controller.homeExitCollapsed,
-            onExpansionChanged: (bool expanded) =>
-                widget.controller.setHomeExitCollapsed(!expanded),
-            dragHandle: dragHandle,
-            primaryAction: dragHandle == null
-                ? FilledButton.tonal(
-                    key: const ValueKey<String>('home-exit-speed-capsule'),
-                    onPressed: widget.exits.isEmpty
-                        ? null
-                        : () => _showSpeedTest(context),
-                    child: Text(context.tr(_probing ? '测速中…' : '测速')),
-                  )
-                : null,
-            removeAction: removeAction,
-            gap: style.railGap,
-            child: (pool == null || widget.exits.isEmpty)
-                ? _emptyExit(context, expandable: pools.isNotEmpty)
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      _exitModeSegment(context, pool),
-                      SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-                      _currentExitInfo(
-                        context,
-                        pool,
-                        members,
-                        current.node,
-                        embedded: true,
-                      ),
-                      SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-                      // 测速主操作在功能区，这里只留口径说明。
-                      Text(
-                        context.pick('测速测全部节点，不只本池',
-                            'Speed test covers all nodes, not just this pool'),
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
-                  ),
+        if (pool == null)
+          card
+        else
+          KeyedSubtree(
+            key: ValueKey<String>('exit-default-pool-${pool.id}'),
+            child: card,
           ),
-        ),
       ],
     );
   }
@@ -4296,21 +4338,16 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// The default exit as the same pool card every other exit
-  /// uses （首页其他路线 / 代理 → 出口）: full width, unified
-  /// [PoolCardFields] （池名 / 模式 / 专属·共用 / 本池当前 /
-  /// 成员·健康 / 测速 / 延迟）, no card-style edit entry.
-  /// Tap picks another node (the shared picker); the pool's
-  /// role, the node's region · protocol and how the current
-  /// node was determined ride the meta slot, so no field the
-  /// old bespoke row showed is lost.
-  Widget _currentExitInfo(
+  /// Unified fields for the default-exit pool — the same
+  /// [PoolCardFields.forPool] set the proxy / strategy pool
+  /// card for this pool shows （池名 / 属性 / 本池当前 /
+  /// 成员·健康 / 测速 / 延迟）.
+  PoolCardFields _defaultPoolFields(
     BuildContext context,
     ExitPool pool,
     List<ProxyNode> members,
-    ProxyNode? node, {
-    bool embedded = false,
-  }) {
+    ProxyNode? node,
+  ) {
     final Map<String, int?> latencies = _latencyMs;
     final bool measured = node != null && latencies.containsKey(node.id);
     final int? latencyMs = node == null ? null : latencies[node.id];
@@ -4331,7 +4368,6 @@ class _DashboardPageState extends State<DashboardPage>
       final ExitNode? exit = exitById[n.id];
       return exit != null && exit.latencyMs > 0 && exit.score >= 70;
     }).length;
-    final bool tappable = members.isNotEmpty && !pool.isChain;
     final String currentName = pool.isChain
         ? (node == null
             ? '代理链不可用（有失效跳）'
@@ -4344,52 +4380,29 @@ class _DashboardPageState extends State<DashboardPage>
               CurrentExitBasis.reject => '拦截',
               _ => '无',
             };
-    final ResolvedCardStyle? style = context.hasCardStyleProvider
-        ? context.resolvedCardStyle(
-            scope: CardStyleScope.proxy, slotId: 'proxy.pool.${pool.id}')
-        : null;
-    final Widget header = PoolCardHeader.fromFields(
-      fields: PoolCardFields.forPool(
-        context,
-        pool: pool,
-        currentName: currentName,
-        chainLabel: pool.isChain,
-        memberCount: engine.poolCandidates(pool).length,
-        healthyCount: healthy,
-        excludedCount: pool.excludedNodeIds.length,
-        profile: engine.profile,
-        currentBasisLabel:
-            node == null ? null : engine.currentExitOf(pool).basisLabel,
-        currentDetailParts: <String>[
-          if (node == null)
-            pool.isChain
-                ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
-                : members.isEmpty
-                    ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
-                    : '还没有测速结果，连接后内核会选出当前节点'
-        ],
-        timingLine: _timingLine(pool, node),
-        regionCode: node?.region ?? '',
-        latencyText: latencyLabel,
-        latencyColor: latencyColor,
-      ),
-      style: style,
-      // No trailing: home cards carry no edit entry; the
-      // card style is edited on the exit page for the
-      // same slot.
-      showChevron: tappable,
-      onTap: tappable ? () => _showPoolMemberPicker(context, pool) : null,
-    );
-    if (embedded) {
-      return KeyedSubtree(
-        key: ValueKey<String>('exit-default-pool-${pool.id}'),
-        child: header,
-      );
-    }
-    return _exitCardShell(
-      key: ValueKey<String>('exit-default-pool-${pool.id}'),
-      style: style,
-      child: header,
+    return PoolCardFields.forPool(
+      context,
+      pool: pool,
+      currentName: currentName,
+      chainLabel: pool.isChain,
+      memberCount: engine.poolCandidates(pool).length,
+      healthyCount: healthy,
+      excludedCount: pool.excludedNodeIds.length,
+      profile: engine.profile,
+      currentBasisLabel:
+          node == null ? null : engine.currentExitOf(pool).basisLabel,
+      currentDetailParts: <String>[
+        if (node == null)
+          pool.isChain
+              ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
+              : members.isEmpty
+                  ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
+                  : '还没有测速结果，连接后内核会选出当前节点'
+      ],
+      timingLine: _timingLine(pool, node),
+      regionCode: node?.region ?? '',
+      latencyText: latencyLabel,
+      latencyColor: latencyColor,
     );
   }
 
@@ -4559,7 +4572,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// Rule-pinned / direct route card in the exact pool-card
   /// format: same full-width shell, title size, badge chip,
   /// current-node line, full-width detail line and latency
-  /// column as [PoolCardHeader] — the home exit list is one
+  /// column as the pool card — the home exit list is one
   /// card size with one field layout, whatever the route
   /// kind. Colour lives in the icon tile and badge only.
   Widget _routeTile(
@@ -4905,8 +4918,10 @@ class _DashboardPageState extends State<DashboardPage>
     SelectorType? draftSelector,
     void Function(SelectorType type, String? selectedNodeId)?
         onDraftModeChanged,
+    bool embeddedInStandardCard = false,
   }) {
     return PoolExpansionPanel(
+      embeddedInStandardCard: embeddedInStandardCard,
       key: ValueKey<String>('pool-panel-${pool.id}'),
       group: draftSelector == null
           ? _poolGroup(pool)
@@ -4937,9 +4952,12 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// One other pool, rendered exactly as 代理 → 分组 renders
-  /// it: same white card, same PoolCardHeader (not compact),
-  /// tap expands the same PoolExpansionPanel in place.
+  /// One other pool as the standard pool card （代理 → 出口
+  /// 同一模板）: pool name + 调色板 + 展开文字， attribute
+  /// badges, 当前 / 成员 / 测速 summary, expanded 信息 / 内容
+  /// / 操作， bottom bar 测速 (primary) with 编辑 / 设为默认
+  /// 出口 allocated right-to-left. The 内容 panel is embedded,
+  /// so it repeats neither the summary nor the bottom actions.
   Widget _routeRow(BuildContext context, ExitPool pool) {
     final List<ProxyNode> members = engine.poolMembers(pool);
     final List<ProxyNode> candidates = engine.poolCandidates(pool);
@@ -4958,85 +4976,100 @@ class _DashboardPageState extends State<DashboardPage>
         pool.selectorType == SelectorType.manual
             ? engine.latestManualFailoverForPool(pool.id)
             : null;
-    final ResolvedCardStyle? style = context.hasCardStyleProvider
-        ? context.resolvedCardStyle(
-            scope: CardStyleScope.proxy, slotId: 'proxy.pool.${pool.id}')
-        : null;
-    final Widget body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        // Unified fields via the one factory, and no trailing
-        // edit entry: home cards are display + expand only,
-        // the card style is edited on the exit page.
-        PoolCardHeader.fromFields(
-          fields: PoolCardFields.forPool(
-            context,
-            pool: pool,
-            currentName: pool.isChain
-                ? (node == null
-                    ? '代理链不可用（有失效跳）'
-                    : pool.chainNodeIds
-                        .map((String id) => exitById[id]?.name ?? '失效跳')
-                        .join(' → '))
-                : node?.name ??
-                    switch (current.basis) {
-                      CurrentExitBasis.direct => '直连',
-                      CurrentExitBasis.reject => '拦截',
-                      _ => '无',
-                    },
-            chainLabel: pool.isChain,
-            memberCount: candidates.length,
-            healthyCount: healthy,
-            excludedCount: pool.excludedNodeIds.length,
-            profile: engine.profile,
-            currentBasisLabel: node == null ? null : current.basisLabel,
-            timingLine: engine.profile.isUnusedPool(pool)
-                ? context.pick('未被使用 · 不测速', 'Unused · not probed')
-                : poolTimingLine(
-                    lastProbeAt: timing.lastProbeAt,
-                    nextProbeAt: timing.nextProbeAt,
-                    lastAttemptAt: timing.lastAttemptAt,
-                    lastAttemptAllFailed: timing.lastAttemptAllFailed,
-                    connected: connected,
-                    manual: pool.selectorType == SelectorType.manual,
-                    chain: pool.isChain,
-                    manualFailoverEnabled:
-                        widget.controller.settings.manualFailoverEnabled,
-                    compact: true,
-                    probing: _poolSpeedTestingId == pool.id,
-                  ),
-            regionCode: node?.region ?? '',
-            latencyText: exitById[node?.id]?.latencyLabel ?? '无',
-            latencyColor: node == null ||
-                    (exitById[node.id]?.latencyMs ?? 0) <= 0
-                ? context.palette.textMuted
-                : context.palette.latencyColor(exitById[node.id]!.latencyMs),
-          ),
-          style: style,
-          expanded: expanded,
-          onTap: () => setState(() => expanded
-              ? _expandedRoutePools.remove(pool.id)
-              : _expandedRoutePools.add(pool.id)),
-        ),
-        if (failoverEvent != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            failoverEvent.describe(english: context.l10n.isEnglish),
-            style: AppText.of(context).caption(),
-          ),
-        ],
-        if (expanded) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          _poolPanel(pool),
-        ],
-      ],
-    );
+    final bool speedTesting = _poolSpeedTestingId == pool.id;
+    final bool isDefault = poolIsDefaultExit(engine.profile, pool);
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: _exitCardShell(
+      child: PoolStandardCard(
         key: ValueKey<String>('exit-route-pool-${pool.id}'),
-        style: style,
-        child: body,
+        kind: ProxyCardKind.pool,
+        id: pool.id,
+        fields: PoolCardFields.forPool(
+          context,
+          pool: pool,
+          currentName: pool.isChain
+              ? (node == null
+                  ? '代理链不可用（有失效跳）'
+                  : pool.chainNodeIds
+                      .map((String id) => exitById[id]?.name ?? '失效跳')
+                      .join(' → '))
+              : node?.name ??
+                  switch (current.basis) {
+                    CurrentExitBasis.direct => '直连',
+                    CurrentExitBasis.reject => '拦截',
+                    _ => '无',
+                  },
+          chainLabel: pool.isChain,
+          memberCount: candidates.length,
+          healthyCount: healthy,
+          excludedCount: pool.excludedNodeIds.length,
+          profile: engine.profile,
+          currentBasisLabel: node == null ? null : current.basisLabel,
+          timingLine: engine.profile.isUnusedPool(pool)
+              ? context.pick('未被使用 · 不测速', 'Unused · not probed')
+              : poolTimingLine(
+                  lastProbeAt: timing.lastProbeAt,
+                  nextProbeAt: timing.nextProbeAt,
+                  lastAttemptAt: timing.lastAttemptAt,
+                  lastAttemptAllFailed: timing.lastAttemptAllFailed,
+                  connected: connected,
+                  manual: pool.selectorType == SelectorType.manual,
+                  chain: pool.isChain,
+                  manualFailoverEnabled:
+                      widget.controller.settings.manualFailoverEnabled,
+                  compact: true,
+                  probing: speedTesting,
+                ),
+          regionCode: node?.region ?? '',
+          latencyText: exitById[node?.id]?.latencyLabel ?? '无',
+          latencyColor: node == null || (exitById[node.id]?.latencyMs ?? 0) <= 0
+              ? context.palette.textMuted
+              : context.palette.latencyColor(exitById[node.id]!.latencyMs),
+        ),
+        expanded: expanded,
+        onToggle: () => setState(() => expanded
+            ? _expandedRoutePools.remove(pool.id)
+            : _expandedRoutePools.add(pool.id)),
+        primaryAction: ProxyCardPrimaryAction(
+          label: speedTesting ? '测速中' : '测速',
+          icon: Icons.bolt_outlined,
+          enabled: !speedTesting,
+          busy: speedTesting,
+          onTap: () => _speedTestPool(pool),
+        ),
+        extraActions: <Widget>[
+          PoolBottomAction(
+            icon: Icons.edit_outlined,
+            label: pool.isChain ? '编辑代理链' : '编辑出口池',
+            onTap: () => _editPool(pool),
+          ),
+          if (poolCanSetDefaultExit(pool))
+            PoolBottomAction(
+              icon: isDefault
+                  ? Icons.check_circle_outline
+                  : Icons.outlined_flag_outlined,
+              label: isDefault ? '已是默认出口' : '设为默认出口',
+              onTap: isDefault
+                  ? null
+                  : () => setPoolAsDefaultExit(
+                        context,
+                        engine: engine,
+                        pool: pool,
+                        connected: connected,
+                      ),
+            ),
+        ],
+        content: _poolPanel(pool, embeddedInStandardCard: true),
+        actions: failoverEvent != null
+            ? Text(
+                failoverEvent.describe(english: context.l10n.isEnglish),
+                style: AppText.of(context).caption(),
+              )
+            : Text(
+                context.pick('暂无额外操作，编辑与测速在底部。',
+                    'No extra actions; edit and speed test are in the bottom bar.'),
+                style: AppText.of(context).caption(),
+              ),
       ),
     );
   }

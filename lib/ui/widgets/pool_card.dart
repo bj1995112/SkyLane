@@ -7,6 +7,7 @@ import 'card_system.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'manual_failover_switch.dart';
+import 'proxy_card_standard.dart';
 
 /// Short mode label for pool card headers everywhere （代理 /
 /// 策略 / 首页同一套）: 自动 / 智能 / 手动 / 故障转移 / 负载均衡.
@@ -405,6 +406,22 @@ class PoolCardFields {
     final Color modeColor = pool.isChain
         ? AppColors.accentViolet
         : poolModeColor(context, pool.selectorType);
+    final bool unused = profile?.isUnusedPool(pool) ?? false;
+    // 状态只说一次：未被使用已在属性行徽标里，测速字段只留
+    // 后果（不测速），不再把「未被使用 · 不测速」整句重复一遍
+    // （调用方传整句也在这里归一，首页/策略/代理同一口径）。
+    String shownTiming = timingLine.trim();
+    if (unused) {
+      for (final String prefix in const <String>['未被使用 · ', 'Unused · ']) {
+        if (shownTiming.startsWith(prefix)) {
+          shownTiming = shownTiming.substring(prefix.length);
+          break;
+        }
+      }
+      if (shownTiming == '未被使用' || shownTiming == 'Unused') {
+        shownTiming = context.pick('不测速', 'Not probed');
+      }
+    }
     return PoolCardFields(
       name: pool.name.trim().isEmpty
           ? context.pick('出口池', 'Exit pool')
@@ -415,7 +432,7 @@ class PoolCardFields {
       badges: <CardBadge>[
         if (fallback)
           CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
-        if (profile?.isUnusedPool(pool) ?? false)
+        if (unused)
           CardBadge(context.pick('未被使用', 'Unused'), context.palette.warning),
         if (pool.isDedicatedPool)
           CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet)
@@ -448,7 +465,7 @@ class PoolCardFields {
         for (final String part in currentDetailParts)
           if (part.isNotEmpty) part,
       ].join(' · '),
-      timingLine: timingLine,
+      timingLine: shownTiming,
       regionCode: regionCode,
       latencyText: latencyText,
       latencyColor: latencyColor,
@@ -507,9 +524,217 @@ class PoolCardFields {
   final Color latencyColor;
 }
 
-/// Unified pool card header: name owns the title row and
-/// wraps in full; attribute row fixed under the name at
-/// every width, folded or expanded.
+/// Region identity at the standard head's left: the current
+/// node's flag badge, or a route icon when there is no region
+/// (never a fake flag). One construction for 首页 / 策略 /
+/// 代理同一对象.
+Widget poolCardLeading(PoolCardFields fields) {
+  if (fields.regionCode.isNotEmpty) {
+    return RegionBadge(code: fields.regionCode, size: AppSpacing.iconTile);
+  }
+  return Container(
+    width: AppSpacing.iconTile,
+    height: AppSpacing.iconTile,
+    decoration: BoxDecoration(
+      color: fields.modeColor.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(AppRadius.iconTile),
+    ),
+    child: Icon(Icons.route_outlined, size: 18, color: fields.modeColor),
+  );
+}
+
+/// Folded summary for a pool / single card: at most four real
+/// fields, status stated once. 类型（专属/共用/单一）与模式
+/// 在标题下属性行，摘要说当前 / 成员 / 测速（常显，不被延迟
+/// 顶掉）；池的当前延迟移展开信息，单一卡摘要带延迟四字段。
+/// The 当前 label already names the field, so the value drops
+/// its 本池当前 prefix (and the flag the region badge shows).
+List<ProxySummaryField> poolSummaryFields(
+  BuildContext context,
+  PoolCardFields fields, {
+  required bool isPool,
+}) {
+  String current =
+      _currentLabelForDisplay(fields.currentLabel, fields.regionCode).trim();
+  if (current.startsWith('本池当前')) {
+    current = current.substring(4).trimLeft();
+  } else if (current.startsWith('当前')) {
+    current = current.substring(2).trimLeft();
+  } else if (current.startsWith('Pool:')) {
+    current = current.substring(5).trimLeft();
+  }
+  final String latency = fields.latencyText.trim();
+  final bool hasLatency =
+      latency.isNotEmpty && latency != '无' && latency != '—';
+  return <ProxySummaryField>[
+    ProxySummaryField(label: '当前', value: current),
+    ProxySummaryField(label: '成员', value: fields.metaLine),
+    if (!isPool && hasLatency)
+      ProxySummaryField(
+        label: '延迟',
+        child: Text(
+          fields.latencyText,
+          softWrap: false,
+          style: AppText.of(context).mono(
+              size: AppType.bodyCompact,
+              color: fields.latencyColor,
+              weight: FontWeight.w700),
+        ),
+      ),
+    ProxySummaryField(
+      label: '测速',
+      value: fields.timingLine.isEmpty ? '未测速' : fields.timingLine,
+    ),
+  ];
+}
+
+/// One bottom-bar action beside the primary action （编辑 /
+/// 设为默认出口 / 换节点…): same height as the primary
+/// button, outlined so the primary stays the one filled
+/// action. The template allocates these right-to-left from
+/// the bottom-right corner （更多最右下，其次移出、主操作，
+/// 再附加操作）, folded and expanded alike — never a second
+/// left-aligned capsule row inside the expanded content.
+class PoolBottomAction extends StatelessWidget {
+  const PoolBottomAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 16),
+      label: Text(context.tr(label)),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+}
+
+/// The one pool / single card on every surface （首页其他路线 /
+/// 策略出口池 / 代理出口）: [ProxyStandardCard] fed from the
+/// unified [PoolCardFields] — pool name as title, 调色板 +
+/// 展开文字 on the title row, attribute badges under the
+/// title, 当前 / 成员 / 测速 summary (status once), expanded
+/// 信息 / 内容 / 操作 sections, then the bottom action bar
+/// allocated right-to-left with 「更多」 at the bottom-right.
+/// Same slot id as the proxy page (`proxy.pool.<id>` /
+/// `proxy.single.<id>`), so one pool has one appearance and
+/// one size wherever it appears; callers only supply the
+/// content / actions sections and the bottom actions, never
+/// a second head layout.
+class PoolStandardCard extends StatelessWidget {
+  const PoolStandardCard({
+    super.key,
+    required this.kind,
+    required this.id,
+    required this.fields,
+    required this.expanded,
+    required this.onToggle,
+    required this.content,
+    required this.actions,
+    this.primaryAction,
+    this.extraActions = const <Widget>[],
+    this.moreAction,
+    this.removeAction,
+    this.mainSwitch,
+    this.switches = const <Widget>[],
+    this.badgesOverride,
+    this.sectionKeyPrefix,
+    this.summaryFieldKeyPrefix,
+  });
+
+  /// [ProxyCardKind.pool] or [ProxyCardKind.single].
+  final ProxyCardKind kind;
+
+  /// Pool id / policy id (appearance slot + fold identity).
+  final String id;
+  final PoolCardFields fields;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  /// 内容 section: the shared pool panel
+  /// (`embeddedInStandardCard: true`, so it repeats neither
+  /// the summary nor the bottom actions).
+  final Widget content;
+
+  /// 操作 section: real extra operations only; the primary
+  /// action and 「更多」 live in the bottom bar and are not
+  /// repeated here.
+  final Widget actions;
+  final ProxyCardPrimaryAction? primaryAction;
+
+  /// Bottom附加操作 （编辑 / 设为默认出口…), most frequent
+  /// first; allocated right-to-left after the primary.
+  final List<Widget> extraActions;
+
+  /// 「更多」 entry; the template pins it bottom-right.
+  final Widget? moreAction;
+  final Widget? removeAction;
+  final Widget? mainSwitch;
+  final List<Widget> switches;
+
+  /// Attribute badges when the host states the pool's role
+  /// differently （首页默认出口把「兜底」说成「默认出口」);
+  /// null keeps [PoolCardFields.badges].
+  final List<CardBadge>? badgesOverride;
+  final String? sectionKeyPrefix;
+  final String? summaryFieldKeyPrefix;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<CardBadge> badges = badgesOverride ?? fields.badges;
+    return ProxyStandardCard(
+      kind: kind,
+      slotId: ProxyCardStandard.slotId(kind, id),
+      slotLabel: fields.name,
+      title: fields.name,
+      leading: poolCardLeading(fields),
+      expanded: expanded,
+      onToggle: onToggle,
+      sectionKeyPrefix: sectionKeyPrefix ?? 'pool-card-section-$id',
+      summaryFieldKeyPrefix: summaryFieldKeyPrefix ?? 'pool-card-summary-$id',
+      attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
+      summaryFields: poolSummaryFields(
+        context,
+        fields,
+        isPool: kind == ProxyCardKind.pool,
+      ),
+      primaryAction: primaryAction,
+      extraActions: extraActions,
+      removeAction: removeAction,
+      headerExtra: moreAction,
+      mainSwitch: mainSwitch,
+      switches: switches,
+      // 属性在标题下属性行，摘要说当前/成员/测速且展开保留，
+      // 信息段只留当前延迟/详情，状态只说一次。
+      info: PoolCardAttributeBadges(
+        fields: fields,
+        showTiming: false,
+        showLatency: kind == ProxyCardKind.pool,
+      ),
+      content: content,
+      actions: actions,
+    );
+  }
+}
+
+/// Legacy pool head, kept only for isolated tests / previews:
+/// every surface now renders [PoolStandardCard] (the proxy
+/// standard template), so the head carries 调色板 + 展开文字
+/// and the same summary fields everywhere.
+@Deprecated('改用 PoolStandardCard（代理标准模板）')
 class PoolCardHeader extends StatelessWidget {
   const PoolCardHeader({
     super.key,

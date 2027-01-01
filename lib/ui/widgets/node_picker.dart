@@ -320,16 +320,20 @@ Future<void> showNodeFavoriteScopeMenu(
 /// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
 /// 编辑多选， 池编辑成员勾选， 全局搜索定位）, rendered through
 /// the one [SkyCardTemplate] （定版 2027-01-01): left the flag
-/// badge, bold full-wrapping name and at most four summary
-/// fields (favorite scope / hop / other-pool chips, protocol,
-/// latency capsule); right rail in fixed order — palette +
-/// expand, favorite star as the status control (with the
-/// selected check), then the 「更多」 more entry (no ⓘ anywhere).
-/// Expanding never moves the rail; region / source / tag
-/// details run full width underneath. Entrances that need
-/// extra controls （池编辑的成员勾选框 / 手动单选， 代理链的
-/// 跳序） pass them through [leadingControl] /
-/// [trailingControl] / [orderIndex] instead of forking the row.
+/// badge, bold full-wrapping name and a summary hard-capped
+/// at four fields （协议 / 延迟 / 来源； favorite scope / hop /
+/// other-pool chips live in the attribute row); bottom bar
+/// right-to-left — 「更多」 rightmost, then [removeAction],
+/// then the favorite star (no ⓘ anywhere). Selected state is
+/// stated exactly once, by a check: the entrance's own
+/// checkbox ([leadingControl], 池编辑成员）, the hop chip
+/// ([orderIndex], 代理链）, or a check badge on the flag —
+/// never a 当前 text on every card and never an empty circle
+/// propping up a bottom row. Expanding never moves the
+/// bottom bar; region / source / tag details run full width
+/// underneath. Entrances that need extra controls pass them
+/// through [leadingControl] / [trailingControl] /
+/// [orderIndex] / [removeAction] instead of forking the row.
 class NodePickerRow extends StatefulWidget {
   const NodePickerRow({
     super.key,
@@ -346,6 +350,7 @@ class NodePickerRow extends StatefulWidget {
     this.trailingControl,
     this.orderIndex,
     this.extraDetail,
+    this.removeAction,
   });
 
   final ExitNode node;
@@ -371,10 +376,21 @@ class NodePickerRow extends StatefulWidget {
   final List<String> otherPoolNames;
 
   /// Extra control before the region badge （池编辑成员勾选框）.
+  /// When present it is the selected-state statement, so the
+  /// row adds no check badge of its own.
   final Widget? leadingControl;
 
-  /// Extra control after the selected check （池编辑手动单选）.
+  /// Extra inline control at the end of the summary line
+  /// （池编辑手动单选）. Inline and compact, never a bottom
+  /// row of its own: an unchecked circle must not prop the
+  /// card taller than its neighbours.
   final Widget? trailingControl;
+
+  /// 移出 entry inside the card's bottom bar, tight left of
+  /// 「更多」 (the template's remove slot) — for pool members
+  /// being excluded/restored without a button hanging
+  /// outside the card. Null = no remove entry.
+  final Widget? removeAction;
 
   /// 1-based position in an ordered multi-pick （代理链第 N 跳）;
   /// shown as a chip so order survives sorting / searching.
@@ -497,13 +513,15 @@ class _NodePickerRowState extends State<NodePickerRow> {
         !node.isUnsupported &&
         style.infoStyle != CardInfoStyle.detailed;
 
-    // Bottom slots: favorite star, entrance control
-    // （手动单选）, 「更多」 bottom-right. No main switch
-    // on a node card, so no switch layer. 当前 is stated
-    // once as summary text — no duplicate check icon.
-    final List<Widget> statusControls = <Widget>[
-      if (trailingControl != null) trailingControl,
-    ];
+    // Selected state, stated once by a check: the entrance's
+    // checkbox （池编辑成员） or hop chip （代理链） already says
+    // it, so only entrances with neither get the check badge
+    // on the flag. No 当前 summary text, no empty circle in
+    // the bottom bar propping the card taller.
+    final bool showSelectedCheck = selected &&
+        node.isSelectableExit &&
+        leadingControl == null &&
+        orderIndex == null;
     final Widget? favoriteStar =
         !node.isInfo && !node.isUnsupported && favoriteScope != null
             ? _favoriteStarButton(context, favoriteScope, onFavoriteTap)
@@ -514,8 +532,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // to their detail, as long-press always did.
     final VoidCallback? moreTap =
         node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap);
-    // 来源进摘要（节点字段归属：协议 / 延迟 / 来源 /
-    // 当前），展开内容只留地区/标签，不重复来源。
+    // 来源进摘要（节点字段归属：协议 / 延迟 / 来源，摘要
+    // 硬封四字段；选中态由勾选表示，不占摘要字段），
+    // 展开内容只留地区/标签，不重复来源。
     final String detailLine = <String>[
       if (node.regionName.isNotEmpty)
         node.city.isEmpty
@@ -586,12 +605,44 @@ class _NodePickerRowState extends State<NodePickerRow> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   if (leadingControl != null) leadingControl,
-                  if (shows(CardInfoField.region) &&
-                      style?.infoStyle != CardInfoStyle.custom)
-                    RegionBadge(
-                        code: node.regionCode, size: AppSpacing.iconTile)
-                  else
-                    const SizedBox(width: AppSpacing.iconTile),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: <Widget>[
+                      if (shows(CardInfoField.region) &&
+                          style?.infoStyle != CardInfoStyle.custom)
+                        RegionBadge(
+                            code: node.regionCode, size: AppSpacing.iconTile)
+                      else
+                        const SizedBox(
+                          width: AppSpacing.iconTile,
+                          height: AppSpacing.iconTile,
+                        ),
+                      if (showSelectedCheck)
+                        Positioned(
+                          right: -5,
+                          bottom: -5,
+                          child: Container(
+                            key: ValueKey<String>(
+                                'node-selected-check-${node.id}'),
+                            width: 17,
+                            height: 17,
+                            decoration: BoxDecoration(
+                              color: AppColors.accentViolet,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: context.palette.surface,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.check,
+                              size: 11,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
               attributeRow: chips.isEmpty
@@ -648,9 +699,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         value: node.latencyLabel,
                       ),
                   ]),
-                // 来源 / 当前与协议 / 延迟同为节点四字段，
-                // 折叠常显；当前只在选中时标（状态勾是
-                // 同一事实的图形，文字只说这一次）。
+                // 来源与协议 / 延迟同为节点摘要字段（硬封
+                // 四字段：协议 / 延迟 / 来源至多三字段，
+                // 选中态由勾选表示、不写当前、不占字段）。
                 if (!node.isInfo)
                   Text(
                     context.pick(
@@ -661,14 +712,16 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
                   ),
-                if (selected && node.isSelectableExit)
-                  Text(
-                    context.pick('当前', 'Current'),
-                    style: AppText.of(context).bodySmall().copyWith(
-                          fontSize: AppType.bodyCompact,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.accentViolet,
-                        ),
+                // 入口附加控件（池编辑手动单选）内联在摘要行
+                // 末尾并压到行高：空圈不再单独撑起底部一排。
+                if (trailingControl != null)
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: trailingControl,
+                    ),
                   ),
               ],
               palette: style == null
@@ -683,12 +736,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
               favoriteAction: favoriteStar,
-              statusControl: statusControls.isEmpty
-                  ? null
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: statusControls,
-                    ),
+              // 移出进卡内底部条，紧贴「更多」左边（模板
+              // remove 槽位右往左排第二），不在卡外悬着。
+              removeAction: widget.removeAction,
               moreAction: moreTap == null
                   ? null
                   : SkyMoreActionsButton<void>(
@@ -809,9 +859,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
 /// that offers those sentinel exits （首页池 / 规则指定， 代理池
 /// 展开面板， 策略规则编辑， 池编辑）: the same
 /// [SkyCardTemplate] as the node rows beside it — label +
-/// detail on the left, radio (+ 已指定） as the rail status
-/// control, violet highlight when picked. One component so
-/// the sentinel rows never drift from the node rows.
+/// detail on the left, violet highlight when picked, and the
+/// picked state stated once by a check beside the label (no
+/// 已指定 text, no empty radio circle propping up a bottom
+/// row on unpicked cards). One component so the sentinel
+/// rows never drift from the node rows.
 class SpecialNodePickerRow extends StatelessWidget {
   const SpecialNodePickerRow({
     super.key,
@@ -835,57 +887,67 @@ class SpecialNodePickerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: Material(
-        color: picked
-            ? AppColors.accentViolet.withValues(alpha: 0.10)
-            : context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: InkWell(
-          key: rowKey,
-          onTap: onTap,
+      child: Semantics(
+        button: true,
+        selected: picked,
+        child: Material(
+          color: picked
+              ? AppColors.accentViolet.withValues(alpha: 0.10)
+              : context.palette.surface,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 56),
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.innerCard),
-              border: Border.all(
-                color: picked
-                    ? AppColors.accentViolet.withValues(alpha: 0.45)
-                    : context.palette.border,
+          child: InkWell(
+            key: rowKey,
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 56),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                border: Border.all(
+                  color: picked
+                      ? AppColors.accentViolet.withValues(alpha: 0.45)
+                      : context.palette.border,
+                ),
               ),
-            ),
-            child: SkyCardTemplate(
-              title: label,
-              titleWidget: Text(
-                label,
-                softWrap: true,
-                overflow: TextOverflow.visible,
-                style: AppText.of(context)
-                    .body()
-                    .copyWith(fontWeight: FontWeight.w600),
-              ),
-              summary: <Widget>[
-                Text(detail, style: AppText.of(context).bodySmall()),
-              ],
-              statusControl: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    picked
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                    size: 20,
-                    color: picked
-                        ? AppColors.accentBlue
-                        : context.palette.textMuted,
-                  ),
-                  if (picked) ...<Widget>[
-                    const SizedBox(width: AppSpacing.xs),
-                    Text(context.tr('已指定'),
-                        style: AppText.of(context).caption()),
+              child: SkyCardTemplate(
+                title: label,
+                titleWidget: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        label,
+                        softWrap: true,
+                        overflow: TextOverflow.visible,
+                        style: AppText.of(context)
+                            .body()
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (picked) ...<Widget>[
+                      const SizedBox(width: AppSpacing.xs),
+                      Container(
+                        key: const ValueKey<String>('special-picked-check'),
+                        width: 17,
+                        height: 17,
+                        decoration: const BoxDecoration(
+                          color: AppColors.accentViolet,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.check,
+                          size: 11,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
                   ],
+                ),
+                summary: <Widget>[
+                  Text(detail, style: AppText.of(context).bodySmall()),
                 ],
               ),
             ),

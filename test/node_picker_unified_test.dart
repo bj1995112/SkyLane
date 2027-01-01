@@ -116,7 +116,11 @@ void main() {
       ),
     );
     expect(find.text('直连 DIRECT'), findsOneWidget);
-    expect(find.text('已指定'), findsOneWidget);
+    // 选中态只说一次：勾选表示，不写已指定、无空单选圈。
+    expect(find.text('已指定'), findsNothing);
+    expect(find.byIcon(Icons.radio_button_unchecked), findsNothing);
+    expect(find.byKey(const ValueKey<String>('special-picked-check')),
+        findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('special-direct')));
     expect(tapped, isTrue);
   });
@@ -248,10 +252,11 @@ void main() {
         );
 
     // The rule cloned its own dedicated pool; the original
-    // auto pool is stock residue （未被使用 · 不测速）, and the
-    // dedicated clone carries 已测/下次 on its detail line.
+    // auto pool is stock residue: 未被使用 badge once, 测速
+    // field only 不测速 (status stated once), and the
+    // dedicated clone carries 已测/下次 in its summary.
     final Finder autoDetail =
-        inRow('exit-route-pool-pool-auto', find.textContaining('未被使用 · 不测速'));
+        inRow('exit-route-pool-pool-auto', find.textContaining('测速 不测速'));
     expect(autoDetail, findsOneWidget);
     expect(
       inRow('exit-route-pool-pool-auto', find.text('未被使用')),
@@ -269,14 +274,14 @@ void main() {
       inRow('exit-route-pool-pool-auto', find.textContaining('2节点 · 健康')),
       findsOneWidget,
     );
-    // 当前延迟 rides the same full-width 成员/测速 line
-    // (no right-hand latency column squeezing it).
-    final Finder autoLatency =
-        inRow('exit-route-pool-pool-auto', find.textContaining('当前延迟 60 ms'));
-    expect(autoLatency, findsOneWidget);
-    expect(tester.getTopLeft(autoDetail).dy, tester.getTopLeft(autoLatency).dy);
-    // No line cap: the detail line wraps at full card width
-    // instead of truncating the timing line.
+    // 当前延迟 is expanded-信息 only (proxy caliber), never
+    // in the folded summary.
+    expect(
+      inRow('exit-route-pool-pool-auto', find.textContaining('当前延迟')),
+      findsNothing,
+    );
+    // No line cap: the summary wraps at full card width
+    // instead of truncating the timing field.
     expect(tester.widget<Text>(autoDetail).maxLines, isNull);
     expect(
         tester.widget<Text>(autoDetail).overflow, isNot(TextOverflow.ellipsis));
@@ -286,9 +291,15 @@ void main() {
       inRow('exit-route-pool-pool-manual', find.textContaining('下次')),
       findsNothing,
     );
+    // 手动 badge + 测速 field; the 手动固定 basis detail is
+    // expanded-信息 only now.
+    expect(
+      inRow('exit-route-pool-pool-manual', find.text('手动')),
+      findsOneWidget,
+    );
     expect(
       inRow('exit-route-pool-pool-manual', find.textContaining('手动固定')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(tester.takeException(), isNull);
   });

@@ -293,12 +293,11 @@ void main() {
       expect(controller.homeExitCollapsed, isTrue);
       expect(find.byKey(const ValueKey<String>('home-exit-collapsed-tiles')),
           findsOneWidget);
-      // Pool field归属 tiles: 类型 / 成员 / 模式 / 测速
-      // (scoped to the tiles: the bottom primary action
-      // is also labelled 测速).
+      // Tiles carry the standard summary fields 当前 / 成员 /
+      // 测速 / 延迟 （类型/模式已在属性行，不重复）.
       final Finder tiles =
           find.byKey(const ValueKey<String>('home-exit-collapsed-tiles'));
-      for (final String label in <String>['类型', '成员', '模式', '测速']) {
+      for (final String label in <String>['当前', '成员', '测速', '延迟']) {
         expect(find.descendant(of: tiles, matching: find.text(label)),
             findsOneWidget);
       }
