@@ -34,6 +34,7 @@ import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/card_style_picker.dart';
+import '../widgets/proxy_card_standard.dart' show ProxyFoldCapsule;
 import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/condition_editor.dart';
@@ -3072,17 +3073,20 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
             ),
-            if (expanded)
-              CardStyleEntryButton(
-                slotId: 'policy.${policy.id}',
-                slotLabel: policy.name,
-                scope: CardStyleScope.rules,
-                compact: true,
-              ),
-            Icon(
-              expanded ? Icons.expand_less : Icons.expand_more,
-              size: 20,
-              color: context.palette.textMuted,
+            // 卡头最终版：调色板 + 展开/收起胶囊右，折叠
+            // 展开都在；开关/把手列保留在摘要右端。
+            CardStyleEntryButton(
+              slotId: 'policy.${policy.id}',
+              slotLabel: policy.name,
+              scope: CardStyleScope.rules,
+              compact: true,
+            ),
+            ProxyFoldCapsule(
+              key: ValueKey<String>('policy-fold-${policy.id}'),
+              expanded: expanded,
+              onTap: () => setState(() => expanded
+                  ? _expandedPolicies.remove(policy.id)
+                  : _expandedPolicies.add(policy.id)),
             ),
             // 启用开关与拖拽把手同一列：开关在上、把手在
             // 开关正下方同列对齐（兜底锁 / 搜索禁用把手
@@ -3188,6 +3192,9 @@ class _StrategyPageState extends State<StrategyPage> {
                     key: ValueKey<String>('policy-fields-${policy.id}'),
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
+                      Text(context.tr('信息'),
+                          style: AppText.of(context).caption().copyWith(
+                              fontWeight: FontWeight.w700)),
                       Opacity(
                         opacity: policy.enabled ? 1 : 0.45,
                         child: style == null
@@ -3256,8 +3263,12 @@ class _StrategyPageState extends State<StrategyPage> {
                       Row(
                         key: ValueKey<String>(
                             'policy-actions-row-${policy.id}'),
-                        mainAxisAlignment: MainAxisAlignment.end,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: <Widget>[
+                          Text(context.tr('操作'),
+                              style: AppText.of(context)
+                                  .caption()
+                                  .copyWith(fontWeight: FontWeight.w700)),
                           SkyMoreActionsButton<String>(
                             key: ValueKey<String>(
                                 'policy-actions-${policy.id}'),

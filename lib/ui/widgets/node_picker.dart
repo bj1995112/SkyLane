@@ -13,7 +13,9 @@ import 'card_system.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'locate_current.dart';
+import 'card_style_picker.dart';
 import 'node_detail_sheet.dart';
+import 'proxy_card_standard.dart' show ProxyFoldCapsule;
 
 /// Unsupported-node wording: [ExitNode.isUnsupported] covers both
 /// xhttp transports and Tailscale endpoints, but they are different
@@ -654,35 +656,38 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         favoriteScope != null)
                       _favoriteStarButton(context, favoriteScope,
                           onFavoriteTap),
-                    IconButton(
-                      key: ValueKey<String>('node-expand-${node.id}'),
-                      tooltip: _expanded ? '折叠' : '展开',
-                      constraints:
-                          const BoxConstraints(minWidth: 28, minHeight: 44),
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(28, 44),
-                        padding: EdgeInsets.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      padding: EdgeInsets.zero,
-                      icon: Icon(
-                        _expanded ? Icons.expand_less : Icons.expand_more,
-                        size: 20,
-                        color: context.palette.textMuted,
-                      ),
-                      onPressed: () => setState(() => _expanded = !_expanded),
+                    // 卡头最终版：调色板 + 展开/收起胶囊右；
+                    // ⋯ 不进卡头/摘要行，进展开操作段。
+                    CardStyleEntryButton(
+                      slotId: 'node.${node.id}',
+                      slotLabel: displayName,
+                      scope: CardStyleScope.proxy,
+                      compact: true,
                     ),
-                    if (!node.isInfo && onNodeMenu != null)
-                      SkyMoreActionsButton<void>(
-                        key: ValueKey<String>('node-menu-${node.id}'),
-                        tooltip: context.tr('节点操作'),
-                        compact: true,
-                        onPressed: onNodeMenu,
-                      ),
+                    ProxyFoldCapsule(
+                      key: ValueKey<String>('node-expand-${node.id}'),
+                      expanded: _expanded,
+                      onTap: () => setState(() => _expanded = !_expanded),
+                    ),
                   ],
                 ),
                 if (_expanded) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
+                  // 展开信息/内容/操作三段（最终版）：摘要字段
+                  // 保留，内容段放地区/来源/标签，操作段只留 ⋯。
+                  Text(context.tr('信息'),
+                      style: AppText.of(context).caption().copyWith(
+                          fontWeight: FontWeight.w700)),
+                  Text(
+                    '${node.protocol} · ${node.latencyLabel.isEmpty ? context.tr('未测速') : node.latencyLabel}',
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(context.tr('内容'),
+                      style: AppText.of(context).caption().copyWith(
+                          fontWeight: FontWeight.w700)),
                   Text(
                     <String>[
                       if (node.regionName.isNotEmpty)
@@ -696,6 +701,22 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
                   ),
+                  if (!node.isInfo && onNodeMenu != null) ...<Widget>[
+                    const SizedBox(height: AppSpacing.xs),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Text(context.tr('操作'),
+                            style: AppText.of(context).caption().copyWith(
+                                fontWeight: FontWeight.w700)),
+                        SkyMoreActionsButton<void>(
+                          key: ValueKey<String>('node-menu-${node.id}'),
+                          tooltip: context.tr('节点操作'),
+                          onPressed: onNodeMenu,
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ],
             ),
