@@ -122,7 +122,7 @@ void main() {
     expect(controller.toolsLayout, ToolsLayout.grouped);
     expect(find.byKey(const ValueKey<String>('tools-palette-menu')),
         findsOneWidget);
-    for (final String title in <String>['诊断与测速', '连接与系统', '偏好与备份']) {
+    for (final String title in <String>['诊断与测速', '连接与系统', '应用与数据']) {
       expect(find.text(title), findsOneWidget, reason: title);
     }
     expect(find.text('链路追踪'), findsNothing);
@@ -152,6 +152,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('tools-palette-menu')));
     await tester.pumpAndSettle();
     expect(find.text('布局'), findsOneWidget);
+    expect(find.text('折叠'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('tools-fold-diag')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('tools-layout-tabs')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(controller.toolsLayout, ToolsLayout.tabs);
@@ -172,6 +175,16 @@ void main() {
     for (final double w in tabWidths) {
       expect(w, closeTo(tabWidths.first, 0.5));
     }
+    final List<double> tabHeights = <double>[
+      for (final String key in <String>['diag', 'system', 'prefs'])
+        tester.getSize(find.byKey(ValueKey<String>('tools-tab-$key'))).height,
+    ];
+    for (final double h in tabHeights) {
+      expect(h, closeTo(tabHeights.first, 0.5));
+    }
+    expect(
+        find.byKey(const ValueKey<String>('tools-group-shell-diag')),
+        findsOneWidget);
     expect(find.text('链路追踪'), findsOneWidget);
     expect(find.text('自动化'), findsNothing);
     expect(find.text('语言'), findsNothing);
@@ -184,6 +197,16 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey<String>('tools-tab-prefs')));
     await tester.pump(const Duration(milliseconds: 300));
+    // 检查更新置顶应用与数据，当前版本常显。
+    expect(find.byKey(const ValueKey<String>('tools-check-update')),
+        findsOneWidget);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.textContaining('当前'), findsWidgets);
+    expect(
+        tester
+            .getCenter(find.byKey(const ValueKey<String>('tools-check-update')))
+            .dy,
+        lessThan(tester.getCenter(find.text('设置')).dy));
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('语言'), findsOneWidget);
     expect(find.text('外观'), findsOneWidget);

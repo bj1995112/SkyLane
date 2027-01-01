@@ -1436,21 +1436,21 @@ class _StrategyPageState extends State<StrategyPage> {
                 ],
               ),
               const SizedBox(height: AppSpacing.md),
-            ] else ...<Widget>[
-              _subHeader(),
-              const SizedBox(height: AppSpacing.md),
-            ],
-            _applyStatusBand(),
-            const SizedBox(height: AppSpacing.s18),
-            ..._subPageContent(),
+              _applyStatusBand(),
+              const SizedBox(height: AppSpacing.s18),
+              ..._overviewContent(),
+            ] else
+              _sectionTemplate(_subPage, showBack: true),
           ],
         ),
       ),
     );
   }
 
-  List<Widget> _subPageContent() {
-    switch (_subPage) {
+  /// 分区内容本体：页签版与一页滚动版子页共用同一份，
+  /// 出口池 / 规则集 / 诊断不另造变体。
+  List<Widget> _sectionContent(String page) {
+    switch (page) {
       case '出口池':
         return <Widget>[_poolsCard()];
       case '规则集':
@@ -1462,8 +1462,31 @@ class _StrategyPageState extends State<StrategyPage> {
       case '链路追踪':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
-        return _overviewContent();
+        return <Widget>[_policyCardStream()];
     }
+  }
+
+  /// 子页模板（唯一一份）：[返回链] → 分区头（标题+
+  /// 副标题+新建胶囊）→ 内容。页签版 showBack=false
+  /// 直接嵌在页签下；一页滚动版点进去 showBack=true。
+  Widget _sectionTemplate(String page, {required bool showBack}) {
+    return Column(
+      key: ValueKey<String>('strategy-section-template-$page'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (showBack) ...<Widget>[
+          _backLink(),
+          const SizedBox(height: AppSpacing.sm),
+        ],
+        _sectionHeader(page),
+        const SizedBox(height: AppSpacing.md),
+        if (showBack) ...<Widget>[
+          _applyStatusBand(),
+          const SizedBox(height: AppSpacing.s18),
+        ],
+        ..._sectionContent(page),
+      ],
+    );
   }
 
   /// Page-title palette: 布局 / 折叠 / 外观 three sections.
@@ -1567,9 +1590,7 @@ class _StrategyPageState extends State<StrategyPage> {
           _contentCard(
             title: context.pick('规则表', 'Rule table'),
             subtitle: context.pick(
-                '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
-                'First match wins · drag to reorder · '
-                    'tap a card to expand its fields and edit'),
+                '自上而下 · 首中即停', 'Top-down · first match wins'),
             summary: context.pick('规则表', 'Rule table'),
             children: <Widget>[_policyCardStream()],
           ),
@@ -1586,9 +1607,7 @@ class _StrategyPageState extends State<StrategyPage> {
             _contentCard(
               title: context.pick('规则表', 'Rule table'),
               subtitle: context.pick(
-                  '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
-                  'First match wins · drag to reorder · '
-                      'tap a card to expand its fields and edit'),
+                  '自上而下 · 首中即停', 'Top-down · first match wins'),
               summary:
                   context.pick('当前 $_strategyTab', 'Current: $_strategyTab'),
               children: <Widget>[
@@ -1609,9 +1628,7 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.md),
           _strategyTabs(),
           const SizedBox(height: AppSpacing.lg),
-          _sectionHeader(_strategyTab),
-          const SizedBox(height: AppSpacing.md),
-          ..._strategyTabContent(),
+          _sectionTemplate(_strategyTab, showBack: false),
         ];
     }
   }
@@ -1694,10 +1711,11 @@ class _StrategyPageState extends State<StrategyPage> {
       ),
       ('出口池', '${_profile.pools.length}'),
       ('规则集', '${_ruleSets.length}'),
-      ('诊断', _hitSummaryLabel()),
+      ('诊断', _hitTabLabel()),
     ];
-    final Widget row = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final Widget row = IntrinsicHeight(
+      child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         for (final (String label, String sub) in tabs)
           Expanded(
@@ -1720,6 +1738,8 @@ class _StrategyPageState extends State<StrategyPage> {
                     children: <Widget>[
                       Text(
                         context.tr(label),
+                        maxLines: 1,
+                        softWrap: false,
                         textAlign: TextAlign.center,
                         style: AppText.of(context).bodySmall().copyWith(
                               fontWeight: _strategyTab == label
@@ -1733,6 +1753,8 @@ class _StrategyPageState extends State<StrategyPage> {
                       const SizedBox(height: AppSpacing.xxs),
                       Text(
                         sub,
+                        maxLines: 1,
+                        softWrap: false,
                         textAlign: TextAlign.center,
                         style: AppText.of(context).caption(),
                       ),
@@ -1743,6 +1765,7 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ),
       ],
+      ),
     );
     return row;
   }
@@ -1779,34 +1802,19 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
   }
 
-  /// 页签版非规则表分区的列表本体，与一页滚动版子页
-  /// （[_subPageContent]）共用同一组件，不再套内容区大卡。
-  List<Widget> _strategyTabContent() {
-    switch (_strategyTab) {
-      case '出口池':
-        return <Widget>[_poolsCard()];
-      case '规则集':
-        return <Widget>[_ruleSetsCard()];
-      case '诊断':
-        return _diagnosticsContent();
-      default:
-        return <Widget>[_policyCardStream()];
-    }
-  }
-
   /// 分区头部元信息：副标题一句 + 右端新建动作（无新建
   /// 操作的分区为 null）。页签版分区头与一页滚动版子页头
   /// 共用，保证两版标题/副标题/新建一致。
   (String, String?, VoidCallback?) _sectionMeta(String page) =>
       switch (page) {
         '规则集' => (
-            context.pick('预定义的流量规则集合，供流分类引用',
+            context.pick('供流分类引用的规则集合',
                 'Predefined rule collections referenced by flow classes'),
             context.tr('添加'),
             _showAddRuleSetsSheet
           ),
         '出口池' => (
-            context.pick('候选出口集合，选择器决定池内如何挑节点',
+            context.pick('选择器决定池内如何挑节点',
                 'Candidate exits; the selector picks a node in the pool'),
             context.pick('新建', 'New'),
             () => _editPool(null)
@@ -1831,15 +1839,16 @@ class _StrategyPageState extends State<StrategyPage> {
         _ => ('', null, null),
       };
 
-  /// 子页头部本体：大标题 + 灰副标题，右上蓝色描边
-  /// 「+新建」胶囊（仅真有新建操作的分区）。页签版直接用，
-  /// 一页滚动版子页在它上方再加返回链。
+  /// 子页头部本体：按卡头标准收小——标题（卡头字号）+
+  /// 一行副标题，右端同行小号蓝色描边「+新建」胶囊
+  /// （仅真有新建操作的分区），不与页签重复大标题。
+  /// 页签版直接用，一页滚动版子页在它上方再加返回链。
   Widget _sectionHeader(String page) {
     final (String subtitle, String? actionLabel, VoidCallback? onAction) =
         _sectionMeta(page);
     final Color blue = context.palette.primarySolid;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(
           child: Column(
@@ -1847,14 +1856,16 @@ class _StrategyPageState extends State<StrategyPage> {
             children: <Widget>[
               Text(
                 context.tr(page),
-                style: AppText.of(context)
-                    .pageTitle()
-                    .copyWith(fontSize: AppType.heroSmall, height: 1.15),
+                maxLines: 1,
+                softWrap: false,
+                style: AppText.of(context).sectionTitle(),
               ),
-              const SizedBox(height: AppSpacing.xs),
+              const SizedBox(height: AppSpacing.xxs),
               Text(
                 subtitle,
-                style: AppText.of(context).bodySmall(
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context).caption(
                   context.palette.textSecondary,
                 ),
               ),
@@ -1870,9 +1881,9 @@ class _StrategyPageState extends State<StrategyPage> {
               onTap: onAction,
               borderRadius: BorderRadius.circular(AppRadius.pill),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
+                constraints: const BoxConstraints(minHeight: 36),
                 padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   border: Border.all(color: blue),
@@ -1880,13 +1891,13 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Icon(Icons.add, size: 16, color: blue),
+                    Icon(Icons.add, size: 14, color: blue),
                     const SizedBox(width: AppSpacing.s3),
                     Text(
                       actionLabel,
                       style: TextStyle(
                         color: blue,
-                        fontSize: AppType.body,
+                        fontSize: AppType.bodySmall,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1899,15 +1910,13 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// Sub-page header, observation-aligned: blue text back link on the
-  /// left, then the shared section header (title + subtitle +
-  /// "+新建" capsule where creating is a real operation).
-  Widget _subHeader() {
+  /// 返回链：仅一页滚动版子页模板带，页签版不带。
+  Widget _backLink() {
     final Color blue = context.palette.primarySolid;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        InkWell(
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: InkWell(
+          key: const ValueKey<String>('strategy-section-back'),
           onTap: () => widget.traceOnly && Navigator.of(context).canPop()
               ? Navigator.of(context).pop()
               : _goTo('总览'),
@@ -1933,9 +1942,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ),
         ),
-        const SizedBox(height: AppSpacing.sm),
-        _sectionHeader(_subPage),
-      ],
     );
   }
 
@@ -6242,6 +6248,20 @@ class _StrategyPageState extends State<StrategyPage> {
   // (enable, turn hit-recording on, edit, simulate). Session scope;
   // shared outbounds are never split by guesswork.
   // ------------------------------------------------------------------
+  /// 页签副文案只留一行短计数，避免换行撑高页签格。
+  String _hitTabLabel() {
+    final List<PolicyDiagnosis> diags =
+        diagnosePolicies(_profile, _engine.outboundHits);
+    if (diags.isEmpty) return context.pick('暂无数据', 'No data');
+    final int hit = diags
+        .where((PolicyDiagnosis d) =>
+            d.kind == PolicyDiagnosisKind.hit ||
+            d.kind == PolicyDiagnosisKind.sharedHit)
+        .length;
+    return context.pick(
+        '命中 $hit/${diags.length}', 'Hits $hit/${diags.length}');
+  }
+
   String _hitSummaryLabel() {
     final List<PolicyDiagnosis> diags =
         diagnosePolicies(_profile, _engine.outboundHits);

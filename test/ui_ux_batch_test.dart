@@ -256,7 +256,7 @@ void main() {
     // 工具页全部折叠：只露三组组头，入口展开才出现。
     expect(find.text('诊断与测速'), findsOneWidget);
     expect(find.text('连接与系统'), findsOneWidget);
-    expect(find.text('偏好与备份'), findsOneWidget);
+    expect(find.text('应用与数据'), findsOneWidget);
     expect(find.text('泄漏检测'), findsNothing);
     expect(find.text('网络诊断'), findsNothing);
     await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));

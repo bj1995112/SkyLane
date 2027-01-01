@@ -131,6 +131,17 @@ void main() {
     for (final double w in tabWidths) {
       expect(w, closeTo(tabWidths.first, 0.5));
     }
+    // Equal-height tabs: 诊断副文案一行短计数，不撑高单格。
+    final List<double> tabHeights = <double>[
+      for (final String label in <String>['规则表', '出口池', '规则集', '诊断'])
+        tester
+            .getSize(find.byKey(ValueKey<String>('strategy-tab-$label')))
+            .height,
+    ];
+    for (final double h in tabHeights) {
+      expect(h, closeTo(tabHeights.first, 0.5));
+    }
+    expect(find.textContaining('需关注'), findsNothing);
     expect(find.text('流量走向'), findsOneWidget);
     // Flow folded summary is one line: status · TUN · rule
     // count · rule-set count.
@@ -142,7 +153,7 @@ void main() {
     expect(find.text('内容区'), findsNothing);
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
         findsOneWidget);
-    expect(find.text('从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑'),
+    expect(find.text('自上而下 · 首中即停'),
         findsOneWidget);
     expect(find.text('批量改行为'), findsOneWidget);
     // 批量改行为与 ＋新建同行。
@@ -222,21 +233,33 @@ void main() {
     // （标题/副标题/新建） + list only.
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
     await tester.pump(const Duration(milliseconds: 400));
+    // Same section template as the scroll sub-page, no back link.
+    expect(
+        find.byKey(
+            const ValueKey<String>('strategy-section-template-出口池')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-back')),
+        findsNothing);
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
         findsNothing);
-    expect(find.text('候选出口集合，选择器决定池内如何挑节点'), findsOneWidget);
+    expect(find.text('选择器决定池内如何挑节点'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-出口池')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则集')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
         findsNothing);
-    expect(find.text('预定义的流量规则集合，供流分类引用'), findsOneWidget);
+    expect(find.text('供流分类引用的规则集合'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-诊断')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
+        findsNothing);
+    expect(
+        find.byKey(const ValueKey<String>('strategy-section-template-诊断')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsNothing);
     expect(find.text('命中分析与链路追踪'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-diag-命中分析')),
@@ -284,10 +307,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(rulesetPill);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('预定义的流量规则集合，供流分类引用'), findsOneWidget);
+    expect(find.text('供流分类引用的规则集合'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
         findsOneWidget);
-    await tester.tap(find.text('策略').first);
+    // Same section template as tabs, plus the back link.
+    expect(
+        find.byKey(
+            const ValueKey<String>('strategy-section-template-规则集')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-section-back')),
+        findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('strategy-section-back')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('流量走向'), findsOneWidget);
     expect(tester.takeException(), isNull);

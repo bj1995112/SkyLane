@@ -19,9 +19,12 @@ import '../../data/diagnostic_redaction.dart';
 import '../../data/local_backup.dart';
 import '../../data/node_probe.dart';
 import '../../data/tools_layout.dart';
+import '../../data/update_service.dart';
 import '../../data/webdav_sync.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
+import '../widgets/card_style_picker.dart';
+import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/diagnostics_panel.dart';
 import '../widgets/dns_trace_panel.dart';
@@ -88,6 +91,9 @@ class _ToolsPageState extends State<ToolsPage> {
   /// Selected group for the B 页签 / C 宫格 layouts (the A
   /// 分组列表 layout shows all three group cards instead).
   String _selectedGroup = 'diag';
+
+  bool _checkingUpdate = false;
+  UpdateInfo? _availableUpdate;
 
   EngineController get _engine => widget.engine;
   AppController get _controller => widget.controller;
@@ -203,8 +209,7 @@ class _ToolsPageState extends State<ToolsPage> {
           icon: Icons.monitor_heart_outlined,
           color: AppColors.catCyan,
           count: 9,
-          child: SkyGroupCard(
-            children: <Widget>[
+          child: _rowsColumn(<Widget>[
               SkyRow(
                 icon: Icons.route_outlined,
                 color: AppColors.catCyan,
@@ -327,8 +332,7 @@ class _ToolsPageState extends State<ToolsPage> {
           icon: Icons.memory_outlined,
           color: AppColors.catViolet,
           count: 2,
-          child: SkyGroupCard(
-            children: <Widget>[
+          child: _rowsColumn(<Widget>[
               SkyRow(
                 icon: Icons.auto_mode_outlined,
                 color: AppColors.catViolet,
@@ -361,11 +365,11 @@ class _ToolsPageState extends State<ToolsPage> {
         ),
         _ToolsGroup(
           key: 'prefs',
-          title: '偏好与备份',
-          shortTitle: '偏好',
+          title: '应用与数据',
+          shortTitle: '数据',
           summary: context.pick(
-            '设置 · 语言 · 外观 · 账号与云备份，点开查看',
-            'Settings · language · appearance · backup',
+            '检查更新 · 设置 · 语言 · 外观 · 账号与云备份，点开查看',
+            'Updates · settings · language · appearance · backup',
           ),
           icon: Icons.settings_outlined,
           color: AppColors.catOrange,
@@ -374,10 +378,10 @@ class _ToolsPageState extends State<ToolsPage> {
                     legacyMode: _settings.themeMode,
                   ) ==
                   SkyThemeId.custom
-              ? 5
-              : 4,
-          child: SkyGroupCard(
-            children: <Widget>[
+              ? 6
+              : 5,
+          child: _rowsColumn(<Widget>[
+              _updateRow(),
               SkyRow(
                 icon: Icons.settings_outlined,
                 color: AppColors.catSlate,
@@ -450,19 +454,193 @@ class _ToolsPageState extends State<ToolsPage> {
         ),
       ];
 
-  /// Page-header palette: layout choice only (A 分组列表 /
-  /// B 页签 / C 宫格）, persisted via the controller; the
-  /// scroll offset is restored after the switch so changing
-  /// layout never loses the reader's place.
+
+  /// Rows inside a group shell: same SkyRow set everywhere,
+  /// divider-separated, no second card nested inside SkyCard.
+  Widget _rowsColumn(List<Widget> children) {
+    return Column(
+      children: <Widget>[
+        for (int i = 0; i < children.length; i++) ...<Widget>[
+          if (i > 0)
+            Divider(
+              height: 1,
+              indent: 44,
+              color: context.palette.border,
+            ),
+          children[i],
+        ],
+      ],
+    );
+  }
+
+  void _toggleGroup(String key) {
+    _controller.updateSettings((AppSettings settings) {
+      if (settings.toolsExpandedGroups.contains(key)) {
+        settings.toolsExpandedGroups.remove(key);
+      } else {
+        settings.toolsExpandedGroups.add(key);
+      }
+    });
+  }
+
+  /// Group shell: shared SkyCard following the global card
+  /// appearance (palette 外观 edits that scope, text colours
+  /// follow the template). Grouped layout folds per group
+  /// (persisted); tabs/grid show the current group expanded
+  /// in the same shell.
+  Widget _groupShell(_ToolsGroup group, {required bool collapsible}) {
+    final bool expanded =
+        !collapsible || _settings.toolsExpandedGroups.contains(group.key);
+    final Widget summary = Text(
+      group.summary,
+      style: AppText.of(context).bodySmall(),
+    );
+    if (!context.hasCardStyleProvider) {
+      return Container(
+        key: ValueKey<String>('tools-group-shell-${group.key}'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(AppSpacing.cardPadding),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(context.tr(group.title),
+                      style: AppText.of(context).sectionTitle()),
+                ),
+                if (collapsible)
+                  TextButton(
+                    key: ValueKey<String>('tools-group-${group.key}'),
+                    onPressed: () => _toggleGroup(group.key),
+                    child: Text(expanded ? '收起' : '展开'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            summary,
+            if (expanded) group.child,
+          ],
+        ),
+      );
+    }
+    return SkyCard(
+      key: ValueKey<String>('tools-group-shell-${group.key}'),
+      style: context.resolvedCardStyle(scope: CardStyleScope.global),
+      title: context.tr(group.title),
+      subtitle: group.summary,
+      collapsible: collapsible,
+      expanded: expanded,
+      onExpansionChanged:
+          collapsible ? (_) => _toggleGroup(group.key) : null,
+      foldKey: ValueKey<String>('tools-group-${group.key}'),
+      collapsedSummary: summary,
+      ignoreFixedHeight: true,
+      keepHeaderControlsInline: true,
+      contentPadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xs, vertical: AppSpacing.xs),
+      child: group.child,
+    );
+  }
+
+  /// 检查更新置顶应用与数据：当前版本常显，点行真检查；
+  /// 有新版红点 + 去更新（进设置更新区下载安装，自动
+  /// 检查开关仍只在设置里）。
+  Widget _updateRow() {
+    final UpdateInfo? update = _availableUpdate;
+    final String last = _settings.lastUpdateCheckResult;
+    return SkyRow(
+      key: const ValueKey<String>('tools-check-update'),
+      icon: Icons.system_update_alt,
+      color: AppColors.catBlue,
+      title: '检查更新',
+      subtitle: update != null
+          ? '当前 ${AppConfig.versionLabel} · 发现新版本 ${update.tag}'
+          : '当前 ${AppConfig.versionLabel}'
+              '${last.isEmpty ? ' · 尚未检查' : ' · $last'}',
+      trailing: _checkingUpdate
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : update != null
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      key: const ValueKey<String>('tools-update-dot'),
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: context.palette.danger,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    FilledButton(
+                      key: const ValueKey<String>('tools-go-update'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md),
+                      ),
+                      onPressed: () => showSettingsDrawer(
+                        context,
+                        engine: _engine,
+                        controller: _controller,
+                      ),
+                      child: Text(context.pick('去更新', 'Update')),
+                    ),
+                  ],
+                )
+              : null,
+      onTap: _checkingUpdate ? null : _checkUpdate,
+    );
+  }
+
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final UpdateCheckResult result = await UpdateService().checkLatest();
+    if (!mounted) return;
+    _availableUpdate =
+        (result.info != null && result.info!.isNewer) ? result.info : null;
+    _controller.updateSettings((AppSettings settings) {
+      settings.lastUpdateCheckAt = DateTime.now().toIso8601String();
+      settings.lastUpdateCheckResult = result.summary;
+    });
+    setState(() => _checkingUpdate = false);
+    showSkySnackBar(context, result.summary);
+  }
+
+  /// Page-header palette, three sections like 策略页：
+  /// 布局 (A 分组列表 / B 页签 / C 宫格， persisted, scroll
+  /// offset restored) / 折叠 (per-group toggles on the same
+  /// persisted set) / 外观 (shared editor, global scope the
+  /// group shells follow).
   Widget _toolsPaletteMenu() {
     return PopupMenuButton<String>(
       key: const ValueKey<String>('tools-palette-menu'),
-      tooltip: context.pick('工具页布局', 'Tools layout'),
+      tooltip: context.pick('工具页样式', 'Tools style'),
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
       onSelected: (String picked) {
         if (picked.startsWith('layout:')) {
           _setLayout(ToolsLayout.fromName(picked.substring(7)));
+        } else if (picked.startsWith('fold:')) {
+          _toggleGroup(picked.substring(5));
+        } else if (picked == 'appearance') {
+          showCardStyleEditorSheet(
+            context,
+            scope: CardStyleScope.global,
+            slotLabel: context.pick('工具页', 'Tools'),
+          );
         }
       },
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
@@ -483,6 +661,53 @@ class _ToolsPageState extends State<ToolsPage> {
             checked: layout == _controller.toolsLayout,
             child: Text(context.pick(layout.label, layout.labelEn)),
           ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Text(
+            context.pick('折叠', 'Folding'),
+            style: AppText.of(context).caption().copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: context.palette.textSecondary,
+                ),
+          ),
+        ),
+        for (final (String key, String label) in const <(String, String)>[
+          ('diag', '诊断与测速折叠'),
+          ('system', '连接与系统折叠'),
+          ('prefs', '应用与数据折叠'),
+        ])
+          CheckedPopupMenuItem<String>(
+            key: ValueKey<String>('tools-fold-$key'),
+            value: 'fold:$key',
+            checked: !_settings.toolsExpandedGroups.contains(key),
+            child: Text(context.tr(label)),
+          ),
+        if (context.hasCardStyleProvider) ...<PopupMenuEntry<String>>[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            enabled: false,
+            child: Text(
+              context.pick('外观', 'Appearance'),
+              style: AppText.of(context).caption().copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: context.palette.textSecondary,
+                  ),
+            ),
+          ),
+          PopupMenuItem<String>(
+            key: const ValueKey<String>('tools-appearance'),
+            value: 'appearance',
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.palette_outlined,
+                    size: 18, color: context.palette.textSecondary),
+                const SizedBox(width: AppSpacing.sm),
+                Text(context.pick('主题', 'Theme')),
+              ],
+            ),
+          ),
+        ],
       ],
       child: SizedBox(
         width: 44,
@@ -522,8 +747,9 @@ class _ToolsPageState extends State<ToolsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        IntrinsicHeight(
+          child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             for (final _ToolsGroup group in groups)
               Expanded(
@@ -546,6 +772,8 @@ class _ToolsPageState extends State<ToolsPage> {
                         children: <Widget>[
                           Text(
                             context.tr(group.shortTitle),
+                            maxLines: 1,
+                            softWrap: false,
                             textAlign: TextAlign.center,
                             style: AppText.of(context).bodySmall().copyWith(
                                   fontWeight: group.key == current.key
@@ -560,6 +788,8 @@ class _ToolsPageState extends State<ToolsPage> {
                           Text(
                             context.pick(
                                 '${group.count} 个入口', '${group.count} entries'),
+                            maxLines: 1,
+                            softWrap: false,
                             textAlign: TextAlign.center,
                             style: AppText.of(context).caption(),
                           ),
@@ -570,9 +800,10 @@ class _ToolsPageState extends State<ToolsPage> {
                 ),
               ),
           ],
+          ),
         ),
         const SizedBox(height: AppSpacing.md),
-        current.child,
+        _groupShell(current, collapsible: false),
       ],
     );
   }
@@ -663,7 +894,7 @@ class _ToolsPageState extends State<ToolsPage> {
           },
         ),
         const SizedBox(height: AppSpacing.md),
-        current.child,
+        _groupShell(current, collapsible: false),
       ],
     );
   }
@@ -698,11 +929,9 @@ class _ToolsPageState extends State<ToolsPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 for (final _ToolsGroup group in groups)
-                  _toolsGroup(
-                    groupKey: group.key,
-                    title: group.title,
-                    summary: group.summary,
-                    child: group.child,
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.md),
+                    child: _groupShell(group, collapsible: true),
                   ),
               ],
             ),
@@ -710,98 +939,6 @@ class _ToolsPageState extends State<ToolsPage> {
           ToolsLayout.grid => _toolsGrid(groups),
         },
       ],
-    );
-  }
-
-  /// Collapsible tools group: header + summary always visible,
-  /// entries only when expanded. All groups start collapsed;
-  /// the expanded set persists in settings.
-  Widget _toolsGroup({
-    required String groupKey,
-    required String title,
-    required String summary,
-    required Widget child,
-  }) {
-    final bool expanded = _settings.toolsExpandedGroups.contains(groupKey);
-    return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Semantics(
-            button: true,
-            expanded: expanded,
-            label: context.tr(title),
-            child: Material(
-              color: context.palette.surface,
-              borderRadius: BorderRadius.circular(AppRadius.card),
-              child: InkWell(
-                key: ValueKey<String>('tools-group-$groupKey'),
-                borderRadius: BorderRadius.circular(AppRadius.card),
-                onTap: () => _controller.updateSettings(
-                  (AppSettings settings) {
-                    if (expanded) {
-                      settings.toolsExpandedGroups.remove(groupKey);
-                    } else {
-                      settings.toolsExpandedGroups.add(groupKey);
-                    }
-                  },
-                ),
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 56),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.cardPadding,
-                    vertical: AppSpacing.md,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadius.card),
-                    border: Border.all(color: context.palette.border),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              context.tr(title),
-                              style: AppText.of(context)
-                                  .body()
-                                  .copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: AppSpacing.xxs),
-                            Text(
-                              summary,
-                              style: AppText.of(context).bodySmall().copyWith(
-                                    fontSize: AppType.bodyCompact,
-                                    height: 1.35,
-                                  ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      AnimatedRotation(
-                        turns: expanded ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 180),
-                        child: Icon(
-                          Icons.expand_more,
-                          size: 22,
-                          color: context.palette.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          if (expanded) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            child,
-          ],
-        ],
-      ),
     );
   }
 
@@ -976,7 +1113,7 @@ class _ToolsPageState extends State<ToolsPage> {
   }
 }
 
-/// One tools group （诊断与测速 / 连接与系统 / 偏好与备份）:
+/// One tools group （诊断与测速 / 连接与系统 / 应用与数据）:
 /// identity + header copy + its entry card, shared by the
 /// A 分组列表 / B 页签 / C 宫格 layouts.
 class _ToolsGroup {

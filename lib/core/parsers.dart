@@ -5102,6 +5102,12 @@ class _PolicyMapper {
 
   (List<FlowPolicy>, String?, bool) _mapSingBoxRoute(RoutingData data) {
     final policies = <FlowPolicy>[];
+    // clash_mode 是外部 Clash 模式门控，SkyLane 无此模式：
+    // 忽略该字段、保留规则，全部规则处理完只提示一次。
+    // 同类字段（inbound / auth_user / query_type /
+    // network_type / wifi_bssid / *_regex / source_geoip
+    // 等）真实收窄流量，丢弃会扩大命中，仍整条跳过。
+    var clashModeIgnored = 0;
     final route = data.singBoxRoute ?? const <String, dynamic>{};
 
     final rawRuleSets = route['rule_set'];
@@ -5127,6 +5133,12 @@ class _PolicyMapper {
     }
 
     FlowClass? classOf(Map<String, dynamic> rule, int index) {
+      final Object? clashMode = rule['clash_mode'];
+      if (clashMode != null &&
+          clashMode != '' &&
+          !(clashMode is List && clashMode.isEmpty)) {
+        clashModeIgnored++;
+      }
       List<String> strings(Object? v) {
         if (v is List) return v.map((e) => e.toString()).toList();
         if (v is String && v.isNotEmpty) return [v];
@@ -5183,6 +5195,8 @@ class _PolicyMapper {
       // source_geoip, auth_user, network_type, ...) makes the
       // rule unfaithful if dropped: skip it with a warning
       // instead of matching more traffic than the source rule.
+      // Sole exception: clash_mode (see above) is ignored and
+      // the rule is kept.
       const Set<String> knownFields = <String>{
         'type',
         'mode',
@@ -5206,6 +5220,7 @@ class _PolicyMapper {
         'network',
         'rule_set',
         'wifi_ssid',
+        'clash_mode',
         'source_ip_cidr',
         'source_port',
         'ip_is_private',
@@ -5404,6 +5419,12 @@ class _PolicyMapper {
     }
     if (data.singBoxDns != null) {
       _warn('订阅包含自定义 DNS 配置，暂未映射，使用 SkyLane 默认 DNS 设置');
+    }
+    if (clashModeIgnored > 0) {
+      _warn(
+        '$clashModeIgnored 条 sing-box 规则含 clash_mode 条件：'
+        'SkyLane 无 Clash 模式，已忽略该字段并保留规则',
+      );
     }
     return (compactConsecutivePolicies(policies), finalPoolId, finalDirect);
   }

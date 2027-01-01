@@ -48,7 +48,7 @@ void main() {
     for (final String title in <String>[
       '诊断与测速',
       '连接与系统',
-      '偏好与备份',
+      '应用与数据',
     ]) {
       expect(find.text(title), findsOneWidget, reason: title);
     }

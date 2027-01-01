@@ -222,7 +222,7 @@ void main() {
     await _shot(tester, 'insights');
     await _tapText(tester, '工具');
     await _shot(tester, 'tools');
-    // 工具页全折叠：展开偏好与备份再进设置。
+    // 工具页全折叠：展开应用与数据再进设置。
     await tester.tap(find.byKey(const ValueKey<String>('tools-group-prefs')));
     await tester.pump(const Duration(milliseconds: 500));
     await _tapText(tester, '设置', last: false);
