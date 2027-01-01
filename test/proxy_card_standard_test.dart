@@ -265,10 +265,21 @@ void main() {
         reason: 'primary and more share the bottom bar row');
     expect(updateC.dy, greaterThan(switchC.dy),
         reason: 'bottom bar below the switch layer');
-    expect(updateC.dx, closeTo(dragC.dx, 0.5),
-        reason: 'primary and drag share the middle column');
-    expect(moreC.dx, closeTo(switchC.dx, 0.5),
-        reason: 'more and main switch share the right column');
+    // Tight right-anchored rows (no equal columns): 更多
+    // right edge aligns with the switch layer right edge,
+    // neighbours sit one fixed 8px gap apart.
+    expect(tester.getTopRight(moreBtn).dx,
+        closeTo(tester.getTopRight(enableSwitch).dx, 0.5),
+        reason: 'more and main switch share the right edge');
+    expect(
+        tester.getTopLeft(moreBtn).dx - tester.getTopRight(updateBtn).dx,
+        closeTo(8, 0.5),
+        reason: 'primary tight before more');
+    expect(
+        tester.getTopLeft(enableSwitch).dx -
+            tester.getTopRight(find.byIcon(Icons.drag_handle)).dx,
+        greaterThan(0),
+        reason: 'drag tight before the main switch');
     expect(dragC.dy, greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
     final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;

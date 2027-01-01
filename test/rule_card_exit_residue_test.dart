@@ -417,7 +417,9 @@ void main() {
     expect(dragC.dy, closeTo(switchC.dy, 0.5));
     expect(switchC.dx, greaterThan(dragC.dx));
     expect(moreC.dy, greaterThan(switchC.dy));
-    expect(moreC.dx, closeTo(switchC.dx, 0.5));
+    expect(tester.getTopRight(moreFinder).dx,
+        closeTo(tester.getTopRight(switchFinder).dx, 0.5),
+        reason: 'more shares the right edge, tight rows');
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(

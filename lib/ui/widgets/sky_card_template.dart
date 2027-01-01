@@ -15,25 +15,36 @@ import 'card_style.dart';
 /// 只说一次；展开内容整宽在摘要下面。展开内容
 /// 下面是中间开关层（有主开关/其余开关时才渲染，
 /// 在摘要正下方、展开内容上面，展开不移位）：
-/// 靠右三列，主开关在展开正下方（最右格），收藏/
-/// 拖拽紧贴它前面，其余开关右往左续排下一排，
-/// 每排最多三个，只有两个也靠右不均分。没有开关
+/// 靠右紧贴排（不做等宽三格），主开关在展开正下方
+/// （最右），收藏/拖拽以固定间距紧贴它前面，其余
+/// 开关右往左续排下一排，每排最多三个，只有两个
+/// 也靠右紧贴不均分。没有开关
 /// 的卡不设中间层，收藏/状态/拖拽进底部操作。
-/// 底部操作固定三列等宽格，按优先级从最右下往左
-/// 分配：「更多」最右下，其次移出、主操作，
+/// 底部操作靠右紧贴排（不做等宽格），按优先级从
+/// 最右下往左分配：「更多」最右下，其次移出、主操作，
 /// 再附加操作/收藏/状态/拖拽，排满续上一排仍右往左；
-/// 只有两个也靠右两格，不均分，空格留左不拉宽。
+/// 只有两个也靠右紧贴，不均分、不拉宽。
 /// 一层什么都没有时不渲染、不占位。全站卡片都
 /// 套这一模板。名称不截断（标题行给标题留出
 /// 调色板/展开之外的全部宽度，长标题换行，不挤
 /// 控件也不被控件挤没）。标题与调色板/展开的
 /// 间距 [gap] 可拖动调节，高度自适应不裁切。
 ///
+/// 定版间距（2027-01-01 晚补齐，不随卡片拉伸改变）：
+/// 右侧控件之间左右 [controlSpacing]=8、上下
+/// [layerRowGap]=10，边距用卡自带内边距不再叠加；
+/// 左侧文字与右侧控件最小距离 [gap] 可调 8–32
+/// 默认 14，文字不进控件之间、超出换行/下移；
+/// 缺项不留空位、后面自动顶上，只剩一个靠最右；
+/// 同层控件同高对齐，展开不改变右侧顺序与位置，
+/// 展开内容整宽、底部操作沉底。
+///
 /// 紧凑化：操作槽高度上限 [railSlotMaxHeight]
 /// （随系统字号放大），展开胶囊 [expandCapsuleHeight]
-/// 高；调用方传进来的 44 高星标/开关/把手/「更多」 在槽内
-/// 收紧，图标与文字本身不裁。槽内内容居中，宽于
-/// 槽宽时等比缩小到槽宽（不溢出、不折行撑高）。
+/// 高；调用方传进来的 44 高按钮/星标/开关/把手
+/// 在槽内等比缩放进槽高（先按自然尺寸排版再整体
+/// 缩小，绝不硬压高度挤裁文字）。整排宽于卡宽时
+/// 同样等比缩小，不溢出、不折行撑高。
 ///
 /// Colours and type come from the ambient [SkyPalette] /
 /// [AppText] (inside a `SkyCard` that palette is already
@@ -52,20 +63,25 @@ class SkyCardTemplate extends StatelessWidget {
   /// 大字不裁文字。
   static const double railSlotMaxHeight = 32;
 
-  /// 标题行调色板与展开胶囊之间的横间距。
-  static const double railSpacing = AppSpacing.xs;
+  /// 右侧控件之间的横间距（定版 8）：标题行调色板与
+  /// 展开、开关层、底部操作同用这一值，固定不变。
+  static const double controlSpacing = AppSpacing.sm;
 
-  /// 底部操作条与上方内容（摘要/展开内容/标题行）
-  /// 之间的竖间距；无操作时连条带间距一起不占位。
-  static const double actionBarTopGap = AppSpacing.sm;
+  /// 标题行调色板与展开胶囊之间的横间距（同
+  /// [controlSpacing]）。
+  static const double railSpacing = controlSpacing;
+
+  /// 控件层与上方内容（摘要/展开内容/标题行）之间的
+  /// 竖间距（定版 10）；无控件时连间距一起不占位。
+  static const double actionBarTopGap = AppSpacing.s10;
 
   /// 开关层与底部操作条每排最多几个等宽格；底部
   /// 固定三列右往左排、排满续下一排，溢出不进
   /// 「更多」 更多菜单，「更多」 钉最右下格。
   static const int maxPerRow = 3;
 
-  /// 同一层内排与排之间的竖间距。
-  static const double layerRowGap = AppSpacing.xs;
+  /// 同一层内排与排之间的竖间距（定版 10）。
+  static const double layerRowGap = AppSpacing.s10;
 
   /// 展开/收起胶囊高（调色板 compact 钮同高并排）。
   static const double expandCapsuleHeight = 28;
@@ -242,9 +258,16 @@ class SkyCardTemplate extends StatelessWidget {
         MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
     final double slotCap = railSlotMaxHeight * textScale;
     final double titleMin = titleMinWidth * textScale;
+    // Scale, never squeeze: the slot lays out at its
+    // natural size (a 44-tall button keeps its internal
+    // padding/text layout) and FittedBox shrinks the
+    // whole painted slot into the cap. A plain
+    // ConstrainedBox(maxHeight:) instead forced the
+    // button itself to 32 and clipped its label
+    // top/bottom on device.
     Widget capSlot(Widget slot) => ConstrainedBox(
           constraints: BoxConstraints(maxHeight: slotCap),
-          child: slot,
+          child: FittedBox(fit: BoxFit.scaleDown, child: slot),
         );
     // Title row, left to right: 标题 → 调色板 → 展开/收起.
     // Nothing else lives on the title row.
@@ -295,27 +318,46 @@ class SkyCardTemplate extends StatelessWidget {
       if (!hasSwitchLayer && statusControl != null) statusControl!,
       if (!hasSwitchLayer && dragHandle != null) dragHandle!,
     ];
-    Widget cell(Widget? item) => Expanded(
-          child: item == null
-              ? const SizedBox.shrink()
-              : Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: capSlot(item),
-                  ),
-                ),
-        );
+    // One control row: items hug the right edge with the
+    // fixed [controlSpacing] between neighbours — no
+    // equal-width cells, so 收藏/拖拽 sit immediately
+    // before the main switch and two bottom actions sit
+    // together at the right instead of splitting the
+    // card width. Missing items leave no placeholder;
+    // the rest shift right. A row wider than the card
+    // scales down as a whole (spacing included) rather
+    // than overflowing or wrapping mid-row.
+    Widget controlRow(List<Widget?> row) {
+      final List<Widget> items = <Widget>[
+        for (final Widget? item in row)
+          if (item != null) item,
+      ];
+      return SizedBox(
+        width: double.infinity,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerRight,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              for (int i = 0; i < items.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: controlSpacing),
+                capSlot(items[i]),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     Widget grid(Key key, List<List<Widget?>> rows) => Column(
           key: key,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             for (int r = 0; r < rows.length; r++) ...<Widget>[
               if (r > 0) const SizedBox(height: layerRowGap),
-              Row(
-                children: <Widget>[
-                  for (final Widget? item in rows[r]) cell(item)
-                ],
-              ),
+              controlRow(rows[r]),
             ],
           ],
         );
@@ -419,7 +461,7 @@ class SkyCardTemplate extends StatelessWidget {
           switchLayer(),
         ],
         if (child != null && isExpanded) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
+          const SizedBox(height: layerRowGap),
           SizedBox(width: double.infinity, child: child),
         ],
         // No actions, no bar and no gap: nothing placeholders.

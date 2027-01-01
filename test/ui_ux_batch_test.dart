@@ -137,6 +137,10 @@ void main() {
     expect(find.byIcon(Icons.more_horiz), findsNothing);
     await tester.scrollUntilVisible(find.text('显示更多（已显示 60 / 130）'), 800,
         scrollable: find.byType(Scrollable).first);
+    // Tight rows leave the button just below the viewport
+    // edge after scrollUntilVisible; bring it fully in.
+    await tester.ensureVisible(find.text('显示更多（已显示 60 / 130）'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('显示更多（已显示 60 / 130）'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.scrollUntilVisible(find.text('显示更多（已显示 120 / 130）'), 800,

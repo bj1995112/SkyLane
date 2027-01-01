@@ -9,13 +9,16 @@
 // it, 状态/其余开关 right-to-left below, at most three
 // per row, two items right-anchored not evenly split)
 // when the card has a switch,
-// then the bottom actions on a fixed three-column grid
-// allocated from the bottom-right corner by priority
+// then the bottom actions hugging the right edge
+// (fixed 8 spacing, no equal-width cells) allocated
+// from the bottom-right corner by priority
 // （「更多」最右下，其次移出、主操作，再附加/收藏/状态/
 // 拖拽； switch-less cards排 their 收藏/状态/拖拽 there
 // too), three per row continuing right-to-left on the
-// row above, never into 「更多」; two actions take the
-// right two cells, never an even split. 「更多」 is
+// row above, never into 「更多」; two actions hug the
+// right together, never an even split. Control rows
+// use fixed 8 horizontal / 10 vertical spacing; a
+// 44-tall button scales into its slot, never squeezed. 「更多」 is
 // written as text, never a ⋯ icon. An empty layer renders nothing and
 // takes no space. Title never truncates (wraps in the
 // width the title controls leave it). Also the railGap
@@ -62,10 +65,14 @@ double _w(WidgetTester tester, String key) =>
     tester.getSize(find.byKey(ValueKey<String>(key))).width;
 double _right(WidgetTester tester, String key) =>
     tester.getTopRight(find.byKey(ValueKey<String>(key))).dx;
-double _centerX(WidgetTester tester, String key) =>
-    tester.getCenter(find.byKey(ValueKey<String>(key))).dx;
 double _centerY(WidgetTester tester, String key) =>
     tester.getCenter(find.byKey(ValueKey<String>(key))).dy;
+
+/// Painted horizontal gap between two neighbouring
+/// controls (left one's right edge to right one's left).
+double _gapBetween(WidgetTester tester, String left, String right) =>
+    tester.getRect(find.byKey(ValueKey<String>(right))).left -
+    tester.getRect(find.byKey(ValueKey<String>(left))).right;
 Finder get _bar => find.byKey(const ValueKey<String>('sky-card-action-bar'));
 Finder get _switchLayer =>
     find.byKey(const ValueKey<String>('sky-card-switch-layer'));
@@ -114,10 +121,10 @@ void main() {
       // No switch on this card: no switch layer, 状态/把手
       //排 in the bottom actions. Five actions allocated
       // from the bottom-right by priority （更多 > 移出 >
-      // 主操作 > 状态 > 把手） on a fixed three-column
-      // grid (cells 400/3): bottom row 主操作 left, 移出
-      // middle, 更多 right; row above 把手 middle, 状态
-      // right, left cell blank.
+      // 主操作 > 状态 > 把手）, hugging the right edge
+      // with fixed 8 spacing (no equal cells): bottom row
+      // 主操作/移出/更多 tight together, 更多 at the right
+      // edge; row above 把手/状态 tight at the right.
       expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
           findsNothing);
       expect(_bar, findsOneWidget);
@@ -125,22 +132,30 @@ void main() {
       expect(tester.getSize(_bar).width, 400);
       expect(tester.getTopLeft(_bar).dy,
           greaterThan(_dy(tester, 'summary-a') + 18));
-      expect(_centerX(tester, 'primary'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'status'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'handle'), closeTo(200, 0.5));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_dx(tester, 'more') - _right(tester, 'remove'),
+          SkyCardTemplate.controlSpacing);
+      expect(_dx(tester, 'remove') - _right(tester, 'primary'),
+          SkyCardTemplate.controlSpacing);
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
+      expect(_dx(tester, 'status') - _right(tester, 'handle'),
+          SkyCardTemplate.controlSpacing);
       expect(_centerY(tester, 'handle'), _centerY(tester, 'status'));
       expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
-      expect(_centerX(tester, 'remove'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
       expect(_centerY(tester, 'remove'), _centerY(tester, 'more'));
       expect(
           _centerY(tester, 'remove'), greaterThan(_centerY(tester, 'status')));
-      // Bar height = top row slot 20 + row gap 4 +
-      // bottom row tallest capped slot (primary 32) = 56;
-      // total = title 28 + 6 + summary 18 + 8 + bar 56.
+      // Bar height = top row slot 20 + row gap 10 +
+      // bottom row tallest slot (primary 32) = 62;
+      // total = title 28 + 6 + summary 18 + 10 + bar 62.
+      expect(SkyCardTemplate.controlSpacing, 8);
+      expect(SkyCardTemplate.layerRowGap, 10);
       expect(tester.getSize(_bar).height,
           SkyCardTemplate.railSlotMaxHeight + SkyCardTemplate.layerRowGap + 20);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 116);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 124);
+      // Palette hugs the expand capsule with the same 8.
+      expect(tester.getTopLeft(_capsule).dx - _right(tester, 'palette'),
+          SkyCardTemplate.controlSpacing);
       expect(tester.takeException(), isNull);
     });
 
@@ -165,36 +180,36 @@ void main() {
       expect(_w(tester, 'summary-row'), 400);
       expect(_dy(tester, 'summary-row'), greaterThan(_dy(tester, 'title-row')));
       expect(find.text('不应渲染'), findsNothing);
-      // Two bottom actions right-anchored on the
-      // three-column grid: 主操作 right cell, 状态 middle.
-      expect(_centerX(tester, 'primary'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'status'), closeTo(200, 0.5));
+      // Two bottom actions hug the right together:
+      // 状态 then 主操作 at the right edge, 8 apart.
+      expect(_right(tester, 'primary'), closeTo(400, 0.5));
+      expect(_dx(tester, 'primary') - _right(tester, 'status'),
+          SkyCardTemplate.controlSpacing);
       expect(_dy(tester, 'status'), greaterThan(_dy(tester, 'summary-row')));
     });
 
-    testWidgets('three actions split evenly, wide action scales to cell',
+    testWidgets('three actions hug right, wide action keeps width',
         (WidgetTester tester) async {
       await _pump(
         tester,
         SkyCardTemplate(
           title: '三操作',
           statusControl: _box('status', 40, 20),
-          // Wider than its 400/3 cell: shrinks to the cell
-          // instead of overflowing or wrapping to a new row.
           primaryAction: _box('primary', 200, 32),
           moreAction: _box('more', 24, 20),
         ),
       );
-      // Priority from bottom-right: 更多 right, 主操作
-      // middle, 状态 left.
-      expect(_centerX(tester, 'status'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'primary'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
-      // Painted width fits the cell (layout size stays 200
-      // under the scale-down fitted box).
+      // Priority from bottom-right: 更多 at the right
+      // edge, 主操作 8 before it, 状态 8 before that —
+      // tight together, not split into equal cells.
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_dx(tester, 'more') - _right(tester, 'primary'),
+          SkyCardTemplate.controlSpacing);
+      expect(_dx(tester, 'primary') - _right(tester, 'status'),
+          SkyCardTemplate.controlSpacing);
       expect(
           tester.getRect(find.byKey(const ValueKey<String>('primary'))).width,
-          lessThanOrEqualTo(400 / 3 + 0.5));
+          closeTo(200, 0.5));
       expect(_centerY(tester, 'primary'), _centerY(tester, 'status'));
       expect(tester.takeException(), isNull);
     });
@@ -240,7 +255,7 @@ void main() {
           tester.getBottomLeft(find.text('摘要')).dy);
     });
 
-    testWidgets('one action only: right cell, no placeholders',
+    testWidgets('one action only: right edge, no placeholders',
         (WidgetTester tester) async {
       await _pump(
         tester,
@@ -256,14 +271,14 @@ void main() {
         ),
       );
       // Full-width title row, then the bar: the lone
-      // action in the right cell under where the expand
-      // capsule would sit. Height = title 30 + gap 8 +
-      // slot 20 (same as the old centred bar).
+      // action at the right edge under where the expand
+      // capsule would sit. Height = title 30 + gap 10 +
+      // slot 20.
       expect(_w(tester, 'title-row'), 400);
       expect(tester.getSize(_bar).width, 400);
-      expect(_centerX(tester, 'primary'), closeTo(400 * 5 / 6, 0.5));
-      expect(_dy(tester, 'primary'), 38);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 58);
+      expect(_right(tester, 'primary'), closeTo(400, 0.5));
+      expect(_dy(tester, 'primary'), 40);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 60);
     });
 
     testWidgets('gap clamps to 8..32', (WidgetTester tester) async {
@@ -355,7 +370,7 @@ void main() {
       expect(tester.getTopLeft(_bar).dy, lessThan(expandedBarDy));
       expect(tester.getBottomLeft(_bar).dy,
           tester.getSize(find.byType(SkyCardTemplate)).height);
-      expect(_centerX(tester, 'primary'), closeTo(400 * 5 / 6, 0.5));
+      expect(_right(tester, 'primary'), closeTo(400, 0.5));
 
       await tester.tap(_capsule);
       await tester.pump();
@@ -426,8 +441,8 @@ void main() {
 
   group('SkyCardTemplate compact height', () {
     // Node-style card with the real shared buttons and the
-    // 44-tall star a page hands in: title 28 + summary line
-    // + bottom bar 32 = 92, no placeholder rows anywhere.
+    // 44-tall star a page hands in: title 28 + 6 + summary
+    // line + 10 + bottom bar 32 = 94, no placeholder rows.
     testWidgets('node-style card stays compact, slots in order',
         (WidgetTester tester) async {
       await _pump(
@@ -467,23 +482,27 @@ void main() {
       // the star stays in the bottom bar, height as before.
       expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
           findsNothing);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 92);
-      // The 44-tall star is capped to the slot height; the
-      // shared 「更多」 button is slot height and written
-      // as text, never a ⋯ icon.
-      expect(tester.getSize(find.byKey(const ValueKey<String>('star'))).height,
-          SkyCardTemplate.railSlotMaxHeight);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 94);
+      // The 44-tall star scales (painted) to the slot
+      // height instead of being squeezed; the shared
+      // 「更多」 button is slot height and written as
+      // text, never a ⋯ icon.
+      expect(tester.getRect(find.byKey(const ValueKey<String>('star'))).height,
+          closeTo(SkyCardTemplate.railSlotMaxHeight, 0.5));
       expect(tester.getSize(find.byKey(const ValueKey<String>('more'))).height,
           SkyCardTemplate.railSlotMaxHeight);
       expect(find.text('更多'), findsOneWidget);
       expect(find.byIcon(Icons.more_horiz), findsNothing);
       // Title row: palette → 展开 at the right edge. Bottom:
-      // star middle cell, 更多 right (centres 180/300) —
-      // two actions right-anchored, not evenly split.
+      // star tight before 更多 at the right edge — two
+      // actions hug the right, not evenly split.
       expect(_dx(tester, 'palette'), lessThan(tester.getTopLeft(_capsule).dx));
       expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
-      expect(_centerX(tester, 'star'), closeTo(180, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(300, 0.5));
+      expect(_right(tester, 'more'), closeTo(360, 0.5));
+      expect(
+          _dx(tester, 'more') -
+              tester.getRect(find.byKey(const ValueKey<String>('star'))).right,
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_dy(tester, 'star'),
           greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
       expect(find.text('展开'), findsOneWidget);
@@ -523,18 +542,20 @@ void main() {
         ),
         width: 360,
       );
-      // Switch layer adds one row over the old one-row
-      // bar: 92 + layer gap 8 + slot 32 = 132. Drag sits
-      // immediately before the main switch in the right
-      // two cells of the three-column layer (not evenly
-      // split), 更多 alone bottom-right below.
+      // Title 28 + 6 + summary 18 + 10 + switch layer 32
+      // + 10 + bottom bar 32 = 136. Drag hugs the main
+      // switch (fixed 8, not an equal cell away), 更多
+      // alone at the bottom-right below.
       expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
           findsOneWidget);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 132);
-      expect(_centerX(tester, 'drag'), closeTo(180, 0.5));
-      expect(_centerX(tester, 'switch-slot'), closeTo(300, 0.5));
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 136);
+      expect(_right(tester, 'switch-slot'), closeTo(360, 0.5));
+      expect(
+          _dx(tester, 'switch-slot') -
+              tester.getRect(find.byKey(const ValueKey<String>('drag'))).right,
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'drag'), _centerY(tester, 'switch-slot'));
-      expect(_centerX(tester, 'more'), closeTo(300, 0.5));
+      expect(_right(tester, 'more'), closeTo(360, 0.5));
       expect(_centerY(tester, 'more'),
           greaterThan(_centerY(tester, 'switch-slot')));
       expect(tester.takeException(), isNull);
@@ -585,9 +606,12 @@ void main() {
           greaterThan(titleSize.height));
       expect(tester.getTopLeft(_bar).dy,
           greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
-      expect(_centerX(tester, 'star'), closeTo(180, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(300, 0.5));
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 102);
+      expect(_right(tester, 'more'), closeTo(360, 0.5));
+      expect(
+          _dx(tester, 'more') -
+              tester.getRect(find.byKey(const ValueKey<String>('star'))).right,
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 104);
       expect(find.text('展开'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -629,28 +653,39 @@ void main() {
               .dy));
       expect(tester.getTopLeft(_bar).dy,
           greaterThan(tester.getBottomLeft(_switchLayer).dy));
-      // Row 1: 收藏 → 拖拽 → 主开关 (cells 400/3).
-      expect(_centerX(tester, 'fav'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'drag'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'main-switch'), closeTo(400 * 5 / 6, 0.5));
+      // Row 1: 收藏 → 拖拽 → 主开关 tight at the right
+      // edge, fixed 8 between neighbours.
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'drag', 'main-switch'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'fav', 'drag'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       // Row 2 right-to-left: sw1 under the main switch,
-      // then sw2, sw3 towards the left.
-      expect(_centerX(tester, 'sw1'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'sw2'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'sw3'), closeTo(400 / 6, 0.5));
+      // then sw2, sw3 tight towards the left.
+      expect(_right(tester, 'sw1'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'sw2', 'sw1'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'sw3', 'sw2'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'sw1'), _centerY(tester, 'sw3'));
-      expect(_centerY(tester, 'sw1'),
-          greaterThan(_centerY(tester, 'main-switch')));
-      // Row 3 right-to-left again: sw4 in the right cell.
-      expect(_centerX(tester, 'sw4'), closeTo(400 * 5 / 6, 0.5));
+      // Vertical gap between control rows is fixed 10.
+      expect(
+          tester.getRect(find.byKey(const ValueKey<String>('sw1'))).top -
+              tester
+                  .getRect(find.byKey(const ValueKey<String>('main-switch')))
+                  .bottom,
+          closeTo(SkyCardTemplate.layerRowGap, 0.5));
+      // Row 3 right-to-left again: sw4 at the right edge.
+      expect(_right(tester, 'sw4'), closeTo(400, 0.5));
       expect(_centerY(tester, 'sw4'), greaterThan(_centerY(tester, 'sw1')));
-      // Layer height = 3 rows of 20 + 2 row gaps of 4.
+      // Layer height = 3 rows of 20 + 2 row gaps of 10.
       expect(tester.getSize(_switchLayer).height,
           20 * 3 + SkyCardTemplate.layerRowGap * 2);
-      // Bottom untouched by the switches: 主操作 middle
-      // cell, 更多 right.
-      expect(_centerX(tester, 'primary'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
+      // Bottom untouched by the switches: 主操作 tight
+      // before 更多 at the right edge.
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'primary', 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(tester.takeException(), isNull);
     });
 
@@ -676,22 +711,27 @@ void main() {
         ),
       );
       expect(_switchLayer, findsNothing);
-      // Bottom row by priority: primary left, remove
-      // middle, more bottom-right.
-      expect(_centerX(tester, 'primary'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'remove'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
+      // Bottom row by priority tight at the right:
+      // primary, remove, more bottom-right.
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'remove', 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'primary', 'remove'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
-      // Row above right-to-left: e1 right, e2 middle,
-      // e3 left.
-      expect(_centerX(tester, 'e1'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'e2'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'e3'), closeTo(400 / 6, 0.5));
+      // Row above right-to-left tight: e1 right edge,
+      // then e2, e3 towards the left.
+      expect(_right(tester, 'e1'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'e2', 'e1'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'e3', 'e2'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'e1'), lessThan(_centerY(tester, 'more')));
-      // Top row right-to-left: e4 right, e5 middle,
-      // left cell blank (short row stays right-anchored).
-      expect(_centerX(tester, 'e4'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'e5'), closeTo(200, 0.5));
+      // Top row right-to-left: e4 right edge, e5 tight
+      // before it (short row stays right-anchored).
+      expect(_right(tester, 'e4'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'e5', 'e4'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'e4'), lessThan(_centerY(tester, 'e1')));
       expect(tester.getSize(_bar).height,
           20 * 3 + SkyCardTemplate.layerRowGap * 2);
@@ -712,9 +752,11 @@ void main() {
           moreAction: _box('more', 40, 20),
         ),
       );
-      expect(_centerX(tester, 'primary'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'remove'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'remove', 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'primary', 'remove'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
 
       await _pump(
@@ -727,10 +769,12 @@ void main() {
           moreAction: _box('more', 40, 20),
         ),
       );
-      expect(_centerX(tester, 'primary'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'remove'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
-      expect(_centerX(tester, 'e1'), closeTo(400 * 5 / 6, 0.5));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'remove', 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'primary', 'remove'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_right(tester, 'e1'), closeTo(400, 0.5));
       expect(_centerY(tester, 'e1'), lessThan(_centerY(tester, 'more')));
       expect(tester.takeException(), isNull);
     });
@@ -751,11 +795,13 @@ void main() {
           mainSwitch: _box('main-switch', 44, 20),
         ),
       );
-      expect(_centerX(tester, 'fav'), closeTo(400 / 6, 0.5));
-      expect(_centerX(tester, 'drag'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'main-switch'), closeTo(400 * 5 / 6, 0.5));
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'drag', 'main-switch'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'fav', 'drag'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'fav'), _centerY(tester, 'main-switch'));
-      expect(_centerX(tester, 'status'), closeTo(400 * 5 / 6, 0.5));
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
       expect(_centerY(tester, 'status'),
           greaterThan(_centerY(tester, 'main-switch')));
       expect(tester.takeException(), isNull);
@@ -780,12 +826,53 @@ void main() {
       expect(find.byKey(const ValueKey<String>('child')), findsNothing);
       expect(_switchLayer, findsOneWidget);
       expect(_bar, findsNothing);
-      // Right two cells of the three-column layer: drag
-      // immediately before the switch, not evenly split.
-      expect(_centerX(tester, 'drag'), closeTo(200, 0.5));
-      expect(_centerX(tester, 'sw1'), closeTo(400 * 5 / 6, 0.5));
+      // Drag tight before the switch at the right edge,
+      // not an equal cell away.
+      expect(_right(tester, 'sw1'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'drag', 'sw1'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_dy(tester, 'drag'),
           greaterThan(tester.getBottomLeft(find.text('摘要字段')).dy));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('SkyCardTemplate slot scaling', () {
+    // Regression (device screenshot): a 44-tall primary
+    // button squeezed into the 32 slot clipped its label
+    // top/bottom. The slot must scale the whole button.
+    testWidgets('44-tall button scales into slot, label unclipped',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '连接状态',
+          summary: const <Widget>[Text('未连接')],
+          primaryAction: FilledButton(
+            key: const ValueKey<String>('connect'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            ),
+            onPressed: () {},
+            child: const Text('连接'),
+          ),
+          moreAction: _box('more', 40, 20),
+        ),
+        width: 360,
+      );
+      final Rect button =
+          tester.getRect(find.byKey(const ValueKey<String>('connect')));
+      final Rect label = tester.getRect(find.text('连接'));
+      expect(button.height, closeTo(SkyCardTemplate.railSlotMaxHeight, 0.5));
+      expect(button.right, lessThan(360));
+      expect(_right(tester, 'more'), closeTo(360, 0.5));
+      expect(_gapBetween(tester, 'connect', 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      // Label fully inside the painted button, with
+      // breathing room top and bottom (not clipped).
+      expect(label.top, greaterThan(button.top));
+      expect(label.bottom, lessThan(button.bottom));
       expect(tester.takeException(), isNull);
     });
   });

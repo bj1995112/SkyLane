@@ -166,11 +166,11 @@ void main() {
     final Finder handle = find.byType(ReorderableDragStartListener);
     expect(handle, findsWidgets);
     final Size handleSize = tester.getSize(handle.first);
-    // F template: the handle keeps its 44 width but is capped
-    // to the 32px action-bar slot height, centred in its
-    // equal-width cell.
+    // F template: the handle keeps its natural 44 size and
+    // is scaled (not squeezed) into the 32px slot, so its
+    // layout size stays 44 while painting at slot height.
     expect(handleSize.width, greaterThanOrEqualTo(44));
-    expect(handleSize.height, 32);
+    expect(handleSize.height, 44);
     expect(tester.takeException(), isNull);
   });
 

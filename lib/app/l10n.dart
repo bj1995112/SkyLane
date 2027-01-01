@@ -200,6 +200,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '流分类': 'Flow Classes',
   '流行为': 'Flow Actions',
   '流策略': 'Flow Policies',
+  '规则表': 'Rule table',
   '规则集': 'Rule Sets',
   '路由链': 'Routing Chain',
   '命中分析': 'Hit Analysis',

@@ -453,24 +453,15 @@ class _StrategyPageState extends State<StrategyPage> {
   String _strategyTab = '规则表';
   String _diagTab = '命中分析';
 
-  /// Per-tab scroll offsets: switching tabs restores where
-  /// each tab was left (expanded rule cards already persist
-  /// in [_expandedPolicies] across tab/layout switches).
-  final Map<String, double> _tabScrollOffsets = <String, double>{};
-
+  /// Switching tabs keeps the one page scroll offset:
+  /// the tab bar stays exactly where it is on screen
+  /// instead of each tab restoring its own offset and
+  /// the whole page jumping to a different position per
+  /// tab (expanded rule cards already persist in
+  /// [_expandedPolicies] across tab/layout switches).
   void _switchStrategyTab(String label) {
     if (label == _strategyTab) return;
-    if (_scrollController.hasClients) {
-      _tabScrollOffsets[_strategyTab] = _scrollController.offset;
-    }
     setState(() => _strategyTab = label);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      final double target = _tabScrollOffsets[label] ?? 0;
-      _scrollController.jumpTo(
-        target.clamp(0, _scrollController.position.maxScrollExtent),
-      );
-    });
   }
 
   AppController? get _appController =>
@@ -1450,6 +1441,9 @@ class _StrategyPageState extends State<StrategyPage> {
   /// 分区内容本体：页签版与一页滚动版子页共用同一份，
   /// 出口池 / 规则集 / 诊断不另造变体。
   List<Widget> _sectionContent(String page) {
+    // The section header owns the 新建 action for every
+    // section (规则表 included), so the rule stream does
+    // not repeat its own 新建 button under it.
     switch (page) {
       case '出口池':
         return <Widget>[_poolsCard()];
@@ -1462,7 +1456,7 @@ class _StrategyPageState extends State<StrategyPage> {
       case '链路追踪':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
-        return <Widget>[_policyCardStream()];
+        return <Widget>[_policyCardStream(showNewAction: false)];
     }
   }
 
@@ -1608,9 +1602,12 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ];
       case StrategyLayout.tabs:
-        // 四页签同壳：内容区卡卡头标题为当前页签、折叠
-        // 摘要为其副标题/条数，等宽四页签在卡头下，
-        // 分区头只留副标题+新建（不重复标题），本体原样。
+        // 四页签同壳同构：内容区卡标题固定「内容区」
+        // 不随页签变（不与页签重复），折叠摘要为当前
+        // 分区副标题，等宽四页签在卡头下；四个分区
+        // 全部走同一分区模板（同高分区头：副标题+新建，
+        // 规则表不绕过），切页签不恢复各自滚动位置，
+        // 页签条停在同一位置不乱跳。
         final String tab = _strategyTab;
         return <Widget>[
           ..._sceneAndDraft(),
@@ -1618,21 +1615,12 @@ class _StrategyPageState extends State<StrategyPage> {
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.md),
           _contentCard(
-            title: tab == '规则表'
-                ? context.pick('规则表', 'Rule table')
-                : context.tr(tab),
-            summary: tab == '规则表'
-                ? context.pick(
-                    '启用 ${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} 条 · 自上而下首中即停',
-                    '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} enabled · Top-down, first match wins')
-                : _sectionMeta(tab).$1,
+            title: context.pick('内容区', 'Content'),
+            summary: _sectionMeta(tab).$1,
             children: <Widget>[
               _strategyTabs(),
               const SizedBox(height: AppSpacing.lg),
-              if (tab == '规则表')
-                _policyCardStream()
-              else
-                _sectionTemplate(tab, showBack: false),
+              _sectionTemplate(tab, showBack: false),
             ],
           ),
         ];
@@ -1798,6 +1786,12 @@ class _StrategyPageState extends State<StrategyPage> {
   /// 操作的分区为 null）。页签版分区头与一页滚动版子页头
   /// 共用，保证两版标题/副标题/新建一致。
   (String, String?, VoidCallback?) _sectionMeta(String page) => switch (page) {
+        '规则表' => (
+            // 条数已在页签副标与场景摘要，副标题不重复。
+            context.pick('自上而下 · 首中即停', 'Top-down · first hit wins'),
+            context.pick('新建', 'New'),
+            () => _editPolicy(null)
+          ),
         '规则集' => (
             context.pick('供流分类引用的规则集合',
                 'Predefined rule collections referenced by flow classes'),
@@ -1830,61 +1824,67 @@ class _StrategyPageState extends State<StrategyPage> {
         _ => ('', null, null),
       };
 
-  /// 分区头部本体：只留一行副标题 + 右端小号蓝色描边
-  /// 「+新建」胶囊（仅真有新建操作的分区）。标题已在
-  /// 内容区卡卡头（页签版与页签同名），这里不重复。
+  /// 分区头部本体（四分区同构）：一行副标题 + 右端
+  /// 小号蓝色描边「+新建」胶囊（仅真有新建操作的
+  /// 分区），整行最小高 36——没有新建的诊断也占
+  /// 同高，切页签时页签下第一行起始位置不变。
+  /// 标题在内容区卡卡头，这里不重复。
   Widget _sectionHeader(String page) {
     final (String subtitle, String? actionLabel, VoidCallback? onAction) =
         _sectionMeta(page);
     final Color blue = context.palette.primarySolid;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        Expanded(
-          child: Text(
-            subtitle,
-            softWrap: true,
-            overflow: TextOverflow.visible,
-            style: AppText.of(context).caption(
-              context.palette.textSecondary,
-            ),
-          ),
-        ),
-        if (actionLabel != null && onAction != null)
-          Material(
-            color: AppColors.transparent,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: InkWell(
-              key: ValueKey<String>('strategy-section-new-$page'),
-              onTap: onAction,
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 36),
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  border: Border.all(color: blue),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(Icons.add, size: 14, color: blue),
-                    const SizedBox(width: AppSpacing.s3),
-                    Text(
-                      actionLabel,
-                      style: TextStyle(
-                        color: blue,
-                        fontSize: AppType.bodySmall,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
+    return ConstrainedBox(
+      key: ValueKey<String>('strategy-section-header-$page'),
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              subtitle,
+              softWrap: true,
+              overflow: TextOverflow.visible,
+              style: AppText.of(context).caption(
+                context.palette.textSecondary,
               ),
             ),
           ),
-      ],
+          if (actionLabel != null && onAction != null)
+            Material(
+              color: AppColors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: InkWell(
+                key: ValueKey<String>('strategy-section-new-$page'),
+                onTap: onAction,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    border: Border.all(color: blue),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.add, size: 14, color: blue),
+                      const SizedBox(width: AppSpacing.s3),
+                      Text(
+                        actionLabel,
+                        style: TextStyle(
+                          color: blue,
+                          fontSize: AppType.bodySmall,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2638,7 +2638,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// content-card header (no double title); this header row is
   /// only 批量改行为 + ＋新建 on one row, body unchanged. No
   /// separate class/behaviour/policy/route-chain sub-pages.
-  Widget _policyCardStream() {
+  Widget _policyCardStream({bool showNewAction = true}) {
     final List<FlowPolicy> policies = _profile.policies;
     final String query = _policyQuery.trim();
     final List<int> hits = <int>[
@@ -2653,8 +2653,9 @@ class _StrategyPageState extends State<StrategyPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        // 头部动作行：批量改行为与 ＋新建同行（标题/副标题
-        // 已在内容区卡头，本体以下原样）。
+        // 头部动作行：批量改行为（+ ＋新建，仅一页滚动版
+        // 内容卡直接用本流时；页签/子页的新建在分区头，
+        // 不重复）。
         SizedBox(
           width: double.infinity,
           child: Wrap(
@@ -2668,36 +2669,37 @@ class _StrategyPageState extends State<StrategyPage> {
                 onPressed: _showBehaviourBatchSheet,
                 child: Text(context.pick('批量改行为', 'Batch behaviour')),
               ),
-              Material(
-                color: context.palette.primarySolid,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: InkWell(
-                  key: const ValueKey<String>('strategy-policy-new'),
-                  onTap: () => _editPolicy(null),
+              if (showNewAction)
+                Material(
+                  color: context.palette.primarySolid,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(Icons.add,
-                            size: 15, color: context.palette.onPrimary),
-                        const SizedBox(width: AppSpacing.xxs),
-                        Text(
-                          context.pick('新建', 'New'),
-                          style: TextStyle(
-                            color: context.palette.onPrimary,
-                            fontSize: AppType.bodyCompact,
-                            fontWeight: FontWeight.w700,
+                  child: InkWell(
+                    key: const ValueKey<String>('strategy-policy-new'),
+                    onTap: () => _editPolicy(null),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.add,
+                              size: 15, color: context.palette.onPrimary),
+                          const SizedBox(width: AppSpacing.xxs),
+                          Text(
+                            context.pick('新建', 'New'),
+                            style: TextStyle(
+                              color: context.palette.onPrimary,
+                              fontSize: AppType.bodyCompact,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ),

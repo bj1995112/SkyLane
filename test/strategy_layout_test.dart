@@ -149,21 +149,25 @@ void main() {
     expect(find.textContaining('未连接'), findsWidgets);
     expect(find.textContaining('规则表'), findsWidgets);
     expect(find.textContaining('规则集'), findsWidgets);
-    // Content card expanded by default, tabs inside it; its
-    // header is the section name + one subtitle, no 内容区
-    // double title.
-    expect(find.text('内容区'), findsNothing);
+    // Content card expanded by default, tabs inside it;
+    // its title is fixed 内容区 (never the tab name, so
+    // it does not duplicate the tab or change per tab).
+    expect(find.text('内容区'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
         findsOneWidget);
     expect(find.text('批量改行为'), findsOneWidget);
-    // 批量改行为与 ＋新建同行。
-    final double batchDy = tester
-        .getCenter(find.byKey(const ValueKey<String>('strategy-policy-batch')))
-        .dy;
-    final double newDy = tester
-        .getCenter(find.byKey(const ValueKey<String>('strategy-policy-new')))
-        .dy;
-    expect((batchDy - newDy).abs(), lessThan(2));
+    // 规则表 also goes through the shared section header
+    // （副标题+新建， same height as the other tabs); the
+    // stream itself does not repeat a 新建 button.
+    expect(find.byKey(const ValueKey<String>('strategy-section-new-规则表')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-policy-new')),
+        findsNothing);
+    final double rulesHeaderHeight = tester
+        .getSize(
+            find.byKey(const ValueKey<String>('strategy-section-header-规则表')))
+        .height;
+    expect(rulesHeaderHeight, greaterThanOrEqualTo(36));
     // Scene collapsed summary: name + sub-line under the
     // title; the 切换场景 capsule sits in the bottom action
     // bar (F template), below the summary.
@@ -235,8 +239,8 @@ void main() {
     expect(find.text('QUIC 拦截'), findsNothing);
 
     // Tabs reach the same sections. 四页签同内容区卡壳：
-    // 卡头标题为当前页签，分区头只留副标题/新建、
-    // 不重复标题。
+    // 卡头标题固定内容区，分区头同构（副标题+新建、
+    // 同高），不重复标题。
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
     await tester.pump(const Duration(milliseconds: 400));
     // Same section template as the scroll sub-page, no back link.
@@ -249,6 +253,13 @@ void main() {
     expect(find.text('选择器决定池内如何挑节点'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-出口池')),
         findsOneWidget);
+    expect(find.text('内容区'), findsOneWidget);
+    expect(
+        tester
+            .getSize(find
+                .byKey(const ValueKey<String>('strategy-section-header-出口池')))
+            .height,
+        rulesHeaderHeight);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则集')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
@@ -265,6 +276,15 @@ void main() {
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsNothing);
     expect(find.text('命中分析与链路追踪'), findsOneWidget);
+    // 诊断 has no 新建 action but its section header is
+    // the same height, so content starts at the same y.
+    expect(
+        tester
+            .getSize(find
+                .byKey(const ValueKey<String>('strategy-section-header-诊断')))
+            .height,
+        rulesHeaderHeight);
+    expect(find.text('内容区'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-diag-命中分析')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-diag-链路追踪')),
@@ -360,7 +380,8 @@ void main() {
     expect(find.textContaining('当前场景 · 示例'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('tab switch remembers scroll and expanded rule; drag reorders',
+  testWidgets(
+      'tab switch keeps scroll position and expanded rule; drag reorders',
       (WidgetTester tester) async {
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
@@ -390,7 +411,9 @@ void main() {
             skipOffstage: false),
         findsOneWidget);
 
-    // Scroll down, switch away and back: offset + expansion kept.
+    // Scroll down, switch away and back: the page offset
+    // never jumps to a per-tab remembered position (the
+    // tab bar stays put), expansion kept.
     await tester.drag(find.byType(ListView).first, const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 400));
     final ScrollableState scrollable =
@@ -407,11 +430,20 @@ void main() {
         .pixels;
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
     await tester.pump(const Duration(milliseconds: 400));
+    // No per-tab restore: the offset is kept, only
+    // clamped to the shorter tab's scroll extent (it
+    // never jumps back to that tab's own remembered
+    // position or to the top).
+    final ScrollPosition poolsPosition =
+        tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+    expect(poolsPosition.pixels,
+        closeTo(offsetAtSwitch.clamp(0, poolsPosition.maxScrollExtent), 1));
+    expect(poolsPosition.pixels, greaterThan(0));
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则表')));
     await tester.pump(const Duration(milliseconds: 400));
     final ScrollableState restored =
         tester.state<ScrollableState>(find.byType(Scrollable).first);
-    expect(restored.position.pixels, closeTo(offsetAtSwitch, 1));
+    expect(restored.position.pixels, closeTo(poolsPosition.pixels, 1));
     expect(
         find.byKey(ValueKey<String>('policy-fields-$firstId'),
             skipOffstage: false),
