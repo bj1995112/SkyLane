@@ -101,6 +101,7 @@ Future<void> _revealAndTapDelete(WidgetTester tester) async {
   await tester.tap(find.text('停用专属池'));
   await tester.pump(const Duration(milliseconds: 500));
   await tester.ensureVisible(find.text('删除停用池'));
+  await tester.pump(const Duration(milliseconds: 500));
   await tester.tap(find.text('删除停用池'));
   await tester.pump(const Duration(milliseconds: 500));
 }

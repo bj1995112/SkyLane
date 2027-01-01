@@ -230,7 +230,7 @@ enum CardKind {
 
   /// Home default-exit shell: appearance only, the pool mode /
   /// current-node content is never field-gated. Its slot is
-  /// `home.exit`, distinct from the pool card's `pool.<id>`
+  /// `home.exit`, distinct from the pool card's `proxy.pool.<id>`
   /// slot on the proxy page.
   homeExit('首页默认出口卡', 'Home Default Exit Card', <CardInfoField>[]),
 
@@ -277,17 +277,26 @@ enum CardKind {
   final List<CardInfoField> fields;
 
   /// The kind behind one layer: a slot id's prefix names its
-  /// card (`policy.` / `pool.` / `single.` / `node.` /
-  /// `subscription.`), otherwise the scope decides.
+  /// card (`policy.` / `proxy.pool.` / `proxy.single.` /
+  /// `node.` / `proxy.subscription.`; legacy `pool.` /
+  /// `single.` / `subscription.` still recognised so an
+  /// unmigrated in-memory config keeps its kind), otherwise
+  /// the scope decides.
   static CardKind of(
       {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
     if (slotId != null) {
       if (slotId.startsWith('policy.')) return CardKind.rule;
-      if (slotId.startsWith('pool.') || slotId.startsWith('single.')) {
+      if (slotId.startsWith('proxy.pool.') ||
+          slotId.startsWith('proxy.single.') ||
+          slotId.startsWith('pool.') ||
+          slotId.startsWith('single.')) {
         return CardKind.pool;
       }
       if (slotId.startsWith('node.')) return CardKind.node;
-      if (slotId.startsWith('subscription.')) return CardKind.subscription;
+      if (slotId.startsWith('proxy.subscription.') ||
+          slotId.startsWith('subscription.')) {
+        return CardKind.subscription;
+      }
       if (slotId == 'home.connection') return CardKind.homeConnection;
       if (slotId == 'home.traffic') return CardKind.homeTraffic;
       if (slotId == 'home.exit') return CardKind.homeExit;
@@ -1375,6 +1384,84 @@ class CardStyleConfig {
 
   static const CardStyleConfig factory = CardStyleConfig();
 
+  /// Legacy proxy-card slot prefixes -> standard prefixes
+  /// （代理页标准卡： `subscription.<id>` / `pool.<id>` /
+  /// `single.<id>` became `proxy.subscription.<id>` /
+  /// `proxy.pool.<id>` / `proxy.single.<id>`; node entry
+  /// cards keep `node.<id>`). A persisted appearance under a
+  /// legacy slot migrates to the standard slot on load, and
+  /// an unmigrated in-memory config still resolves through
+  /// the legacy patch, so a saved look is never lost. The
+  /// standard slot wins when both exist; migration is
+  /// idempotent (its output has no legacy keys left).
+  static const Map<String, String> legacyProxySlotPrefixes =
+      <String, String>{
+    'subscription.': 'proxy.subscription.',
+    'pool.': 'proxy.pool.',
+    'single.': 'proxy.single.',
+  };
+
+  /// Standard slot id for a legacy one, or null when [slotId]
+  /// is not a legacy proxy slot (already standard, a node
+  /// slot, or any other card's slot).
+  static String? standardSlotIdOf(String slotId) {
+    for (final MapEntry<String, String> e
+        in legacyProxySlotPrefixes.entries) {
+      if (slotId.startsWith(e.key) && slotId.length > e.key.length) {
+        return '${e.value}${slotId.substring(e.key.length)}';
+      }
+    }
+    return null;
+  }
+
+  /// Legacy slot id behind a standard one, or null.
+  static String? legacySlotIdOf(String slotId) {
+    for (final MapEntry<String, String> e
+        in legacyProxySlotPrefixes.entries) {
+      if (slotId.startsWith(e.value) && slotId.length > e.value.length) {
+        return '${e.key}${slotId.substring(e.value.length)}';
+      }
+    }
+    return null;
+  }
+
+  /// [slots] with every legacy proxy slot moved to its
+  /// standard id (standard wins on conflict, legacy dropped).
+  static Map<String, CardStylePatch> migrateLegacyProxySlots(
+      Map<String, CardStylePatch> slots) {
+    if (!slots.keys.any((String k) => standardSlotIdOf(k) != null)) {
+      return slots;
+    }
+    final Map<String, CardStylePatch> result = <String, CardStylePatch>{
+      for (final MapEntry<String, CardStylePatch> e in slots.entries)
+        if (standardSlotIdOf(e.key) == null) e.key: e.value,
+    };
+    for (final MapEntry<String, CardStylePatch> e in slots.entries) {
+      final String? standard = standardSlotIdOf(e.key);
+      if (standard != null) result.putIfAbsent(standard, () => e.value);
+    }
+    return result;
+  }
+
+  /// This config with legacy proxy slots migrated; returns
+  /// `this` when there is nothing to move.
+  CardStyleConfig migrateLegacyProxyCardSlots() {
+    final Map<String, CardStylePatch> migrated =
+        migrateLegacyProxySlots(slots);
+    if (identical(migrated, slots)) return this;
+    return CardStyleConfig(global: global, scopes: scopes, slots: migrated);
+  }
+
+  /// Slot patch with legacy fallback: the standard slot's
+  /// patch, else the legacy slot's (unmigrated in-memory
+  /// config), else null.
+  CardStylePatch? _slotPatch(String slotId) {
+    final CardStylePatch? direct = slots[slotId];
+    if (direct != null) return direct;
+    final String? legacy = legacySlotIdOf(slotId);
+    return legacy == null ? null : slots[legacy];
+  }
+
   final CardStylePatch global;
 
   /// Patches for home / strategy / rules / proxy / subscription (never global).
@@ -1387,7 +1474,7 @@ class CardStyleConfig {
   /// follows the one below. The global layer always exists.
   CardStylePatch? patchFor(
       {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
-    if (slotId != null) return slots[slotId];
+    if (slotId != null) return _slotPatch(slotId);
     if (scope == CardStyleScope.global) return global;
     return scopes[scope];
   }
@@ -1428,7 +1515,8 @@ class CardStyleConfig {
     if (scope != CardStyleScope.global && scopePatch != null) {
       merged = scopePatch.mergeOver(merged);
     }
-    final CardStylePatch? slotPatch = slotId == null ? null : slots[slotId];
+    final CardStylePatch? slotPatch =
+        slotId == null ? null : _slotPatch(slotId);
     if (slotPatch != null) merged = slotPatch.mergeOver(merged);
     final CardInfoStyle infoStyle = merged.infoStyle ?? CardInfoStyle.detailed;
     final Set<CardInfoField> checked =
@@ -1542,7 +1630,7 @@ class CardStyleConfig {
     if (rawSlots is Map) {
       for (final MapEntry<dynamic, dynamic> e in rawSlots.entries) {
         final String key = '${e.key}'.trim();
-        if (key.isEmpty || key.length > 64 || slots.length >= 200) continue;
+        if (key.isEmpty || key.length > 128 || slots.length >= 200) continue;
         final CardStylePatch patch = patchOf(e.value);
         if (!patch.isEmpty) slots[key] = patch;
       }
@@ -1550,7 +1638,10 @@ class CardStyleConfig {
     return CardStyleConfig(
       global: patchOf(json['global']),
       scopes: scopes,
-      slots: slots,
+      // 存量外观迁移： legacy proxy slots move to the standard
+      // ids on load, so the next save persists only standard
+      // keys and the saved look follows its card.
+      slots: migrateLegacyProxySlots(slots),
     );
   }
 

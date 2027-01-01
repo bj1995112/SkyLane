@@ -5063,7 +5063,7 @@ class _StrategyPageState extends State<StrategyPage> {
         .where((ProxyNode n) => n.id == policy.directNodeId)
         .firstOrNull;
     final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.proxy, 'single.${policy.id}');
+        _cardStyle(CardStyleScope.proxy, 'proxy.single.${policy.id}');
     final bool expanded = _expandedSingles.contains(policy.id);
     final Widget header = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5080,7 +5080,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           style: style,
           trailing: CardStyleEntryButton(
-            slotId: 'single.${policy.id}',
+            slotId: 'proxy.single.${policy.id}',
             slotLabel: node?.name ?? policy.name,
             scope: CardStyleScope.proxy,
             compact: true,
@@ -5146,7 +5146,7 @@ class _StrategyPageState extends State<StrategyPage> {
       _ => '当前 ${current!.node!.name}',
     };
     final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.proxy, 'pool.${pool.id}');
+        _cardStyle(CardStyleScope.proxy, 'proxy.pool.${pool.id}');
     return Opacity(
       opacity: inactive ? 0.55 : 1,
       child: _poolShell(
@@ -5237,7 +5237,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
               style: style,
               trailing: CardStyleEntryButton(
-                slotId: 'pool.${pool.id}',
+                slotId: 'proxy.pool.${pool.id}',
                 slotLabel: pool.name,
                 scope: CardStyleScope.proxy,
                 compact: true,

@@ -458,6 +458,7 @@ class PoolCardHeader extends StatelessWidget {
     this.style,
     this.trailing,
     this.showChevron = true,
+    this.showTitle = true,
   });
 
   /// Header from the unified [PoolCardFields] set — the one
@@ -476,6 +477,7 @@ class PoolCardHeader extends StatelessWidget {
     ResolvedCardStyle? style,
     Widget? trailing,
     bool showChevron = true,
+    bool showTitle = true,
   }) {
     return PoolCardHeader(
       key: key,
@@ -497,6 +499,7 @@ class PoolCardHeader extends StatelessWidget {
       style: style,
       trailing: trailing,
       showChevron: showChevron,
+      showTitle: showTitle,
     );
   }
 
@@ -542,6 +545,13 @@ class PoolCardHeader extends StatelessWidget {
   /// [expanded] null otherwise shows › (tap opens a picker).
   final bool showChevron;
 
+  /// False omits the name row: the proxy standard card's head
+  /// already titles the card, and its expanded 信息 section
+  /// reuses this field set (badges / current / meta / timing
+  /// / latency) without repeating the name. Every other
+  /// surface keeps the title (default).
+  final bool showTitle;
+
   @override
   Widget build(BuildContext context) {
     final String displayName =
@@ -584,11 +594,13 @@ class PoolCardHeader extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(displayName,
-                      softWrap: true,
-                      overflow: TextOverflow.visible,
-                      style: nameStyle),
-                  const SizedBox(height: AppSpacing.xs),
+                  if (showTitle) ...<Widget>[
+                    Text(displayName,
+                        softWrap: true,
+                        overflow: TextOverflow.visible,
+                        style: nameStyle),
+                    const SizedBox(height: AppSpacing.xs),
+                  ],
                   AttributeBadgeRow(badges: shownBadges),
                   if (style == null ||
                       style!.fields.contains(CardInfoField.route)) ...<Widget>[

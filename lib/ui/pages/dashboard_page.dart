@@ -4241,7 +4241,7 @@ class _DashboardPageState extends State<DashboardPage>
             };
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
-            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
+            scope: CardStyleScope.proxy, slotId: 'proxy.pool.${pool.id}')
         : null;
     final Widget header = PoolCardHeader.fromFields(
       fields: PoolCardFields.forPool(
@@ -4851,7 +4851,7 @@ class _DashboardPageState extends State<DashboardPage>
             : null;
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
-            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
+            scope: CardStyleScope.proxy, slotId: 'proxy.pool.${pool.id}')
         : null;
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,

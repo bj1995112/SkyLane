@@ -53,7 +53,7 @@ void main() {
               CardStylePatch(appearance: CardAppearance.sakura),
         },
         slots: <String, CardStylePatch>{
-          'pool.p1': CardStylePatch(infoStyle: CardInfoStyle.compact),
+          'proxy.pool.p1': CardStylePatch(infoStyle: CardInfoStyle.compact),
         },
       ),
       cardPresetLibrary: const CardPresetLibrary().save(

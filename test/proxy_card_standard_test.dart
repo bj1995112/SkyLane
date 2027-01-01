@@ -1,0 +1,310 @@
+// 代理页标准卡：三段（订阅 / 出口 / 全部节点）统一一壳一头、
+// 折叠摘要 ≤4 真实字段 + 一主操作、展开信息/内容/操作三段
+// 标题与间距一致；存量外观旧 slot 与旧折叠键迁移不丢失且幂等。
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/ui/pages/subscriptions_page.dart';
+import 'package:skylane/ui/widgets/card_system.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
+import 'package:skylane/ui/widgets/proxy_card_standard.dart';
+
+ProxyNode _node(String id, String name) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+      region: 'HK',
+      subscriptionId: 'sub1',
+    );
+
+Future<void> _pump(WidgetTester tester) async {
+  final AppController app = AppController();
+  app.state.subscriptions.add(Subscription(
+    id: 'sub1',
+    name: '示例订阅',
+    url: 'https://example.com/sub?token=fake',
+    nodes: <ProxyNode>[_node('n1', '香港 01'), _node('n2', '香港 02')],
+    lastUpdatedAt: DateTime(2026, 12, 1, 9, 30),
+  ));
+  app.state.metaBySubscriptionId['sub1'] = SubscriptionMeta(
+    formatLabel: 'Clash YAML',
+    containsStrategy: true,
+    fetchViaProxy: true,
+  );
+  app.state.nodeLatencies['n1'] =
+      NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 1));
+  app.state.activeProfile = RoutingProfile(
+    id: 'p1',
+    name: '测试场景',
+    pools: <ExitPool>[
+      ExitPool(
+        id: 'pool-main',
+        name: '香港池',
+        nodeIds: <String>['n1', 'n2'],
+        selectedNodeId: 'n1',
+      ),
+    ],
+  );
+  final EngineController engine = EngineController(app: app);
+  tester.view.physicalSize = const Size(390, 1600);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(
+    theme: AppTheme.light(),
+    builder: (BuildContext context, Widget? child) => CardStyleScopeProvider(
+      // 存量外观：旧 slot 写法，加载迁移后应落到标准 slot。
+      config: CardStyleConfig.fromJson(<String, dynamic>{
+        'slots': <String, dynamic>{
+          'pool.pool-main': <String, dynamic>{'appearance': 'mint'},
+          'subscription.sub1': <String, dynamic>{'appearance': 'sakura'},
+        },
+      }),
+      library: const CardPresetLibrary(),
+      onPersist: (_, __) {},
+      child: child ?? const SizedBox.shrink(),
+    ),
+    home: Scaffold(
+      body: SubscriptionsPage(
+        controller: app,
+        engine: engine,
+        askImportScope: true,
+        onAskImportScopeChanged: (_) {},
+      ),
+    ),
+  ));
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+Finder _section(String prefix, String title) =>
+    find.byKey(ValueKey<String>('$prefix-$title'));
+
+void _expectSectionsInOrder(WidgetTester tester, String prefix) {
+  for (final String title in ProxyCardStandard.sectionTitles) {
+    expect(_section(prefix, title), findsOneWidget, reason: '$prefix $title');
+    expect(find.text(title), findsWidgets);
+  }
+  final double infoY = tester.getTopLeft(_section(prefix, '信息')).dy;
+  final double contentY = tester.getTopLeft(_section(prefix, '内容')).dy;
+  final double actionsY = tester.getTopLeft(_section(prefix, '操作')).dy;
+  expect(infoY, lessThan(contentY));
+  expect(contentY, lessThan(actionsY));
+}
+
+int _summaryFieldCount(String prefix) {
+  return find
+      .byWidgetPredicate((Widget w) =>
+          w.key is ValueKey<String> &&
+          (w.key! as ValueKey<String>).value.startsWith('$prefix-'))
+      .evaluate()
+      .length;
+}
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  group('存量迁移', () {
+    test('旧 slot 外观迁移到标准 slot，幂等，新键优先，节点不动', () {
+      final CardStyleConfig legacy = CardStyleConfig.fromJson(
+        <String, dynamic>{
+          'slots': <String, dynamic>{
+            'subscription.sub1': <String, dynamic>{'appearance': 'sakura'},
+            'pool.p1': <String, dynamic>{'appearance': 'mint'},
+            'single.pol1': <String, dynamic>{'appearance': 'sunset'},
+            'node.n1': <String, dynamic>{'appearance': 'minimal'},
+            'home.exit': <String, dynamic>{'appearance': 'cloudWhite'},
+          },
+        },
+      );
+      expect(legacy.slots.keys, containsAll(<String>[
+        'proxy.subscription.sub1',
+        'proxy.pool.p1',
+        'proxy.single.pol1',
+        'node.n1',
+        'home.exit',
+      ]));
+      expect(legacy.slots.containsKey('pool.p1'), isFalse);
+      expect(
+          legacy
+              .resolve(
+                  scope: CardStyleScope.proxy, slotId: 'proxy.pool.p1')
+              .appearance,
+          CardAppearance.mint);
+      // 幂等：再迁移 / 再序列化往返不变。
+      expect(legacy.migrateLegacyProxyCardSlots(), same(legacy));
+      expect(CardStyleConfig.fromJson(legacy.toJson()), legacy);
+
+      // 新旧并存：标准 slot 胜出，旧键丢弃。
+      final CardStyleConfig both = const CardStyleConfig(
+        slots: <String, CardStylePatch>{
+          'pool.p1': CardStylePatch(appearance: CardAppearance.mint),
+          'proxy.pool.p1': CardStylePatch(appearance: CardAppearance.sunset),
+        },
+      ).migrateLegacyProxyCardSlots();
+      expect(both.slots.keys, <String>['proxy.pool.p1']);
+      expect(both.slots['proxy.pool.p1']!.appearance, CardAppearance.sunset);
+      expect(both.migrateLegacyProxyCardSlots(), same(both));
+
+      // 未迁移的内存配置仍能按标准 slot 解析到旧外观。
+      const CardStyleConfig inMemory = CardStyleConfig(
+        slots: <String, CardStylePatch>{
+          'pool.p1': CardStylePatch(appearance: CardAppearance.mint),
+        },
+      );
+      expect(
+          inMemory
+              .resolve(scope: CardStyleScope.proxy, slotId: 'proxy.pool.p1')
+              .appearance,
+          CardAppearance.mint);
+      expect(inMemory.hasOverride(slotId: 'proxy.pool.p1'), isTrue);
+      expect(CardKind.of(slotId: 'proxy.pool.p1'), CardKind.pool);
+      expect(CardKind.of(slotId: 'proxy.subscription.s1'),
+          CardKind.subscription);
+    });
+
+    test('旧折叠键迁移到标准键，幂等', () {
+      final Set<String> migrated = ProxyCardStandard.migrateExpandedKeys(
+        legacySourceIds: <String>['sub1'],
+        legacyGroupIds: <String>['pool-main', 'single-pol1'],
+      );
+      expect(migrated, <String>{
+        'proxy.subscription:sub1',
+        'proxy.pool:pool-main',
+        'proxy.single:pol1',
+      });
+      final Set<String> again = ProxyCardStandard.migrateExpandedKeys(
+        legacyGroupIds: migrated,
+        standardKeys: migrated,
+      );
+      expect(again, migrated);
+    });
+
+    test('标准 slot / 折叠键命名一致', () {
+      expect(ProxyCardStandard.slotId(ProxyCardKind.pool, 'p1'),
+          'proxy.pool.p1');
+      expect(ProxyCardStandard.slotId(ProxyCardKind.allNodes),
+          'proxy.allNodes');
+      expect(ProxyCardStandard.legacySlotId(ProxyCardKind.pool, 'p1'),
+          'pool.p1');
+      expect(ProxyCardStandard.foldKey(ProxyCardKind.single, 'pol1'),
+          'proxy.single:pol1');
+    });
+  });
+
+  testWidgets('订阅卡：折叠四字段一主操作，展开三段，调色板在卡头',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+    // 一头：标题左，调色板（标准 slot）+ 折叠胶囊右。
+    expect(
+        find.byKey(
+            const ValueKey<String>('card-style-entry-proxy.subscription.sub1')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('source-expand-sub1')),
+        findsOneWidget);
+    expect(find.text('展开'), findsWidgets);
+    // 折叠摘要 ≤4 真实字段 + 一个主操作（更新）。
+    expect(_summaryFieldCount('proxy-summary-subscription-sub1'), 4);
+    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+        findsOneWidget);
+    expect(find.text('含策略'), findsOneWidget);
+    expect(find.text('Clash YAML'), findsOneWidget);
+    expect(find.text('2 节点'), findsOneWidget);
+    // 折叠时三段不出现。
+    expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey<String>('source-expand-sub1')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
+    // 主操作展开后隐藏，操作段保留更新/测速/启用入口不重复。
+    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+        findsNothing);
+    expect(find.text('更新'), findsOneWidget);
+    expect(find.text('测速'), findsOneWidget);
+    expect(find.byType(Switch), findsWidgets);
+    expect(find.textContaining('无流量配额信息'), findsOneWidget);
+  });
+
+  testWidgets('出口池卡：折叠四字段一主操作，展开三段且成员面板原样',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    await tester.tap(find.text('出口 · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(
+        find.byKey(
+            const ValueKey<String>('card-style-entry-proxy.pool.pool-main')),
+        findsOneWidget);
+    expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 4);
+    expect(find.text('自动'), findsWidgets);
+    expect(find.textContaining('当前 香港 01'), findsOneWidget);
+    expect(find.text('38 ms'), findsOneWidget);
+    // 折叠主操作：测速（展开后由内容段面板的测速本池持有，不重复）。
+    expect(find.text('测速'), findsOneWidget);
+    expect(find.text('测速本池'), findsNothing);
+
+    await tester.ensureVisible(find.text('香港池'));
+    await tester.tap(find.text('香港池'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main');
+    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+        findsNothing);
+    // 内容段：共享池面板标准模板（编辑/测速/成员行）。
+    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('测速本池'), findsOneWidget);
+    expect(find.byType(NodePickerRow), findsWidgets);
+    // 操作段：显示在首页保留。
+    expect(find.text('显示在首页'), findsOneWidget);
+  });
+
+  testWidgets('全部节点区：标准容器三段，节点行不变，折叠摘要四字段',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    await tester.tap(find.text('全部 · 2'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text('全部节点'), findsOneWidget);
+    expect(
+        find.byKey(
+            const ValueKey<String>('card-style-entry-proxy.allNodes')),
+        findsOneWidget);
+    _expectSectionsInOrder(tester, 'proxy-section-allNodes');
+    // 条目节点卡本身不改：仍是标准 NodePickerRow。
+    expect(find.byType(NodePickerRow), findsNWidgets(2));
+    expect(find.text('香港 01'), findsWidgets);
+    // 信息段保留搜索与筛选胶囊入口。
+    expect(find.text('全部 · 延迟评分'), findsOneWidget);
+
+    // 折叠容器：只剩四字段摘要 + 筛选主操作，节点行收起。
+    await tester.tap(find.byKey(const ValueKey<String>('all-nodes-fold')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(_summaryFieldCount('proxy-summary-allNodes'), 4);
+    expect(find.byType(NodePickerRow), findsNothing);
+    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+        findsOneWidget);
+    expect(find.text('筛选'), findsOneWidget);
+
+    // 再展开恢复三段与节点行。
+    await tester.tap(find.byKey(const ValueKey<String>('all-nodes-fold')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(NodePickerRow), findsNWidgets(2));
+    _expectSectionsInOrder(tester, 'proxy-section-allNodes');
+  });
+}

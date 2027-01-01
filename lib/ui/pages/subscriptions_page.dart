@@ -22,12 +22,14 @@ import '../widgets/card_style_picker.dart';
 import '../widgets/card_system.dart';
 import '../widgets/chain_hops_editor.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/exit_node_tile.dart';
 import '../widgets/locate_current.dart';
 import '../widgets/node_detail_sheet.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/proxy_card_standard.dart';
 import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/qr_share.dart';
 import '../widgets/selfbuilt_node_editor.dart';
@@ -337,18 +339,31 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     });
   }
 
-  /// Exit cards expanded inline (pool id / 'single-<policyId>').
-  final Set<String> _expandedGroups = <String>{};
+  /// Standard cards expanded inline, keyed by
+  /// [ProxyCardStandard.foldKey] (subscription / pool /
+  /// single / all-nodes container). Legacy in-page choices
+  /// (source ids, pool ids, `single-<policyId>`) migrate to
+  /// these keys via [ProxyCardStandard.migrateExpandedKeys];
+  /// subscription / exit cards start folded, the all-nodes
+  /// container starts expanded (it is the segment's list).
+  final Set<String> _expandedProxyCards = <String>{
+    ProxyCardStandard.foldKey(ProxyCardKind.allNodes),
+  };
+
+  bool _cardExpanded(ProxyCardKind kind, [String id = '']) =>
+      _expandedProxyCards.contains(ProxyCardStandard.foldKey(kind, id));
+
+  void _toggleCard(ProxyCardKind kind, [String id = '']) {
+    final String key = ProxyCardStandard.foldKey(kind, id);
+    setState(() => _expandedProxyCards.contains(key)
+        ? _expandedProxyCards.remove(key)
+        : _expandedProxyCards.add(key));
+  }
 
   /// Shared pools whose 使用本池的规则 fold is open (pool id);
   /// collapsed by default so a shared pool card stays one card
   /// until the user wants the per-rule detach entries.
   final Set<String> _expandedSharedRules = <String>{};
-
-  /// Subscription cards expanded inline (source id); collapsed
-  /// by default to name + format/node-count route summary, tap
-  /// the header to expand quota / update info and operations.
-  final Set<String> _expandedSources = <String>{};
 
   /// Shared-rule rows expanded inline (policy id); collapsed
   /// to name + route, tap to expand the detach operations.
@@ -2719,7 +2734,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         // just lands on the 出口 tab with that pool expanded.
         setState(() {
           _segment = '出口';
-          _expandedGroups.add(result['id']!);
+          _expandedProxyCards.add(
+              ProxyCardStandard.foldKey(ProxyCardKind.pool, result['id']!));
           _exitKindFilter = '全部';
           // A searched disabled pool is hidden by default;
           // reveal it or the jump lands on a list without it.
@@ -2982,41 +2998,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Card shell: SkyCard appearance from the card-style
-  /// config (global < [scope] < per-card [slotId]) when the
-  /// provider is mounted; legacy surface otherwise (isolated
-  /// tests). Inner layout/padding stay the card's own.
-  Widget _card({
-    required Widget child,
-    CardStyleScope scope = CardStyleScope.proxy,
-    String? slotId,
-  }) {
-    if (context.hasCardStyleProvider) {
-      return SkyCard(
-        style: context.resolvedCardStyle(scope: scope, slotId: slotId),
-        contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-        child: child,
-      );
-    }
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.cardPadding),
-      decoration: BoxDecoration(
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: context.palette.border),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: context.palette.shadowColor,
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-            spreadRadius: -14,
-          ),
-        ],
-      ),
-      child: child,
-    );
-  }
-
   ResolvedCardStyle? _cardStyle(CardStyleScope scope, String slotId) =>
       context.hasCardStyleProvider
           ? context.resolvedCardStyle(scope: scope, slotId: slotId)
@@ -3232,314 +3213,288 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
+  /// One subscription as a proxy standard card: head (status
+  /// dot + name left, palette + ⋯ menu + fold capsule right),
+  /// folded summary of four real fields （属性 / 格式 / 节点 /
+  /// 更新） with 更新 as the one primary action, expanded
+  /// 信息 / 内容 / 操作 sections. The ⋯ menu keeps every
+  /// management entry; 操作 keeps 启用 / 测速 / 更新.
   Widget _sourceCard(BuildContext context, SubscriptionSource source) {
     final bool hasQuota = source.totalGb > 0;
     final bool updating = _updatingIds.contains(source.id);
     final ImportScope scope =
         _scopeBySourceId[source.id] ?? ImportScope.nodesOnly;
+    final String slotId =
+        ProxyCardStandard.slotId(ProxyCardKind.subscription, source.id);
     final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.subscription, 'subscription.${source.id}');
+        _cardStyle(CardStyleScope.subscription, slotId);
     bool shows(CardInfoField field) =>
         style == null || style.fields.contains(field);
-    final bool expanded = _expandedSources.contains(source.id);
-    void toggleExpanded() => setState(() => expanded
-        ? _expandedSources.remove(source.id)
-        : _expandedSources.add(source.id));
+    final bool expanded = _cardExpanded(ProxyCardKind.subscription, source.id);
+    final bool badgeOrCustom = style != null &&
+        (style.infoStyle == CardInfoStyle.badge ||
+            style.infoStyle == CardInfoStyle.custom);
+    final Widget attributeChips = Wrap(
+      spacing: AppSpacing.s6,
+      runSpacing: AppSpacing.s6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        if (!source.enabled)
+          const TagChip(label: '已停用', color: AppColors.neutral),
+        if (source.containsStrategy)
+          const TagChip(label: '含策略', color: AppColors.accentViolet),
+        if (source.id != 'manual' &&
+            widget.controller.metaOf(source.id).fetchViaProxy)
+          const TagChip(label: '代理拉取', color: AppColors.accent),
+      ],
+    );
+    final bool hasAttributes = !source.enabled ||
+        source.containsStrategy ||
+        (source.id != 'manual' &&
+            widget.controller.metaOf(source.id).fetchViaProxy);
     return Opacity(
       opacity: source.enabled ? 1 : 0.55,
-      child: _card(
-        scope: CardStyleScope.subscription,
-        slotId: 'subscription.${source.id}',
-        child: Column(
+      child: ProxyStandardCard(
+        kind: ProxyCardKind.subscription,
+        slotId: slotId,
+        slotLabel: source.name,
+        title: source.name,
+        titleMaxLines: 2,
+        leading: Padding(
+          padding: const EdgeInsets.only(top: AppSpacing.s6),
+          child: StatusDot(
+            color: source.healthy
+                ? context.palette.success
+                : context.palette.warning,
+            size: 8,
+          ),
+        ),
+        expanded: expanded,
+        onToggle: () =>
+            _toggleCard(ProxyCardKind.subscription, source.id),
+        foldKey: ValueKey<String>('source-expand-${source.id}'),
+        sectionKeyPrefix: 'proxy-section-subscription-${source.id}',
+        summaryFieldKeyPrefix: 'proxy-summary-subscription-${source.id}',
+        headerExtra: PopupMenuButton<String>(
+          tooltip: '更多操作',
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          icon: Icon(Icons.more_vert,
+              size: 20, color: context.palette.textSecondary),
+          onSelected: (String action) => _sourceMenuAction(source, action),
+          itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+            const PopupMenuItem<String>(value: 'moveTop', child: Text('置顶')),
+            const PopupMenuItem<String>(value: 'moveUp', child: Text('上移')),
+            const PopupMenuItem<String>(
+                value: 'moveDown', child: Text('下移')),
+            // 手动添加 has no URL / auto-update / share link;
+            // only show actions that really apply.
+            if (source.id != 'manual') ...<PopupMenuEntry<String>>[
+              const PopupMenuItem<String>(
+                  value: 'rename', child: Text('重命名')),
+              const PopupMenuItem<String>(
+                  value: 'editUrl', child: Text('编辑订阅地址')),
+              PopupMenuItem<String>(
+                value: 'autoUpdate',
+                child: Text('自动更新：${source.autoUpdateLabel}'),
+              ),
+              if (source.containsStrategy)
+                PopupMenuItem<String>(
+                  value: 'scope',
+                  child: Text(switch (scope) {
+                    ImportScope.nodesOnly => '更新方式：只导入节点',
+                    ImportScope.nodesAndPools => '更新方式：节点和出口池',
+                    ImportScope.nodesAndStrategy => '更新方式：节点和策略',
+                    ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
+                  }),
+                ),
+              const PopupMenuItem<String>(
+                  value: 'export', child: Text('分享订阅')),
+              if (widget.controller.subscriptionRollbackOf(source.id) != null)
+                const PopupMenuItem<String>(
+                    value: 'rollbackUpdate', child: Text('回滚上次更新')),
+            ],
+            PopupMenuItem<String>(
+              value: 'delete',
+              child: Text('删除',
+                  style: TextStyle(color: context.palette.danger)),
+            ),
+          ],
+        ),
+        summaryFields: <ProxySummaryField>[
+          ProxySummaryField(
+            label: '属性',
+            child: hasAttributes
+                ? attributeChips
+                : Text(context.pick('已启用', 'Enabled'),
+                    style: AppText.of(context).bodySmall()),
+          ),
+          ProxySummaryField(
+            label: '格式',
+            child: TagChip(
+                label: source.formatLabel, color: AppColors.accentBlue),
+          ),
+          ProxySummaryField(
+            label: '节点',
+            child: _countCapsule(source.nodeCount),
+          ),
+          ProxySummaryField(
+            label: '更新',
+            value: '${source.updatedLabel}'
+                '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+          ),
+        ],
+        // Folded primary action; expanded, 更新 lives in 操作
+        // (never both on screen). 手动添加 has no update, so
+        // its primary action is 测速.
+        primaryAction: source.id == 'manual'
+            ? ProxyCardPrimaryAction(
+                label: '测速',
+                icon: Icons.bolt_outlined,
+                enabled: !_speedTesting,
+                onTap: () => _speedTestNodes(
+                  _sourceNodes(source),
+                  scopeLabel: '「${source.name}」',
+                  forceTcp: !source.enabled,
+                  coverAll: true,
+                ),
+              )
+            : ProxyCardPrimaryAction(
+                label: updating ? '更新中…' : '更新',
+                icon: Icons.refresh,
+                enabled: !updating,
+                onTap: () => _updateSource(source),
+              ),
+        info: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            // Two-line header: the name owns the first line (up to
-            // two lines, only the status dot + menu beside it) and
-            // every chip wraps on the line below, so two chips can
-            // no longer squeeze the name down to a stub.
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.only(top: AppSpacing.s6),
-                  child: StatusDot(
-                    color: source.healthy
-                        ? context.palette.success
-                        : context.palette.warning,
-                    size: 8,
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: InkWell(
-                    key: ValueKey<String>('source-toggle-${source.id}'),
-                    onTap: toggleExpanded,
-                    child: Text(
-                      source.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).sectionTitle().copyWith(
-                            fontSize: AppType.subtitle,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                  ),
-                ),
-                CardStyleEntryButton(
-                  slotId: 'subscription.${source.id}',
-                  slotLabel: source.name,
-                  scope: CardStyleScope.subscription,
-                  compact: true,
-                ),
-                PopupMenuButton<String>(
-                  tooltip: '更多操作',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 44,
-                    minHeight: 44,
-                  ),
-                  icon: Icon(
-                    Icons.more_vert,
-                    size: 20,
-                    color: context.palette.textSecondary,
-                  ),
-                  onSelected: (String action) =>
-                      _sourceMenuAction(source, action),
-                  itemBuilder: (BuildContext context) =>
-                      <PopupMenuEntry<String>>[
-                    const PopupMenuItem<String>(
-                      value: 'moveTop',
-                      child: Text('置顶'),
-                    ),
-                    const PopupMenuItem<String>(
-                      value: 'moveUp',
-                      child: Text('上移'),
-                    ),
-                    const PopupMenuItem<String>(
-                      value: 'moveDown',
-                      child: Text('下移'),
-                    ),
-                    // 手动添加 has no URL / auto-update / share link;
-                    // only show actions that really apply.
-                    if (source.id != 'manual') ...<PopupMenuEntry<String>>[
-                      const PopupMenuItem<String>(
-                        value: 'rename',
-                        child: Text('重命名'),
-                      ),
-                      const PopupMenuItem<String>(
-                        value: 'editUrl',
-                        child: Text('编辑订阅地址'),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'autoUpdate',
-                        child: Text('自动更新：${source.autoUpdateLabel}'),
-                      ),
-                      if (source.containsStrategy)
-                        PopupMenuItem<String>(
-                          value: 'scope',
-                          child: Text(switch (scope) {
-                            ImportScope.nodesOnly => '更新方式：只导入节点',
-                            ImportScope.nodesAndPools => '更新方式：节点和出口池',
-                            ImportScope.nodesAndStrategy => '更新方式：节点和策略',
-                            ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
-                          }),
-                        ),
-                      const PopupMenuItem<String>(
-                        value: 'export',
-                        child: Text('分享订阅'),
-                      ),
-                      if (widget.controller.subscriptionRollbackOf(source.id) !=
-                          null)
-                        const PopupMenuItem<String>(
-                          value: 'rollbackUpdate',
-                          child: Text('回滚上次更新'),
-                        ),
-                    ],
-                    PopupMenuItem<String>(
-                      value: 'delete',
-                      child: Text(
-                        '删除',
-                        style: TextStyle(color: context.palette.danger),
-                      ),
-                    ),
-                  ],
-                ),
-                IconButton(
-                  key: ValueKey<String>('source-expand-${source.id}'),
-                  tooltip: expanded ? '折叠' : '展开',
-                  constraints:
-                      const BoxConstraints(minWidth: 28, minHeight: 44),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(28, 44),
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  padding: EdgeInsets.zero,
-                  icon: Icon(
-                    expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 20,
-                    color: context.palette.textMuted,
-                  ),
-                  onPressed: toggleExpanded,
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.s6),
-            Wrap(
-              spacing: AppSpacing.s6,
-              runSpacing: AppSpacing.s6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                if (!source.enabled)
-                  const TagChip(label: '已停用', color: AppColors.neutral),
-                if (source.containsStrategy)
-                  const TagChip(label: '含策略', color: AppColors.accentViolet),
-                if (source.id != 'manual' &&
-                    widget.controller.metaOf(source.id).fetchViaProxy)
-                  const TagChip(label: '代理拉取', color: AppColors.accent),
-                TagChip(
-                  label: source.formatLabel,
-                  color: AppColors.accentBlue,
-                ),
-                _countCapsule(source.nodeCount),
-              ],
-            ),
-            if (expanded) ...<Widget>[
-              // 信息版式跟随：徽标=字段芯片、自定义=两列小格，
-              // 简洁/详细保留主机行+流量条+更新行（简洁字段少，
-              // 只剩流量条）。徽标与简洁字段相同但版式真不同，
-              // 不再是换了名字没变化的假选项。
-              if (style != null &&
-                  (style.infoStyle == CardInfoStyle.badge ||
-                      style.infoStyle == CardInfoStyle.custom)) ...<Widget>[
-                const SizedBox(height: AppSpacing.md),
-                CardInfoView(style: style, items: <CardInfoItem>[
-                  if (source.host.isNotEmpty)
-                    CardInfoItem(
-                        field: CardInfoField.node,
-                        label: context.pick('主机', 'Host'),
-                        value: source.host),
-                  CardInfoItem(
-                    field: CardInfoField.traffic,
-                    value: hasQuota
-                        ? '${source.usedGb.toStringAsFixed(1)} / '
-                            '${source.totalGb.toStringAsFixed(0)} GB'
-                        : context.pick('无流量配额信息', 'No quota info'),
-                  ),
-                  CardInfoItem(
-                    field: CardInfoField.updatedAt,
-                    label: context.pick('更新', 'Updated'),
-                    value:
-                        '${source.updatedLabel}${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-                  ),
-                ]),
-              ] else ...<Widget>[
-                if (source.host.isNotEmpty &&
-                    shows(CardInfoField.node)) ...<Widget>[
-                  const SizedBox(height: AppSpacing.s6),
-                  // Host gets its own line: a long host can no longer
-                  // eat the format / node-count chips beside it.
-                  Text(
-                    source.host,
-                    style: AppText.of(context)
-                        .bodySmall()
-                        .copyWith(fontSize: AppType.bodyCompact),
-                  ),
-                ],
-                const SizedBox(height: AppSpacing.md),
-                if (!shows(CardInfoField.traffic))
-                  const SizedBox.shrink()
-                else if (hasQuota)
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: SkyProgressBar(
-                          fraction: source.usageFraction,
-                          color: source.usageFraction > 0.85
-                              ? context.palette.warning
-                              : AppColors.accent,
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.md),
-                      Text(
-                        '${source.usedGb.toStringAsFixed(1)} / '
-                        '${source.totalGb.toStringAsFixed(0)} GB',
-                        style: AppText.of(
-                          context,
-                        ).mono(size: 12, color: context.palette.textSecondary),
-                      ),
-                    ],
-                  )
-                else
-                  Text(
-                    '无流量配额信息',
-                    style: AppText.of(context)
-                        .bodySmall()
-                        .copyWith(fontSize: AppType.bodyCompact),
-                  ),
-                if (shows(CardInfoField.updatedAt)) ...<Widget>[
-                  const SizedBox(height: AppSpacing.sm),
-                  Text(
-                    '上次更新 ${source.updatedLabel}'
-                    '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-                    style: AppText.of(context)
-                        .bodySmall()
-                        .copyWith(fontSize: AppType.bodyCompact),
-                  ),
-                ],
-              ],
+            if (hasAttributes) ...<Widget>[
+              attributeChips,
               const SizedBox(height: AppSpacing.sm),
-              // Wrap, not Row: at 320px / large text the switch,
-              // label and two actions overflow a single row.
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: AppSpacing.sm,
-                children: <Widget>[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Switch(
-                        value: source.enabled,
-                        onChanged: (bool value) =>
-                            _setSourceEnabled(source, value),
-                      ),
-                      Text(
-                        context.tr(source.enabled ? '已启用' : '已停用'),
+            ],
+            if (badgeOrCustom)
+              CardInfoView(style: style, items: <CardInfoItem>[
+                if (source.host.isNotEmpty)
+                  CardInfoItem(
+                      field: CardInfoField.node,
+                      label: context.pick('主机', 'Host'),
+                      value: source.host),
+                CardInfoItem(
+                  field: CardInfoField.updatedAt,
+                  label: context.pick('更新', 'Updated'),
+                  value: '${source.updatedLabel}'
+                      '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                ),
+              ])
+            else ...<Widget>[
+              if (source.host.isNotEmpty && shows(CardInfoField.node))
+                // Host gets its own line: a long host can no
+                // longer eat the format / node-count chips.
+                Text(
+                  source.host,
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
+                ),
+              if (shows(CardInfoField.updatedAt)) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  '上次更新 ${source.updatedLabel}'
+                  '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
+                ),
+              ],
+            ],
+          ],
+        ),
+        content: badgeOrCustom
+            ? CardInfoView(style: style, items: <CardInfoItem>[
+                CardInfoItem(
+                  field: CardInfoField.traffic,
+                  value: hasQuota
+                      ? '${source.usedGb.toStringAsFixed(1)} / '
+                          '${source.totalGb.toStringAsFixed(0)} GB'
+                      : context.pick('无流量配额信息', 'No quota info'),
+                ),
+              ])
+            : !shows(CardInfoField.traffic)
+                ? Text(context.pick('流量字段已在卡片样式中隐藏', 'Traffic hidden by card style'),
+                    style: AppText.of(context).caption())
+                : hasQuota
+                    ? Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: SkyProgressBar(
+                              fraction: source.usageFraction,
+                              color: source.usageFraction > 0.85
+                                  ? context.palette.warning
+                                  : AppColors.accent,
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Text(
+                            '${source.usedGb.toStringAsFixed(1)} / '
+                            '${source.totalGb.toStringAsFixed(0)} GB',
+                            style: AppText.of(context).mono(
+                                size: 12,
+                                color: context.palette.textSecondary),
+                          ),
+                        ],
+                      )
+                    : Text(
+                        '无流量配额信息',
                         style: AppText.of(context)
                             .bodySmall()
                             .copyWith(fontSize: AppType.bodyCompact),
                       ),
-                    ],
-                  ),
-                  // Manual speed test / update stay available while
-                  // disabled; only auto / 全部更新 skip it.
-                  TextButton.icon(
-                    onPressed: _speedTesting
-                        ? null
-                        : () => _speedTestNodes(
-                              _sourceNodes(source),
-                              scopeLabel: '「${source.name}」',
-                              forceTcp: !source.enabled,
-                              coverAll: true,
-                            ),
-                    icon: const Icon(Icons.bolt_outlined, size: 16),
-                    label: const Text('测速'),
-                  ),
-                  if (source.id != 'manual')
-                    TextButton.icon(
-                      onPressed: updating ? null : () => _updateSource(source),
-                      icon: updating
-                          ? const SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh, size: 16),
-                      label: Text(updating ? '更新中…' : '更新'),
-                    ),
-                ],
+        actions: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: AppSpacing.sm,
+          children: <Widget>[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Switch(
+                  value: source.enabled,
+                  onChanged: (bool value) =>
+                      _setSourceEnabled(source, value),
+                ),
+                Text(
+                  context.tr(source.enabled ? '已启用' : '已停用'),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
+                ),
+              ],
+            ),
+            // Manual speed test / update stay available while
+            // disabled; only auto / 全部更新 skip it.
+            TextButton.icon(
+              onPressed: _speedTesting
+                  ? null
+                  : () => _speedTestNodes(
+                        _sourceNodes(source),
+                        scopeLabel: '「${source.name}」',
+                        forceTcp: !source.enabled,
+                        coverAll: true,
+                      ),
+              icon: const Icon(Icons.bolt_outlined, size: 16),
+              label: const Text('测速'),
+            ),
+            if (source.id != 'manual')
+              TextButton.icon(
+                onPressed: updating ? null : () => _updateSource(source),
+                icon: updating
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 16),
+                label: Text(updating ? '更新中…' : '更新'),
               ),
-            ],
           ],
         ),
       ),
@@ -4481,9 +4436,65 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
+  /// Region identity at the standard head's left, same badge
+  /// the pool field set shows in 信息 (empty region = route
+  /// icon, never a fake flag).
+  Widget _exitLeading(PoolCardFields fields) {
+    if (fields.regionCode.isNotEmpty) {
+      return RegionBadge(code: fields.regionCode, size: AppSpacing.iconTile);
+    }
+    return Container(
+      width: AppSpacing.iconTile,
+      height: AppSpacing.iconTile,
+      decoration: BoxDecoration(
+        color: fields.modeColor.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(AppRadius.iconTile),
+      ),
+      child: Icon(Icons.route_outlined, size: 18, color: fields.modeColor),
+    );
+  }
+
+  /// Folded summary for an exit card （池 / 单一）: four real
+  /// fields from the one [PoolCardFields] set — 模式 / 当前 /
+  /// 成员（含测速时间） / 延迟 — identical caliber to the home
+  /// card for the same pool.
+  List<ProxySummaryField> _exitSummaryFields(PoolCardFields fields) {
+    return <ProxySummaryField>[
+      ProxySummaryField(
+        label: '模式',
+        child: TagChip(label: fields.modeLabel, color: fields.modeColor),
+      ),
+      ProxySummaryField(label: '当前', value: fields.currentLabel),
+      ProxySummaryField(
+        label: '成员',
+        value: <String>[
+          if (fields.metaLine.isNotEmpty) fields.metaLine,
+          if (fields.timingLine.isNotEmpty) fields.timingLine,
+        ].join(' · '),
+      ),
+      ProxySummaryField(
+        label: '延迟',
+        child: Text(
+          fields.latencyText,
+          maxLines: 1,
+          softWrap: false,
+          style: AppText.of(context).mono(
+              size: AppType.bodyCompact,
+              color: fields.latencyColor,
+              weight: FontWeight.w700),
+        ),
+      ),
+    ];
+  }
+
+  /// One single-node exit as a proxy standard card. 内容 is
+  /// the shared pool panel verbatim （选节点复用标准模板）;
+  /// 操作 keeps 改专属 / 改共用.
   Widget _singleExitCard(core.FlowPolicy policy) {
     final String keyId = 'single-${policy.id}';
-    final bool expanded = _expandedGroups.contains(keyId);
+    final bool expanded = _cardExpanded(ProxyCardKind.single, policy.id);
+    final String slotId =
+        ProxyCardStandard.slotId(ProxyCardKind.single, policy.id);
     final ExitNode? node =
         policy.directNodeId == null ? null : _nodeById(policy.directNodeId!);
     final List<String> allIds = _usableNodes
@@ -4503,130 +4514,134 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       policiesEnabled: policy.enabled,
       regionCode: node?.regionCode ?? '',
     );
+    // Same unified field factory as the pool cards (and the
+    // home cards); the standard head titles the card, 信息
+    // reuses the field set without repeating the name.
+    final PoolCardFields fields = PoolCardFields.forSingle(
+      context,
+      nodeName: group.name,
+      policyName: policy.name,
+      policyEnabled: policy.enabled,
+      regionCode: group.regionCode,
+      latencyText: node?.latencyLabel ?? '无',
+      latencyColor: node == null || node.latencyMs <= 0
+          ? context.palette.textMuted
+          : context.palette.latencyColor(node.latencyMs),
+    );
     return Opacity(
       opacity: policy.enabled ? 1 : 0.55,
-      child: _card(
-        scope: CardStyleScope.proxy,
-        slotId: 'single.${policy.id}',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: ProxyStandardCard(
+        kind: ProxyCardKind.single,
+        slotId: slotId,
+        slotLabel: group.name,
+        title: fields.name,
+        leading: _exitLeading(fields),
+        expanded: expanded,
+        onToggle: () => _toggleCard(ProxyCardKind.single, policy.id),
+        sectionKeyPrefix: 'proxy-section-single-${policy.id}',
+        summaryFieldKeyPrefix: 'proxy-summary-single-${policy.id}',
+        summaryFields: _exitSummaryFields(fields),
+        primaryAction: ProxyCardPrimaryAction(
+          label: _speedTesting ? '测速中' : '测速',
+          icon: Icons.bolt_outlined,
+          enabled: !_speedTesting,
+          onTap: () => _speedTestNodes(
+            group.candidateIds.map(_nodeById).toList(),
+            scopeLabel: '全部节点',
+          ),
+        ),
+        info: PoolCardHeader.fromFields(
+          fields: fields,
+          style: _cardStyle(CardStyleScope.proxy, slotId),
+          showTitle: false,
+          showChevron: false,
+        ),
+        content: PoolExpansionPanel(
+          key: ValueKey<String>('pool-panel-$keyId'),
+          group: group,
+          nodes: _nodes,
+          isPool: false,
+          connected: widget.engine?.connected ?? false,
+          controller: widget.controller,
+          engine: widget.engine,
+          selectionOverrideId: policy.directNodeId,
+          onSelectionOverride: (String nodeId) {
+            widget.engine?.updatePolicy(policy.id, selectedNodeId: nodeId);
+            showSkySnackBar(context, '单一节点已切换');
+          },
+          onSpeedTestGroup: () => _speedTestNodes(
+            group.candidateIds.map(_nodeById).toList(),
+            scopeLabel: '全部节点',
+          ),
+          speedTesting: _speedTesting,
+          speedLabel: '测速中 $_speedDone/$_speedTotal',
+          onNodeMenu: _nodeMenu,
+          detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
+        ),
+        actions: Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
           children: <Widget>[
-            // Same unified field factory as the pool cards
-            // (and the home cards); the exit page keeps the
-            // card-style edit entry, home does not.
-            PoolCardHeader.fromFields(
-              fields: PoolCardFields.forSingle(
-                context,
-                nodeName: group.name,
-                policyName: policy.name,
-                policyEnabled: policy.enabled,
-                regionCode: group.regionCode,
-                latencyText: node?.latencyLabel ?? '无',
-                latencyColor: node == null || node.latencyMs <= 0
-                    ? context.palette.textMuted
-                    : context.palette.latencyColor(node.latencyMs),
-              ),
-              style: _cardStyle(CardStyleScope.proxy, 'single.${policy.id}'),
-              trailing: CardStyleEntryButton(
-                slotId: 'single.${policy.id}',
-                slotLabel: group.name,
-                scope: CardStyleScope.proxy,
-                compact: true,
-              ),
-              expanded: expanded,
-              onTap: () => setState(() {
-                if (expanded) {
-                  _expandedGroups.remove(keyId);
-                } else {
-                  _expandedGroups.add(keyId);
-                }
-              }),
-            ),
-            if (expanded) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                children: <Widget>[
-                  _capsuleAction(Icons.alt_route_outlined, '改专属', () {
-                    widget.engine?.updatePolicy(
-                      policy.id,
-                      poolId: policy.poolId,
-                      clearSelectedNodeId: true,
-                      sharedExit: false,
-                    );
-                    showSkySnackBar(context, '已改成专属出口');
-                  }),
-                  _capsuleAction(Icons.group_outlined, '改共用', () async {
-                    final List<core.ExitPool> shared = <core.ExitPool>[
-                      for (final core.ExitPool p
-                          in widget.engine?.profile.pools ??
-                              const <core.ExitPool>[])
-                        if (!p.isDedicatedPool && !p.isBuiltinTemplatePool) p,
-                    ];
-                    if (shared.isEmpty) {
-                      showSkySnackBar(context, '暂无共用出口');
-                      return;
-                    }
-                    final core.ExitPool? picked =
-                        await showDialog<core.ExitPool>(
-                      context: context,
-                      builder: (BuildContext context) => SimpleDialog(
-                        title: const Text('选择共用出口'),
-                        children: <Widget>[
-                          for (final core.ExitPool p in shared)
-                            SimpleDialogOption(
-                              onPressed: () => Navigator.of(context).pop(p),
-                              child: Text(
-                                  '${p.name} · 共用 ${widget.engine!.profile.policiesUsingPool(p.id).length} 条规则'),
-                            ),
-                        ],
+            _capsuleAction(Icons.alt_route_outlined, '改专属', () {
+              widget.engine?.updatePolicy(
+                policy.id,
+                poolId: policy.poolId,
+                clearSelectedNodeId: true,
+                sharedExit: false,
+              );
+              showSkySnackBar(context, '已改成专属出口');
+            }),
+            _capsuleAction(Icons.group_outlined, '改共用', () async {
+              final List<core.ExitPool> shared = <core.ExitPool>[
+                for (final core.ExitPool p
+                    in widget.engine?.profile.pools ??
+                        const <core.ExitPool>[])
+                  if (!p.isDedicatedPool && !p.isBuiltinTemplatePool) p,
+              ];
+              if (shared.isEmpty) {
+                showSkySnackBar(context, '暂无共用出口');
+                return;
+              }
+              final core.ExitPool? picked = await showDialog<core.ExitPool>(
+                context: context,
+                builder: (BuildContext context) => SimpleDialog(
+                  title: const Text('选择共用出口'),
+                  children: <Widget>[
+                    for (final core.ExitPool p in shared)
+                      SimpleDialogOption(
+                        onPressed: () => Navigator.of(context).pop(p),
+                        child: Text(
+                            '${p.name} · 共用 ${widget.engine!.profile.policiesUsingPool(p.id).length} 条规则'),
                       ),
-                    );
-                    if (picked == null || !mounted) return;
-                    widget.engine?.updatePolicy(
-                      policy.id,
-                      poolId: picked.id,
-                      clearSelectedNodeId: true,
-                      sharedExit: true,
-                    );
-                    showSkySnackBar(context, '已改成共用出口');
-                  }),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.md),
-              PoolExpansionPanel(
-                key: ValueKey<String>('pool-panel-$keyId'),
-                group: group,
-                nodes: _nodes,
-                isPool: false,
-                connected: widget.engine?.connected ?? false,
-                controller: widget.controller,
-                engine: widget.engine,
-                selectionOverrideId: policy.directNodeId,
-                onSelectionOverride: (String nodeId) {
-                  widget.engine
-                      ?.updatePolicy(policy.id, selectedNodeId: nodeId);
-                  showSkySnackBar(context, '单一节点已切换');
-                },
-                onSpeedTestGroup: () => _speedTestNodes(
-                  group.candidateIds.map(_nodeById).toList(),
-                  scopeLabel: '全部节点',
+                  ],
                 ),
-                speedTesting: _speedTesting,
-                speedLabel: '测速中 $_speedDone/$_speedTotal',
-                onNodeMenu: _nodeMenu,
-                detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
-              ),
-            ],
+              );
+              if (picked == null || !mounted) return;
+              widget.engine?.updatePolicy(
+                policy.id,
+                poolId: picked.id,
+                clearSelectedNodeId: true,
+                sharedExit: true,
+              );
+              showSkySnackBar(context, '已改成共用出口');
+            }),
           ],
         ),
       ),
     );
   }
 
+  /// One exit pool as a proxy standard card: head (region +
+  /// pool name left, palette + fold capsule right), folded
+  /// four-field summary with 测速本池 as the one primary
+  /// action, expanded 信息 / 内容 / 操作. 内容 is the one
+  /// expanded-pool panel shared verbatim with 策略 → 出口池
+  /// (same widget, same pool truth, 选节点复用标准模板）;
+  /// 操作 keeps 出口类型动作 / 使用本池的规则 / 显示在首页.
   Widget _groupCard(ExitGroup group) {
-    final bool expanded = _expandedGroups.contains(group.id);
+    final bool expanded = _cardExpanded(ProxyCardKind.pool, group.id);
+    final String slotId =
+        ProxyCardStandard.slotId(ProxyCardKind.pool, group.id);
     // One count caliber everywhere on this card: the expanded
     // member list (allCandidateIds, excluded nodes included so
     // they can be restored), not the post-exclusion candidateIds.
@@ -4652,157 +4667,164 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         pool != null && (profile?.isPoolNotCompiled(pool) ?? false);
     final List<core.FlowPolicy> boundPolicies =
         profile?.policiesUsingPool(group.id) ?? const <core.FlowPolicy>[];
+    // Unified fields via the one factory — identical field
+    // set, wording and caliber to the home default/other pool
+    // cards for the same pool. A group with no stored pool
+    // (region group) still titles the card with its group
+    // name, never a blank.
+    final PoolCardFields fields = pool == null
+    ? PoolCardFields(
+        name: group.name.trim().isEmpty ? '出口池' : group.name,
+        modeLabel: group.isChain
+            ? '代理链'
+            : poolModeBadgeLabel(
+                context, poolSelectorOfMode(group.mode)),
+        modeColor: group.isChain
+            ? AppColors.accentViolet
+            : poolModeColor(
+                context, poolSelectorOfMode(group.mode)),
+        currentLabel: group.isChain
+            ? (chainBroken
+                ? '代理链不可用（有失效跳）'
+                : chainNames.isEmpty
+                    ? '暂无跳'
+                    : chainNames.join(' → '))
+            : '本池当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
+                  CurrentExitBasis.direct => '直连',
+                  CurrentExitBasis.reject => '拦截',
+                  _ => '无',
+                }}',
+        metaLine: '${memberIds.length}节点 · 健康 '
+            '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
+            '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+        timingLine:
+            inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
+        regionCode: selected?.regionCode ?? '',
+        latencyText: selected?.latencyLabel ?? '无',
+        latencyColor: selected == null || selected.latencyMs <= 0
+            ? context.palette.textMuted
+            : context.palette.latencyColor(selected.latencyMs),
+      )
+    : PoolCardFields.forPool(
+        context,
+        pool: pool,
+        currentName: group.isChain
+            ? (chainBroken
+                ? '代理链不可用（有失效跳）'
+                : chainNames.isEmpty
+                    ? '暂无跳'
+                    : chainNames.join(' → '))
+            : selected?.name ??
+                switch (_currentByPoolId[group.id]?.basis) {
+                  CurrentExitBasis.direct => '直连',
+                  CurrentExitBasis.reject => '拦截',
+                  _ => '无',
+                },
+        chainLabel: group.isChain,
+        memberCount: memberIds.length,
+        healthyCount: group.candidateIds
+            .map(_nodeById)
+            .where(
+                (ExitNode n) => n.latencyMs > 0 && n.score >= 70)
+            .length,
+        excludedCount: group.excludedIds.length,
+        profile: profile,
+        currentBasisLabel: selected == null
+            ? null
+            : _currentByPoolId[group.id]?.basisLabel,
+        timingLine: inactive
+            ? ((profile?.isUnusedPool(pool) ?? false)
+                ? '未被使用 · 不测速'
+                : '规则已关闭 · 不测速')
+            : _poolTimingLine(group),
+        regionCode: selected?.regionCode ?? '',
+        latencyText: selected?.latencyLabel ?? '无',
+        latencyColor: selected == null || selected.latencyMs <= 0
+            ? context.palette.textMuted
+            : context.palette.latencyColor(selected.latencyMs),
+      );
+    final bool hasKindActions = pool != null &&
+        (pool.isDedicatedPool ||
+            (widget.engine?.profile.isUnusedPool(pool) ?? false));
+    final bool hasSharedRules =
+        pool != null && !pool.isDedicatedPool && widget.engine != null;
     return Opacity(
       opacity: inactive ? 0.55 : 1,
-      child: _card(
-        scope: CardStyleScope.proxy,
-        slotId: 'pool.${group.id}',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            // Unified fields via the one factory — identical
-            // field set, wording and caliber to the home
-            // default/other pool cards for the same pool. The
-            // exit page keeps the card-style edit entry
-            // (trailing); home cards pass none. A group with
-            // no stored pool (region group) still titles the
-            // card with its group name, never a blank.
-            PoolCardHeader.fromFields(
-              fields: pool == null
-                  ? PoolCardFields(
-                      name: group.name.trim().isEmpty ? '出口池' : group.name,
-                      modeLabel: group.isChain
-                          ? '代理链'
-                          : poolModeBadgeLabel(
-                              context, poolSelectorOfMode(group.mode)),
-                      modeColor: group.isChain
-                          ? AppColors.accentViolet
-                          : poolModeColor(
-                              context, poolSelectorOfMode(group.mode)),
-                      currentLabel: group.isChain
-                          ? (chainBroken
-                              ? '代理链不可用（有失效跳）'
-                              : chainNames.isEmpty
-                                  ? '暂无跳'
-                                  : chainNames.join(' → '))
-                          : '本池当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
-                                CurrentExitBasis.direct => '直连',
-                                CurrentExitBasis.reject => '拦截',
-                                _ => '无',
-                              }}',
-                      metaLine: '${memberIds.length}节点 · 健康 '
-                          '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
-                          '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
-                      timingLine:
-                          inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
-                      regionCode: selected?.regionCode ?? '',
-                      latencyText: selected?.latencyLabel ?? '无',
-                      latencyColor: selected == null || selected.latencyMs <= 0
-                          ? context.palette.textMuted
-                          : context.palette.latencyColor(selected.latencyMs),
-                    )
-                  : PoolCardFields.forPool(
-                      context,
-                      pool: pool,
-                      currentName: group.isChain
-                          ? (chainBroken
-                              ? '代理链不可用（有失效跳）'
-                              : chainNames.isEmpty
-                                  ? '暂无跳'
-                                  : chainNames.join(' → '))
-                          : selected?.name ??
-                              switch (_currentByPoolId[group.id]?.basis) {
-                                CurrentExitBasis.direct => '直连',
-                                CurrentExitBasis.reject => '拦截',
-                                _ => '无',
-                              },
-                      chainLabel: group.isChain,
-                      memberCount: memberIds.length,
-                      healthyCount: group.candidateIds
-                          .map(_nodeById)
-                          .where(
-                              (ExitNode n) => n.latencyMs > 0 && n.score >= 70)
-                          .length,
-                      excludedCount: group.excludedIds.length,
-                      profile: profile,
-                      currentBasisLabel: selected == null
-                          ? null
-                          : _currentByPoolId[group.id]?.basisLabel,
-                      timingLine: inactive
-                          ? ((profile?.isUnusedPool(pool) ?? false)
-                              ? '未被使用 · 不测速'
-                              : '规则已关闭 · 不测速')
-                          : _poolTimingLine(group),
-                      regionCode: selected?.regionCode ?? '',
-                      latencyText: selected?.latencyLabel ?? '无',
-                      latencyColor: selected == null || selected.latencyMs <= 0
-                          ? context.palette.textMuted
-                          : context.palette.latencyColor(selected.latencyMs),
-                    ),
-              style: _cardStyle(CardStyleScope.proxy, 'pool.${group.id}'),
-              trailing: CardStyleEntryButton(
-                slotId: 'pool.${group.id}',
-                slotLabel: group.name,
-                scope: CardStyleScope.proxy,
-                compact: true,
-              ),
-              expanded: expanded,
-              onTap: () => setState(
-                () => expanded
-                    ? _expandedGroups.remove(group.id)
-                    : _expandedGroups.add(group.id),
-              ),
-            ),
-            if (expanded) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              ...<Widget>[
-                _exitKindActions(group),
-                const SizedBox(height: AppSpacing.md),
-                if (pool != null &&
-                    !pool.isDedicatedPool &&
-                    widget.engine != null) ...<Widget>[
-                  _sharedRulesSection(group, pool, boundPolicies),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                if (pool != null) ...<Widget>[
-                  _showOnHomeRow(group),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                // The one expanded-pool surface, shared verbatim
-                // with 策略 → 出口池 (same panel widget, same
-                // pool truth).
-                PoolExpansionPanel(
-                  key: ValueKey<String>('pool-panel-${group.id}'),
-                  group: group,
-                  nodes: _nodes,
-                  isPool: _isPoolGroup(group.id),
-                  connected: widget.engine?.connected ?? false,
-                  controller: widget.controller,
-                  engine: widget.engine,
-                  onEditPool: () => group.isChain
-                      ? _openChainEditor(existing: group)
-                      : _openPoolEditor(existing: group),
-                  onSpeedTestGroup: () => _speedTestNodes(
-                    group.candidateIds.map(_nodeById).toList(),
-                    scopeLabel: '本组',
-                    poolId: _isPoolGroup(group.id) ? group.id : null,
-                  ),
-                  speedTesting: _speedTesting,
-                  speedLabel: '测速中 $_speedDone/$_speedTotal',
-                  onGroupUpdated: (ExitGroup updated) {
-                    final int i =
-                        _groups.indexWhere((ExitGroup g) => g.id == updated.id);
-                    if (i >= 0 && mounted) {
-                      setState(() => _groups[i] = updated);
-                    }
-                  },
-                  onNodeMenu: _nodeMenu,
-                  detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
-                ),
-              ],
-            ],
-          ],
+      child: ProxyStandardCard(
+        kind: ProxyCardKind.pool,
+        slotId: slotId,
+        slotLabel: group.name,
+        title: fields.name,
+        leading: _exitLeading(fields),
+        expanded: expanded,
+        onToggle: () => _toggleCard(ProxyCardKind.pool, group.id),
+        sectionKeyPrefix: 'proxy-section-pool-${group.id}',
+        summaryFieldKeyPrefix: 'proxy-summary-pool-${group.id}',
+        summaryFields: _exitSummaryFields(fields),
+        primaryAction: ProxyCardPrimaryAction(
+          label: _speedTesting ? '测速中' : '测速',
+          icon: Icons.bolt_outlined,
+          enabled: !_speedTesting,
+          onTap: () => _speedTestNodes(
+            group.candidateIds.map(_nodeById).toList(),
+            scopeLabel: '本组',
+            poolId: _isPoolGroup(group.id) ? group.id : null,
+          ),
         ),
+        info: PoolCardHeader.fromFields(
+          fields: fields,
+          style: _cardStyle(CardStyleScope.proxy, slotId),
+          showTitle: false,
+          showChevron: false,
+        ),
+        content: PoolExpansionPanel(
+          key: ValueKey<String>('pool-panel-${group.id}'),
+          group: group,
+          nodes: _nodes,
+          isPool: _isPoolGroup(group.id),
+          connected: widget.engine?.connected ?? false,
+          controller: widget.controller,
+          engine: widget.engine,
+          onEditPool: () => group.isChain
+              ? _openChainEditor(existing: group)
+              : _openPoolEditor(existing: group),
+          onSpeedTestGroup: () => _speedTestNodes(
+            group.candidateIds.map(_nodeById).toList(),
+            scopeLabel: '本组',
+            poolId: _isPoolGroup(group.id) ? group.id : null,
+          ),
+          speedTesting: _speedTesting,
+          speedLabel: '测速中 $_speedDone/$_speedTotal',
+          onGroupUpdated: (ExitGroup updated) {
+            final int i =
+                _groups.indexWhere((ExitGroup g) => g.id == updated.id);
+            if (i >= 0 && mounted) {
+              setState(() => _groups[i] = updated);
+            }
+          },
+          onNodeMenu: _nodeMenu,
+          detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
+        ),
+        actions: (pool == null && !hasKindActions)
+            ? Text(
+                context.pick('暂无额外操作，编辑与测速在内容段。',
+                    'No extra actions; edit and speed test live in Content.'),
+                style: AppText.of(context).caption(),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (hasKindActions) ...<Widget>[
+                    _exitKindActions(group),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+                  if (hasSharedRules) ...<Widget>[
+                    _sharedRulesSection(group, pool, boundPolicies),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+                  _showOnHomeRow(group),
+                ],
+              ),
       ),
     );
   }
@@ -5296,174 +5318,368 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   // --- 全部 segment ---------------------------------------------------
 
+  /// 全部节点 as one proxy standard container card. Folded
+  /// it is a standard card （四字段摘要 + 筛选 primary action);
+  /// expanded it keeps the lazy sliver node list inside the
+  /// same shell decoration — 信息 (search / filter / hint) /
+  /// 内容 (node rows, entry cards unchanged) / 操作 (paging)
+  /// with the standard titles and gaps. Node rows build only
+  /// near the viewport, exactly as before the container.
   List<Widget> _allNodesTabSlivers(BuildContext context) {
     final List<ExitNode> nodes = _filteredNodes;
     final bool nonDefault = _nodeFilter != '全部' || _sortMode != '延迟评分';
     final int shown = nodes.length < _allNodesCap ? nodes.length : _allNodesCap;
+    final bool expanded = _cardExpanded(ProxyCardKind.allNodes);
+    final String slotId = ProxyCardStandard.slotId(ProxyCardKind.allNodes);
+    final String currentName = _primaryCurrent?.node?.name ??
+        switch (_primaryCurrent?.basis) {
+          CurrentExitBasis.direct => '直连',
+          CurrentExitBasis.reject => '拦截',
+          _ => '无',
+        };
+    final List<ProxySummaryField> summaryFields = <ProxySummaryField>[
+      ProxySummaryField(label: '节点', value: '${_visibleNodes.length} 个'),
+      ProxySummaryField(label: '筛选', value: _nodeFilter),
+      ProxySummaryField(label: '排序', value: _sortMode),
+      ProxySummaryField(label: '当前', value: currentName),
+    ];
+    if (!expanded) {
+      return <Widget>[
+        SliverToBoxAdapter(
+          child: ProxyStandardCard(
+            kind: ProxyCardKind.allNodes,
+            slotId: slotId,
+            slotLabel: '全部节点',
+            title: context.pick('全部节点', 'All nodes'),
+            expanded: false,
+            onToggle: () => _toggleCard(ProxyCardKind.allNodes),
+            foldKey: const ValueKey<String>('all-nodes-fold'),
+            sectionKeyPrefix: 'proxy-section-allNodes',
+            summaryFieldKeyPrefix: 'proxy-summary-allNodes',
+            summaryFields: summaryFields,
+            primaryAction: ProxyCardPrimaryAction(
+              label: '筛选',
+              icon: Icons.swap_vert,
+              onTap: _openAllFilterDrawer,
+            ),
+            // Sections render only expanded (sliver shell
+            // below); folded, the summary is the whole card.
+            info: const SizedBox.shrink(),
+            content: const SizedBox.shrink(),
+            actions: const SizedBox.shrink(),
+          ),
+        ),
+      ];
+    }
+    // List-container inset: narrower than a block card's
+    // padding so search + filter capsule and node names keep
+    // their pre-container width at large text scales.
+    const EdgeInsets sectionPadding =
+        EdgeInsets.symmetric(horizontal: AppSpacing.sm);
+    Widget sectionBox(int section, Widget child) => SliverToBoxAdapter(
+          child: Padding(
+            padding: sectionPadding,
+            child: ProxyCardSection(
+              section: section,
+              keyPrefix: 'proxy-section-allNodes',
+              child: child,
+            ),
+          ),
+        );
+    final BoxDecoration shellDecoration;
+    if (context.hasCardStyleProvider) {
+      final CardVisualSpec spec = context
+          .resolvedCardStyle(scope: CardStyleScope.proxy, slotId: slotId)
+          .visual(context.palette);
+      shellDecoration = BoxDecoration(
+        color: spec.gradient == null ? spec.backgroundColor : null,
+        gradient: spec.gradient,
+        borderRadius: BorderRadius.circular(spec.cornerRadius),
+        border: spec.borderWidth > 0
+            ? Border.all(color: spec.borderColor, width: spec.borderWidth)
+            : null,
+        boxShadow: spec.shadows,
+      );
+    } else {
+      shellDecoration = BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: context.palette.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: context.palette.shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: -14,
+          ),
+        ],
+      );
+    }
     return <Widget>[
-      SliverToBoxAdapter(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _queryController,
-                    onChanged: (String value) => setState(() {
-                      _query = value;
+      DecoratedSliver(
+        decoration: shellDecoration,
+        sliver: SliverMainAxisGroup(
+          slivers: <Widget>[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.sm,
+                  AppSpacing.cardPadding,
+                  AppSpacing.sm,
+                  AppSpacing.md,
+                ),
+                child: ProxyStandardCardHeader(
+                  title: context.pick('全部节点', 'All nodes'),
+                  expanded: true,
+                  onToggle: () => _toggleCard(ProxyCardKind.allNodes),
+                  foldKey: const ValueKey<String>('all-nodes-fold'),
+                  trailing: CardStyleEntryButton(
+                    slotId: slotId,
+                    slotLabel: '全部节点',
+                    scope: CardStyleScope.proxy,
+                    compact: true,
+                  ),
+                ),
+              ),
+            ),
+            sectionBox(
+              0,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: TextField(
+                          controller: _queryController,
+                          onChanged: (String value) => setState(() {
+                            _query = value;
+                            _allNodesCap = _nodePageSize;
+                          }),
+                          style: AppText.of(context).body(),
+                          decoration: skyInputDecoration(
+                            context,
+                            label: context.tr('搜索节点'),
+                            hint: context.tr('名称、地区、协议或订阅'),
+                            icon: Icons.search,
+                          ).copyWith(
+                            suffixIcon: _query.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: context.tr('清除搜索'),
+                                    icon: const Icon(Icons.close, size: 18),
+                                    onPressed: () {
+                                      _queryController.clear();
+                                      setState(() {
+                                        _query = '';
+                                        _allNodesCap = _nodePageSize;
+                                      });
+                                    },
+                                  ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      // Filter + sort collapsed into one summary
+                      // capsule; the drawer holds 显示范围 / 排序.
+                      // Non-default state is emphasised so the
+                      // view stays readable at a glance.
+                      SummaryCapsule(
+                        label:
+                            '${context.tr(_nodeFilter)} · ${context.tr(_sortMode)}',
+                        icon: Icons.swap_vert,
+                        emphasised: nonDefault,
+                        onTap: _openAllFilterDrawer,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    context.pick(
+                      '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
+                          '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
+                      'Tap a row to select the exit; tap ⓘ for details '
+                          '(server / port / latency) and ⋯ to edit. Manual nodes '
+                          'edit for real; subscription nodes must be copied first.',
+                    ),
+                    style: AppText.of(context).caption(),
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    '显示 $shown / ${nodes.length} 个节点 · 当前出口 $currentName',
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ),
+            const SliverToBoxAdapter(
+              child: SizedBox(height: ProxyCardStandard.sectionGap),
+            ),
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: sectionPadding,
+                child: ProxyCardSectionTitle(
+                  section: 1,
+                  keyPrefix: 'proxy-section-allNodes',
+                ),
+              ),
+            ),
+            const SliverToBoxAdapter(
+              child: SizedBox(height: ProxyCardStandard.sectionTitleGap),
+            ),
+            if (_visibleNodes.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: sectionPadding,
+                  child: _emptyState(
+                    icon: Icons.travel_explore_outlined,
+                    title: '暂无节点',
+                    subtitle: '添加并启用订阅后，全部节点会列在这里。',
+                    actionLabel: '添加订阅',
+                    onAction: _openAddSheet,
+                  ),
+                ),
+              )
+            else if (nodes.isEmpty && _query.trim().isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: sectionPadding,
+                  child: _emptyState(
+                    icon: Icons.search_off_outlined,
+                    title: '没有匹配的节点',
+                    subtitle: '换个关键词试试，或清除搜索查看全部节点。',
+                    actionLabel: '清除搜索',
+                    onAction: () {
+                      _queryController.clear();
+                      setState(() {
+                        _query = '';
+                        _allNodesCap = _nodePageSize;
+                      });
+                    },
+                  ),
+                ),
+              )
+            else if (nodes.isEmpty && _nodeFilter == '收藏')
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: sectionPadding,
+                  child: _emptyState(
+                    icon: Icons.star_border,
+                    title: '还没有全局收藏',
+                    subtitle: '点节点左上角星标或长按选择「全局收藏」，会在全部池置顶并出现在这里；'
+                        '仅本池收藏只在对应池内置顶，不出现在这里。',
+                    actionLabel: '查看全部节点',
+                    onAction: () => setState(() {
+                      _nodeFilter = '全部';
                       _allNodesCap = _nodePageSize;
                     }),
-                    style: AppText.of(context).body(),
-                    decoration: skyInputDecoration(
-                      context,
-                      label: context.tr('搜索节点'),
-                      hint: context.tr('名称、地区、协议或订阅'),
-                      icon: Icons.search,
-                    ).copyWith(
-                      suffixIcon: _query.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: context.tr('清除搜索'),
-                              icon: const Icon(Icons.close, size: 18),
-                              onPressed: () {
-                                _queryController.clear();
-                                setState(() {
-                                  _query = '';
-                                  _allNodesCap = _nodePageSize;
-                                });
-                              },
-                            ),
+                  ),
+                ),
+              )
+            else if (nodes.isEmpty && _nodeFilter == '未分组')
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: sectionPadding,
+                  child: _emptyState(
+                    icon: Icons.folder_outlined,
+                    title: '暂无未分组节点',
+                    subtitle: '所有可用节点都已在某个出口池中；'
+                        '不在任何出口池中的节点会出现在这里。',
+                    actionLabel: '查看全部节点',
+                    onAction: () => setState(() {
+                      _nodeFilter = '全部';
+                      _allNodesCap = _nodePageSize;
+                    }),
+                  ),
+                ),
+              )
+            else if (nodes.isEmpty && _nodeFilter == '可用')
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: sectionPadding,
+                  child: _emptyState(
+                    icon: Icons.bolt_outlined,
+                    title: '暂无可用节点',
+                    subtitle: '测速后有延迟数据的节点会出现在这里。',
+                    actionLabel: _speedTesting ? '测速中…' : '立即测速',
+                    onAction: _speedTesting ? null : _speedTestAll,
+                  ),
+                ),
+              ),
+            // Node rows build lazily per viewport; the paging
+            // cap still bounds how far 显示更多 has revealed.
+            // Entry node cards are unchanged — only the
+            // container around them is standardised.
+            if (nodes.isNotEmpty)
+              // Full-bleed inside the shell: entry node cards
+              // keep their exact pre-container width, so a
+              // long node name is never squeezed by the
+              // container's own padding.
+              SliverPadding(
+                padding: EdgeInsets.zero,
+                sliver: SliverList.builder(
+                  itemCount: shown,
+                  itemBuilder: (BuildContext context, int i) => Padding(
+                    padding: EdgeInsets.only(
+                      bottom: i == shown - 1 ? 0 : AppSpacing.sm,
+                    ),
+                    child: LocateGlow(
+                      key: _rowKey('all', nodes[i].id),
+                      highlighted: _highlightId == nodes[i].id,
+                      child: NodePickerRow(
+                        node: nodes[i],
+                        detourName: _upstreamNameOf(nodes[i].id),
+                        onNodeMenu: () => _nodeMenu(nodes[i]),
+                        onDetailTap: () => _openNodeDetail(nodes[i]),
+                        selected: nodes[i].id == _primaryCurrentNodeId,
+                        otherPoolNames: _otherPoolNamesOf(nodes[i].id),
+                        onTap: () => _selectNode(nodes[i]),
+                        favoriteScope: _isFavorite(nodes[i].id)
+                            ? FavoriteScope.global
+                            : FavoriteScope.none,
+                        onFavoriteTap: () {
+                          widget.controller.toggleFavoriteNode(nodes[i].id);
+                          showSkySnackBar(
+                            context,
+                            _isFavorite(nodes[i].id)
+                                ? '已全局收藏 ${nodes[i].name}，全部池置顶'
+                                : '已取消全局收藏 ${nodes[i].name}',
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: AppSpacing.sm),
-                // Filter + sort collapsed into one summary capsule;
-                // the drawer holds 显示范围 / 排序. Non-default state
-                // is emphasised so the view stays readable at a glance.
-                SummaryCapsule(
-                  label:
-                      '${context.tr(_nodeFilter)} · ${context.tr(_sortMode)}',
-                  icon: Icons.swap_vert,
-                  emphasised: nonDefault,
-                  onTap: _openAllFilterDrawer,
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              context.pick(
-                '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
-                    '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
-                'Tap a row to select the exit; tap ⓘ for details '
-                    '(server / port / latency) and ⋯ to edit. Manual nodes '
-                    'edit for real; subscription nodes must be copied first.',
               ),
-              style: AppText.of(context).caption(),
+            const SliverToBoxAdapter(
+              child: SizedBox(height: ProxyCardStandard.sectionGap),
             ),
-            const SizedBox(height: AppSpacing.md),
-            if (_visibleNodes.isEmpty)
-              _emptyState(
-                icon: Icons.travel_explore_outlined,
-                title: '暂无节点',
-                subtitle: '添加并启用订阅后，全部节点会列在这里。',
-                actionLabel: '添加订阅',
-                onAction: _openAddSheet,
-              )
-            else if (nodes.isEmpty && _query.trim().isNotEmpty)
-              _emptyState(
-                icon: Icons.search_off_outlined,
-                title: '没有匹配的节点',
-                subtitle: '换个关键词试试，或清除搜索查看全部节点。',
-                actionLabel: '清除搜索',
-                onAction: () {
-                  _queryController.clear();
-                  setState(() {
-                    _query = '';
-                    _allNodesCap = _nodePageSize;
-                  });
-                },
-              )
-            else if (nodes.isEmpty && _nodeFilter == '收藏')
-              _emptyState(
-                icon: Icons.star_border,
-                title: '还没有全局收藏',
-                subtitle: '点节点左上角星标或长按选择「全局收藏」，会在全部池置顶并出现在这里；'
-                    '仅本池收藏只在对应池内置顶，不出现在这里。',
-                actionLabel: '查看全部节点',
-                onAction: () => setState(() {
-                  _nodeFilter = '全部';
-                  _allNodesCap = _nodePageSize;
-                }),
-              )
-            else if (nodes.isEmpty && _nodeFilter == '未分组')
-              _emptyState(
-                icon: Icons.folder_outlined,
-                title: '暂无未分组节点',
-                subtitle: '所有可用节点都已在某个出口池中；'
-                    '不在任何出口池中的节点会出现在这里。',
-                actionLabel: '查看全部节点',
-                onAction: () => setState(() {
-                  _nodeFilter = '全部';
-                  _allNodesCap = _nodePageSize;
-                }),
-              )
-            else if (nodes.isEmpty && _nodeFilter == '可用')
-              _emptyState(
-                icon: Icons.bolt_outlined,
-                title: '暂无可用节点',
-                subtitle: '测速后有延迟数据的节点会出现在这里。',
-                actionLabel: _speedTesting ? '测速中…' : '立即测速',
-                onAction: _speedTesting ? null : _speedTestAll,
-              )
+            sectionBox(
+              2,
+              nodes.isEmpty
+                  ? Text(
+                      context.pick('暂无可操作节点，添加订阅后可测速与选择出口。',
+                          'No nodes to act on yet.'),
+                      style: AppText.of(context).caption(),
+                    )
+                  : shown < nodes.length
+                      ? _showMoreRow(
+                          shown,
+                          nodes.length,
+                          () => setState(() => _allNodesCap += _nodePageSize),
+                        )
+                      : Text(
+                          '已显示全部 ${nodes.length} 个节点',
+                          style: AppText.of(context).caption(),
+                        ),
+            ),
+            const SliverToBoxAdapter(
+              child: SizedBox(height: AppSpacing.cardPadding),
+            ),
           ],
         ),
       ),
-      // Node rows build lazily per viewport; the paging cap
-      // still bounds how far 显示更多 has revealed.
-      if (nodes.isNotEmpty)
-        SliverList.builder(
-          itemCount: shown,
-          itemBuilder: (BuildContext context, int i) => Padding(
-            padding: EdgeInsets.only(
-              bottom: i == shown - 1 ? 0 : AppSpacing.sm,
-            ),
-            child: LocateGlow(
-              key: _rowKey('all', nodes[i].id),
-              highlighted: _highlightId == nodes[i].id,
-              child: NodePickerRow(
-                node: nodes[i],
-                detourName: _upstreamNameOf(nodes[i].id),
-                onNodeMenu: () => _nodeMenu(nodes[i]),
-                onDetailTap: () => _openNodeDetail(nodes[i]),
-                selected: nodes[i].id == _primaryCurrentNodeId,
-                otherPoolNames: _otherPoolNamesOf(nodes[i].id),
-                onTap: () => _selectNode(nodes[i]),
-                favoriteScope: _isFavorite(nodes[i].id)
-                    ? FavoriteScope.global
-                    : FavoriteScope.none,
-                onFavoriteTap: () {
-                  widget.controller.toggleFavoriteNode(nodes[i].id);
-                  showSkySnackBar(
-                    context,
-                    _isFavorite(nodes[i].id)
-                        ? '已全局收藏 ${nodes[i].name}，全部池置顶'
-                        : '已取消全局收藏 ${nodes[i].name}',
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-      if (nodes.isNotEmpty)
-        SliverToBoxAdapter(
-          child: _showMoreRow(
-            shown,
-            nodes.length,
-            () => setState(() => _allNodesCap += _nodePageSize),
-          ),
-        ),
     ];
   }
 }
