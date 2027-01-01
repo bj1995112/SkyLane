@@ -178,7 +178,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('1节点'), findsOneWidget);
     expect(find.textContaining('当前 无'), findsWidgets);
-    expect(find.text('无'), findsWidgets); // latency field
+    // No bare 延迟 无 repeating 当前 无： the fourth field is
+    // the probe timing instead (status stated once).
+    expect(find.text('无'), findsNothing);
+    expect(find.textContaining('测速'), findsWidgets);
 
     // Expand entry retained; expanded list matches the count (3).
     await tester.ensureVisible(find.text(_groupName));

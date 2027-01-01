@@ -4441,36 +4441,58 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Folded summary for an exit card （池 / 单一）: four real
-  /// fields from the one [PoolCardFields] set — 模式 / 当前 /
-  /// 成员（含测速时间） / 延迟 — identical caliber to the home
-  /// card for the same pool.
+  /// Whether the summary's fourth field is the probe timing
+  /// instead of latency: with no current node the latency is
+  /// a bare 无 repeating 当前 无， so the timing （连接后首次
+  /// 测速 / 规则已关闭 · 不测速） is the useful status. The
+  /// expanded 信息 section then omits its timing note.
+  bool _exitSummaryShowsTiming(PoolCardFields fields) {
+    final String latency = fields.latencyText.trim();
+    final bool hasLatency =
+        latency.isNotEmpty && latency != '无' && latency != '—';
+    return !hasLatency && fields.timingLine.isNotEmpty;
+  }
+
+  /// Folded summary for an exit card （池 / 单一）: at most
+  /// four real fields from the one [PoolCardFields] set —
+  /// 模式 / 当前 / 成员 / 延迟（无延迟时测速） — each stating
+  /// one fact once. The 当前 label already names the field,
+  /// so the value drops its 本池当前 prefix （当前 本池当前 无
+  /// said it twice); 成员 is members only, never packed
+  /// with 规则生成 / 测速时间 (those live in expanded 信息）.
   List<ProxySummaryField> _exitSummaryFields(PoolCardFields fields) {
+    String current = fields.currentLabel.trim();
+    if (current.startsWith('本池当前')) {
+      current = current.substring(4).trimLeft();
+    } else if (current.startsWith('当前')) {
+      current = current.substring(2).trimLeft();
+    }
+    final bool showsTiming = _exitSummaryShowsTiming(fields);
+    final String latency = fields.latencyText.trim();
+    final bool hasLatency =
+        latency.isNotEmpty && latency != '无' && latency != '—';
     return <ProxySummaryField>[
       ProxySummaryField(
         label: '模式',
         child: TagChip(label: fields.modeLabel, color: fields.modeColor),
       ),
-      ProxySummaryField(label: '当前', value: fields.currentLabel),
-      ProxySummaryField(
-        label: '成员',
-        value: <String>[
-          if (fields.metaLine.isNotEmpty) fields.metaLine,
-          if (fields.timingLine.isNotEmpty) fields.timingLine,
-        ].join(' · '),
-      ),
-      ProxySummaryField(
-        label: '延迟',
-        child: Text(
-          fields.latencyText,
-          maxLines: 1,
-          softWrap: false,
-          style: AppText.of(context).mono(
-              size: AppType.bodyCompact,
-              color: fields.latencyColor,
-              weight: FontWeight.w700),
+      ProxySummaryField(label: '当前', value: current),
+      ProxySummaryField(label: '成员', value: fields.metaLine),
+      if (showsTiming)
+        ProxySummaryField(label: '测速', value: fields.timingLine)
+      else if (hasLatency)
+        ProxySummaryField(
+          label: '延迟',
+          child: Text(
+            fields.latencyText,
+            maxLines: 1,
+            softWrap: false,
+            style: AppText.of(context).mono(
+                size: AppType.bodyCompact,
+                color: fields.latencyColor,
+                weight: FontWeight.w700),
+          ),
         ),
-      ),
     ];
   }
 
@@ -4539,8 +4561,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
         ),
         // 摘要已说模式/当前/成员/延迟且展开保留，信息段只
-        // 留摘要没重复的属性徽标（单一）。
-        info: PoolCardAttributeBadges(fields: fields),
+        // 留摘要没重复的属性徽标（单一）与测速/详情。
+        info: PoolCardAttributeBadges(
+          fields: fields,
+          showTiming: !_exitSummaryShowsTiming(fields),
+        ),
         content: PoolExpansionPanel(
           key: ValueKey<String>('pool-panel-$keyId'),
           group: group,
@@ -4752,9 +4777,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             poolId: _isPoolGroup(group.id) ? group.id : null,
           ),
         ),
-        // 摘要已说模式/当前/成员/延迟且展开保留，信息段只
-        // 留摘要没重复的属性徽标（兜底/专属·共用条数等）。
-        info: PoolCardAttributeBadges(fields: fields),
+        // 摘要已说模式/当前/成员/延迟（或测速）且展开保留，
+        // 信息段只留摘要没重复的徽标（兜底/专属·共用等）
+        // 与测速/详情，状态只说一次。
+        info: PoolCardAttributeBadges(
+          fields: fields,
+          showTiming: !_exitSummaryShowsTiming(fields),
+        ),
         content: PoolExpansionPanel(
           key: ValueKey<String>('pool-panel-${group.id}'),
           group: group,

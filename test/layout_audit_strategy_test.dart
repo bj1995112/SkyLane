@@ -87,7 +87,8 @@ void main() {
     expect(tester.getSize(title).width, greaterThan(56));
     // The expanded card's operation segment is only the ⋯
     // round button (no separate 编辑条件 / 编辑规则 button);
-    // 编辑规则 lives in its menu with a 44px target.
+    // 编辑规则 lives in its menu. The button is the compact
+    // 32px slot size, centred in its bottom-bar cell.
     await tester.ensureVisible(title);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(title);
@@ -95,14 +96,11 @@ void main() {
     expect(find.text('编辑条件'), findsNothing);
     expect(find.text('编辑规则'), findsNothing);
     final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+        w.key is ValueKey<String> &&
+        (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
+        !(w.key! as ValueKey<String>).value.startsWith('policy-actions-row-'));
     expect(ruleActions, findsWidgets);
-    expect(tester.getSize(ruleActions.first).height,
-        greaterThanOrEqualTo(44));
+    expect(tester.getSize(ruleActions.first), const Size(32, 32));
     await tester.ensureVisible(ruleActions.first);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(ruleActions.first);

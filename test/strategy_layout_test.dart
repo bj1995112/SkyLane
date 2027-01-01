@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart' show FlowActionType, FlowPolicy;
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/strategy_layout.dart';
@@ -163,15 +164,16 @@ void main() {
         .getCenter(find.byKey(const ValueKey<String>('strategy-policy-new')))
         .dy;
     expect((batchDy - newDy).abs(), lessThan(2));
-    // Scene collapsed summary: name + sub-line on the left,
-    // small 切换场景 capsule on the same row at the right.
+    // Scene collapsed summary: name + sub-line under the
+    // title; the 切换场景 capsule sits in the bottom action
+    // bar (F template), below the summary.
     final Finder sceneSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     expect(sceneSwitch, findsOneWidget);
     expect(find.textContaining('启用'), findsWidgets);
     expect(find.textContaining('兜底'), findsWidgets);
-    expect(tester.getCenter(sceneSwitch).dx,
-        greaterThan(tester.getCenter(find.text('当前场景')).dx));
+    expect(tester.getCenter(sceneSwitch).dy,
+        greaterThan(tester.getBottomLeft(find.text('当前场景')).dy));
 
     // Scene/flow folded by default; expand scene reveals menu+QUIC.
     expect(app.strategySceneCollapsed, isTrue);
@@ -185,17 +187,26 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // Standard template: 切换场景 stays in the right rail
-    // when expanded (one button, same key); QUIC status row
-    // is in the full-width expanded content below.
+    // Standard template (F): 切换场景 stays in the bottom
+    // action bar when expanded (one button, same key), below
+    // the full-width expanded content that holds the QUIC
+    // status row; the scene menu shares the bar's other
+    // equal-width cell.
     final Finder expandedSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
         find.byKey(const ValueKey<String>('strategy-quic-status'));
+    final Finder sceneMenu =
+        find.byKey(const ValueKey<String>('strategy-scene-menu'));
     expect(expandedSwitch, findsOneWidget);
     expect(quicStatus, findsOneWidget);
-    expect(tester.getCenter(quicStatus).dy,
-        greaterThan(tester.getCenter(expandedSwitch).dy));
+    expect(sceneMenu, findsOneWidget);
+    expect(tester.getCenter(expandedSwitch).dy,
+        greaterThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getCenter(sceneMenu).dy,
+        closeTo(tester.getCenter(expandedSwitch).dy, 0.5));
+    expect(tester.getCenter(sceneMenu).dx,
+        greaterThan(tester.getCenter(expandedSwitch).dx));
     await tester.ensureVisible(expandedSwitch);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(expandedSwitch);
@@ -424,6 +435,55 @@ void main() {
         engine.profile.policies.map((p) => p.id).toList();
     expect(after, isNot(before), reason: 'drag changed rule order');
     expect(after.toSet(), before.toSet());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('拦截规则展开信息段不重复徽标与规则名', (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    addTearDown(() {
+      engine.dispose();
+      app.dispose();
+    });
+    final FlowPolicy block = engine.profile.policies.firstWhere(
+      (FlowPolicy p) =>
+          p.action.type == FlowActionType.block ||
+          p.action.type == FlowActionType.reject,
+    );
+    tester.view.physicalSize = const Size(780, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: StrategyPage(engine: engine, controller: app)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder card =
+        find.byKey(ValueKey<String>('policy-toggle-${block.id}'));
+    await tester.scrollUntilVisible(card, 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(card);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text(block.name).last);
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder fields =
+        find.byKey(ValueKey<String>('policy-fields-${block.id}'));
+    expect(fields, findsOneWidget);
+    // 处置徽标已说拦截一次：信息段不再有 出口 拒绝连接 /
+    // 当前 拦截，匹配也不再重复规则名。
+    expect(find.descendant(of: fields, matching: find.textContaining('拒绝连接')),
+        findsNothing);
+    expect(
+        find.descendant(of: fields, matching: find.text('当前')), findsNothing);
+    expect(
+        find.descendant(of: fields, matching: find.text('出口')), findsNothing);
+    expect(
+        find.descendant(of: fields, matching: find.textContaining(block.name)),
+        findsNothing);
+    expect(
+        find.descendant(of: fields, matching: find.text('匹配')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

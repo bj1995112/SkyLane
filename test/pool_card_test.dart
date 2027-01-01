@@ -455,6 +455,55 @@ void main() {
     expect(single.timingLine, '');
   });
 
+  testWidgets(
+      'PoolCardFields: 成员 meta stays members-only, basis/detail '
+      'ride detailLine into 信息 once', (WidgetTester tester) async {
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Builder(builder: (BuildContext c) {
+        ctx = c;
+        return const SizedBox();
+      }),
+    ));
+    // Screenshot regression: the folded 成员 field read
+    // 成员 45节点 · 健康 0 · 规则「X」生成 · 连接后首次测速 —
+    // five facts packed into one summary field.
+    final PoolCardFields fields = PoolCardFields.forPool(
+      ctx,
+      pool: ExitPool(id: 'p3', name: '专属池', includeAll: true),
+      currentName: '无',
+      memberCount: 45,
+      healthyCount: 0,
+      currentBasisLabel: '预计',
+      currentDetailParts: const <String>['还没有测速结果'],
+      timingLine: '连接后首次测速',
+      regionCode: '',
+      latencyText: '无',
+      latencyColor: Colors.grey,
+    );
+    expect(fields.metaLine, '45节点 · 健康 0');
+    expect(fields.detailLine, '预计 · 延迟最低 · 还没有测速结果');
+
+    // Expanded 信息： badges + timing + detail, each once;
+    // with showTiming off (summary already carries timing
+    // as its fourth field) the timing note disappears.
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: Column(
+          children: <Widget>[
+            PoolCardAttributeBadges(fields: fields),
+            PoolCardAttributeBadges(fields: fields, showTiming: false),
+          ],
+        ),
+      ),
+    ));
+    expect(find.text('测速 连接后首次测速'), findsOneWidget);
+    expect(find.text('预计 · 延迟最低 · 还没有测速结果'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('PoolCardHeader: empty name still titles the card',
       (WidgetTester tester) async {
     await _pumpPoolCard(tester, name: '');

@@ -2327,17 +2327,74 @@ class _DashboardPageState extends State<DashboardPage>
       // mutating during AnimatedSize layout throws).
       collapsedSummary: const SizedBox.shrink(),
       contentPadding: homeCardContentPadding(expandedStyle),
-      child: SkyCardTemplate(
-        hideSummaryWhenExpanded: true,
-        title: context.tr('流量与会话'),
-        foldKey: const ValueKey<String>('home-traffic-collapse-toggle'),
-        // Left summary: status line (said once) + the chosen
-        // compact style body, same live data as expanded.
-        summaryWidget: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(subtitle, style: AppText.of(context).bodySmall()),
-            const SizedBox(height: AppSpacing.sm),
+      // The compact style body （双环 / 五格 / 河流 / 速率） is
+      // card content, not summary fields: it renders full
+      // width below the template head instead of inside the
+      // left summary column, where the right rail squeezed
+      // it left and left the right side empty. Only the
+      // status line stays in the summary (said once).
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SkyCardTemplate(
+            hideSummaryWhenExpanded: true,
+            title: context.tr('流量与会话'),
+            foldKey: const ValueKey<String>('home-traffic-collapse-toggle'),
+            summaryWidget:
+                Text(subtitle, style: AppText.of(context).bodySmall()),
+            palette: _homeStyleButton(
+              context,
+              cardId: HomeCards.trafficSession,
+              label: context.tr('流量与会话'),
+              collapsedOptions: <HomeCardStyleOption>[
+                for (final HomeTrafficCollapsedStyle option
+                    in HomeTrafficCollapsedStyle.values)
+                  HomeCardStyleOption(
+                    id: option.name,
+                    label: homeTrafficCollapsedStyleLabel(context, option),
+                  ),
+              ],
+              collapsedId: style.name,
+              onCollapsedSelected: (String id) => widget.controller
+                  .setHomeTrafficCollapsedStyle(
+                      HomeTrafficCollapsedStyle.fromName(id)),
+              setCollapsed: widget.controller.setHomeTrafficCollapsed,
+            ),
+            expanded: !collapsed,
+            onExpansionChanged: (bool expanded) =>
+                widget.controller.setHomeTrafficCollapsed(!expanded),
+            dragHandle: dragHandle,
+            removeAction: removeAction,
+            gap: cardStyle.railGap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _riverPanel(
+                  context,
+                  history: history,
+                  rates: rates,
+                  downloadBps: downloadBps,
+                  uploadBps: uploadBps,
+                ),
+                SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+                _trafficStatGrid(
+                  context,
+                  snap: snap,
+                  rates: rates,
+                  flow: flow,
+                  sessionTotal: sessionTotal,
+                ),
+                SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+                _liveFlowSection(
+                  context,
+                  flow,
+                  totalBps: downloadBps + uploadBps,
+                ),
+              ],
+            ),
+          ),
+          if (collapsed) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
             _trafficCollapsedBody(
               context,
               style: style,
@@ -2350,57 +2407,7 @@ class _DashboardPageState extends State<DashboardPage>
               uploadBps: uploadBps,
             ),
           ],
-        ),
-        palette: _homeStyleButton(
-          context,
-          cardId: HomeCards.trafficSession,
-          label: context.tr('流量与会话'),
-          collapsedOptions: <HomeCardStyleOption>[
-            for (final HomeTrafficCollapsedStyle option
-                in HomeTrafficCollapsedStyle.values)
-              HomeCardStyleOption(
-                id: option.name,
-                label: homeTrafficCollapsedStyleLabel(context, option),
-              ),
-          ],
-          collapsedId: style.name,
-          onCollapsedSelected: (String id) => widget.controller
-              .setHomeTrafficCollapsedStyle(
-                  HomeTrafficCollapsedStyle.fromName(id)),
-          setCollapsed: widget.controller.setHomeTrafficCollapsed,
-        ),
-        expanded: !collapsed,
-        onExpansionChanged: (bool expanded) =>
-            widget.controller.setHomeTrafficCollapsed(!expanded),
-        dragHandle: dragHandle,
-        removeAction: removeAction,
-        gap: cardStyle.railGap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _riverPanel(
-              context,
-              history: history,
-              rates: rates,
-              downloadBps: downloadBps,
-              uploadBps: uploadBps,
-            ),
-            SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-            _trafficStatGrid(
-              context,
-              snap: snap,
-              rates: rates,
-              flow: flow,
-              sessionTotal: sessionTotal,
-            ),
-            SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-            _liveFlowSection(
-              context,
-              flow,
-              totalBps: downloadBps + uploadBps,
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -2500,10 +2507,10 @@ class _DashboardPageState extends State<DashboardPage>
           borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             // 窄屏大字号：标签可省略收缩、数值等比缩小，
-            // 小入口行靠 Wrap 换行，绝不横向溢出。
+            // 小入口行靠等分换行，绝不横向溢出。
             Flexible(
               child: Text(
                 label,
@@ -2550,34 +2557,51 @@ class _DashboardPageState extends State<DashboardPage>
       );
     }
 
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.sm,
-      children: <Widget>[
-        chip(
-          context.pick('本次', 'Session'),
-          sessionValue,
-          onTap: () => _showTrafficDetail(context, initialRange: 0),
-        ),
-        chip(
-          context.pick('今日', 'Today'),
-          todayValue,
-          onTap: () => _showTrafficDetail(context, initialRange: 1),
-        ),
-        chip(
-          context.pick('活跃连接', 'Active'),
-          activeValue,
-          onTap: _openActiveConnections,
-        ),
-        if (showDuration)
-          ValueListenableBuilder<int>(
-            valueListenable: _durationSeconds,
-            builder: (BuildContext context, int seconds, Widget? child) => chip(
-              context.pick('连接时长', 'Duration'),
-              formatDuration(seconds),
-            ),
+    final List<Widget> chips = <Widget>[
+      chip(
+        context.pick('本次', 'Session'),
+        sessionValue,
+        onTap: () => _showTrafficDetail(context, initialRange: 0),
+      ),
+      chip(
+        context.pick('今日', 'Today'),
+        todayValue,
+        onTap: () => _showTrafficDetail(context, initialRange: 1),
+      ),
+      chip(
+        context.pick('活跃连接', 'Active'),
+        activeValue,
+        onTap: _openActiveConnections,
+      ),
+      if (showDuration)
+        ValueListenableBuilder<int>(
+          valueListenable: _durationSeconds,
+          builder: (BuildContext context, int seconds, Widget? child) => chip(
+            context.pick('连接时长', 'Duration'),
+            formatDuration(seconds),
           ),
-      ],
+        ),
+    ];
+    // Equal division across the full card width (never a
+    // left-squeezed shrink-wrap row with empty right side):
+    // four chips go 2x2 on a phone and 4-across when wide,
+    // three chips stay 3-across until very narrow.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double width = constraints.maxWidth;
+        final int columns =
+            chips.length == 4 ? (width >= 600 ? 4 : 2) : (width >= 270 ? 3 : 1);
+        const double gap = AppSpacing.sm;
+        final double chipWidth = (width - gap * (columns - 1)) / columns;
+        return Wrap(
+          key: const ValueKey<String>('traffic-collapsed-chips'),
+          spacing: gap,
+          runSpacing: gap,
+          children: <Widget>[
+            for (final Widget c in chips) SizedBox(width: chipWidth, child: c),
+          ],
+        );
+      },
     );
   }
 
@@ -2997,18 +3021,19 @@ class _DashboardPageState extends State<DashboardPage>
       required int bps,
       required int sessionBytes,
       required Color color,
+      required double diameter,
     }) {
       final double share = sessionTotal > 0 ? sessionBytes / sessionTotal : 0;
       return Column(
         children: <Widget>[
           SizedBox(
-            width: 96,
-            height: 96,
+            width: diameter,
+            height: diameter,
             child: Stack(
               alignment: Alignment.center,
               children: <Widget>[
                 CustomPaint(
-                  size: const Size(96, 96),
+                  size: Size(diameter, diameter),
                   painter: _TrafficRingPainter(
                     share: share,
                     color: color,
@@ -3062,31 +3087,44 @@ class _DashboardPageState extends State<DashboardPage>
 
     return Column(
       key: const ValueKey<String>('traffic-collapsed-dual-rings'),
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: ring(
-                label: context.pick('下载', 'Download'),
-                icon: Icons.arrow_downward,
-                bps: downloadBps,
-                sessionBytes: snap.sessionDownlinkBytes,
-                color: palette.primarySolid,
-              ),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: ring(
-                label: context.pick('上传', 'Upload'),
-                icon: Icons.arrow_upward,
-                bps: uploadBps,
-                sessionBytes: snap.sessionUplinkBytes,
-                color: palette.accentCyan,
-              ),
-            ),
-          ],
+        // Two equal columns across the full width; each ring
+        // grows with its column (centred) instead of sitting
+        // at a fixed 96px in the left half.
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double columnWidth =
+                (constraints.maxWidth - AppSpacing.md) / 2;
+            final double diameter =
+                (columnWidth - AppSpacing.sm).clamp(80.0, 140.0).toDouble();
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: ring(
+                    label: context.pick('下载', 'Download'),
+                    icon: Icons.arrow_downward,
+                    bps: downloadBps,
+                    sessionBytes: snap.sessionDownlinkBytes,
+                    color: palette.primarySolid,
+                    diameter: diameter,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: ring(
+                    label: context.pick('上传', 'Upload'),
+                    icon: Icons.arrow_upward,
+                    bps: uploadBps,
+                    sessionBytes: snap.sessionUplinkBytes,
+                    color: palette.accentCyan,
+                    diameter: diameter,
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: AppSpacing.md),
         _trafficCollapsedChips(

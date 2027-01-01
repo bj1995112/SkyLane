@@ -74,7 +74,8 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 400));
     // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
-    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
         .evaluate()
         .isNotEmpty) {
       await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
@@ -152,7 +153,8 @@ void main() {
     await tester.pumpWidget(_probe(InsightsPage(engine: engine)));
     await tester.pump(const Duration(milliseconds: 400));
     // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
-    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
         .evaluate()
         .isNotEmpty) {
       await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
@@ -459,7 +461,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('SectionCard trailing pins to right edge, not mid-card',
+  testWidgets('SectionCard trailing centred in bottom action bar',
       (WidgetTester tester) async {
     _setView(tester);
     await tester.pumpWidget(_probe(
@@ -479,10 +481,12 @@ void main() {
     expect(tester.takeException(), isNull);
     final Rect card = tester.getRect(find.byType(SectionCard));
     final Rect icon = tester.getRect(find.byKey(const Key('info-trailing')));
-    // Card padding is 18: trailing right edge sits on the padding
-    // edge, well past the card midpoint (the old flex-slot bug
-    // parked it at the slot start, around the middle).
-    expect(icon.right, closeTo(card.right - 19, 0.5)); // 18 padding + 1 border
-    expect(icon.left, greaterThan(card.center.dx));
+    // F template: trailing is the primary action, alone in
+    // the bottom equal-width bar — centred horizontally,
+    // below the body, height within the slot cap (32px at
+    // 1x text, scaled up to 51.2 at this probe's 2x).
+    expect(icon.center.dx, closeTo(card.center.dx, 0.5));
+    expect(icon.top, greaterThan(tester.getBottomLeft(find.text('body')).dy));
+    expect(icon.height, lessThanOrEqualTo(32 * 1.6));
   });
 }

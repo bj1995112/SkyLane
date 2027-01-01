@@ -2825,6 +2825,18 @@ class _StrategyPageState extends State<StrategyPage> {
     };
     final String currentLabel =
         _policyCurrentLabel(policy, exitPool, effectivePin);
+    // Expanded 信息 dedup: the class name usually repeats
+    // the rule name already titling the card, so 匹配 keeps
+    // it only when it actually differs; and for direct /
+    // block / DNS rules the disposition badge already says
+    // 直连 / 拦截 / DNS once, so 出口 / 当前 rows repeating
+    // it （拒绝连接 / 当前 拦截） are dropped — only a route
+    // rule has a distinct exit pool and current node.
+    final String className = policy.flowClass.name.trim();
+    final String matchLabel =
+        '${className.isEmpty || className == policy.name.trim() ? '' : '$className · '}'
+        '${_classDetail(policy.flowClass)}';
+    final bool isRoute = policy.action.type == FlowActionType.route;
     // Front wiring at a glance: 经「X」中转 for a one-hop front,
     // 链式N跳：A→B for multi-hop; none/inherit-only stays silent
     // here (the editor's path diagram shows the real state).
@@ -3093,17 +3105,20 @@ class _StrategyPageState extends State<StrategyPage> {
                                 children: <Widget>[
                                   fieldRow(
                                     context.pick('匹配', 'Match'),
-                                    '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
-                                    '${_classDetail(policy.flowClass)}',
+                                    matchLabel,
                                   ),
-                                  fieldRow(
-                                    context.pick('出口', 'Exit'),
-                                    '$exitLabel$frontLabel',
-                                  ),
-                                  fieldRow(
-                                    context.pick('当前', 'Current'),
-                                    currentLabel,
-                                  ),
+                                  if (isRoute || frontLabel.isNotEmpty)
+                                    fieldRow(
+                                      context.pick('出口', 'Exit'),
+                                      isRoute
+                                          ? '$exitLabel$frontLabel'
+                                          : frontLabel.replaceFirst(' · ', ''),
+                                    ),
+                                  if (isRoute)
+                                    fieldRow(
+                                      context.pick('当前', 'Current'),
+                                      currentLabel,
+                                    ),
                                 ],
                               )
                             // 信息样式：匹配/出口是走向字段，
@@ -3116,20 +3131,22 @@ class _StrategyPageState extends State<StrategyPage> {
                                   CardInfoItem(
                                     field: CardInfoField.route,
                                     label: context.pick('匹配', 'Match'),
-                                    value:
-                                        '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
-                                        '${_classDetail(policy.flowClass)}',
+                                    value: matchLabel,
                                   ),
-                                  CardInfoItem(
-                                    field: CardInfoField.route,
-                                    label: context.pick('出口', 'Exit'),
-                                    value: '$exitLabel$frontLabel',
-                                  ),
-                                  CardInfoItem(
-                                    field: CardInfoField.node,
-                                    label: context.pick('当前', 'Current'),
-                                    value: currentLabel,
-                                  ),
+                                  if (isRoute || frontLabel.isNotEmpty)
+                                    CardInfoItem(
+                                      field: CardInfoField.route,
+                                      label: context.pick('出口', 'Exit'),
+                                      value: isRoute
+                                          ? '$exitLabel$frontLabel'
+                                          : frontLabel.replaceFirst(' · ', ''),
+                                    ),
+                                  if (isRoute)
+                                    CardInfoItem(
+                                      field: CardInfoField.node,
+                                      label: context.pick('当前', 'Current'),
+                                      value: currentLabel,
+                                    ),
                                 ],
                               ),
                       ),

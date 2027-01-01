@@ -1,14 +1,21 @@
-// SkyCardTemplate （定版 2027-01-01): left info, right rail in
-// one fixed order （调色板+展开 → 开关星标 → 把手 → 主操作 →
-// 移出与 ⋯), absent slots take no space, expanded content is
-// full-width below, summary capped at four fields. Also the
-// railGap （左右间距 8–32, default 14) style chain and its
-// picker slider / live preview / reset.
+// SkyCardTemplate F 版定版： title row holds only the title
+// + palette + expand/collapse capsule （留字）; summary
+// full-width under the title; every other action （开关/星标
+// → 把手 → 主操作 → 移出 → ⋯) moves to a bottom bar split
+// into equal-width cells — fewer actions split evenly, no
+// actions means no bar and no placeholder. Expanded content
+// is full-width under the summary with the bar staying at
+// the card bottom. Summary capped at four fields, title
+// never truncates (wraps in the width the title controls
+// leave it). Also the railGap （标题与调色板/展开间距
+// 8–32, default 14) style chain and its picker slider /
+// preview.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/ui/widgets/card_style_picker.dart';
 import 'package:skylane/ui/widgets/card_system.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
 
 Widget _box(String key, double width, double height) => Container(
       key: ValueKey<String>(key),
@@ -43,16 +50,28 @@ double _w(WidgetTester tester, String key) =>
     tester.getSize(find.byKey(ValueKey<String>(key))).width;
 double _right(WidgetTester tester, String key) =>
     tester.getTopRight(find.byKey(ValueKey<String>(key))).dx;
+double _centerX(WidgetTester tester, String key) =>
+    tester.getCenter(find.byKey(ValueKey<String>(key))).dx;
+double _centerY(WidgetTester tester, String key) =>
+    tester.getCenter(find.byKey(ValueKey<String>(key))).dy;
+Finder get _bar => find.byKey(const ValueKey<String>('sky-card-action-bar'));
+Finder get _capsule =>
+    find.byKey(const ValueKey<String>('sky-card-expand-capsule'));
 
 void main() {
-  group('SkyCardTemplate rail order', () {
-    testWidgets('palette+expand, status, handle, primary, remove+more',
+  group('SkyCardTemplate F layout', () {
+    testWidgets(
+        'title row: title+palette+expand only; summary '
+        'full-width below; bottom bar equal-width in order',
         (WidgetTester tester) async {
       await _pump(
         tester,
         SkyCardTemplate(
           title: '香港池',
-          summary: <Widget>[const Text('自动'), const Text('42 ms')],
+          summary: <Widget>[
+            _box('summary-a', 60, 18),
+            _box('summary-b', 60, 18),
+          ],
           palette: _box('palette', 24, 24),
           expanded: false,
           onExpansionChanged: (_) {},
@@ -63,24 +82,46 @@ void main() {
           moreAction: _box('more', 24, 20),
         ),
       );
-      // Fixed vertical order down the rail.
-      expect(_dy(tester, 'palette'), lessThan(_dy(tester, 'status')));
-      expect(_dy(tester, 'status'), lessThan(_dy(tester, 'handle')));
-      expect(_dy(tester, 'handle'), lessThan(_dy(tester, 'primary')));
-      expect(_dy(tester, 'primary'), lessThan(_dy(tester, 'remove')));
-      // 移出与 ⋯ share the last row, remove left of more.
-      expect(_dy(tester, 'remove'), _dy(tester, 'more'));
-      expect(_dx(tester, 'remove'), lessThan(_dx(tester, 'more')));
-      // Rail is right-aligned; info sits left of it.
-      for (final String key in <String>[
+      // Title row: palette then expand capsule, right edge,
+      // sharing the title's row; no action up here.
+      expect(_dx(tester, 'palette'), lessThan(tester.getTopLeft(_capsule).dx));
+      expect(tester.getTopRight(_capsule).dx, closeTo(400, 0.5));
+      expect(
+          _centerY(tester, 'palette'), tester.getCenter(find.text('香港池')).dy);
+      expect(find.text('展开'), findsOneWidget);
+      expect(
+          tester.getSize(_capsule).height, SkyCardTemplate.expandCapsuleHeight);
+      // Summary full-width below the title row, fields on
+      // one line starting at the left edge.
+      expect(_dx(tester, 'summary-a'), 0);
+      expect(_dy(tester, 'summary-a'),
+          greaterThan(tester.getBottomLeft(_capsule).dy));
+      expect(_dy(tester, 'summary-a'), _dy(tester, 'summary-b'));
+      // Bottom bar below the summary, full width, five
+      // equal cells (400/5 = 80) in fixed order, content
+      // centred in its cell whatever its natural width.
+      expect(_bar, findsOneWidget);
+      expect(tester.getTopLeft(_bar).dx, 0);
+      expect(tester.getSize(_bar).width, 400);
+      expect(tester.getTopLeft(_bar).dy,
+          greaterThan(_dy(tester, 'summary-a') + 18));
+      const List<String> order = <String>[
         'status',
         'handle',
         'primary',
+        'remove',
         'more',
-      ]) {
-        expect(_right(tester, key), closeTo(400, 0.5), reason: key);
+      ];
+      for (int i = 0; i < order.length; i++) {
+        expect(_centerX(tester, order[i]), closeTo(80.0 * i + 40, 0.5),
+            reason: order[i]);
+        expect(_centerY(tester, order[i]), _centerY(tester, 'status'),
+            reason: order[i]);
       }
-      expect(find.text('展开'), findsOneWidget);
+      // Bar height is the tallest capped slot (primary 32);
+      // total = title 28 + 6 + summary 18 + 8 + bar 32.
+      expect(tester.getSize(_bar).height, SkyCardTemplate.railSlotMaxHeight);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 92);
       expect(tester.takeException(), isNull);
     });
 
@@ -100,16 +141,45 @@ void main() {
       );
       expect(_dx(tester, 'leading'), 0);
       expect(_dx(tester, 'title-row'), 32 + AppSpacing.md);
+      // Summary spans the full card width below the title row.
+      expect(_dx(tester, 'summary-row'), 0);
+      expect(_w(tester, 'summary-row'), 400);
       expect(_dy(tester, 'summary-row'), greaterThan(_dy(tester, 'title-row')));
       expect(find.text('不应渲染'), findsNothing);
-      // Rail order untouched by the extra left-side slots.
-      expect(_dy(tester, 'status'), lessThan(_dy(tester, 'primary')));
-      expect(_right(tester, 'primary'), closeTo(400, 0.5));
+      // Two actions split the bar evenly: centres 100 / 300.
+      expect(_centerX(tester, 'status'), closeTo(100, 0.5));
+      expect(_centerX(tester, 'primary'), closeTo(300, 0.5));
+      expect(_dy(tester, 'status'), greaterThan(_dy(tester, 'summary-row')));
+    });
+
+    testWidgets('three actions split evenly, wide action scales to cell',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '三操作',
+          statusControl: _box('status', 40, 20),
+          // Wider than its 400/3 cell: shrinks to the cell
+          // instead of overflowing or wrapping to a new row.
+          primaryAction: _box('primary', 200, 32),
+          moreAction: _box('more', 24, 20),
+        ),
+      );
+      expect(_centerX(tester, 'status'), closeTo(400 / 6, 0.5));
+      expect(_centerX(tester, 'primary'), closeTo(200, 0.5));
+      expect(_centerX(tester, 'more'), closeTo(400 * 5 / 6, 0.5));
+      // Painted width fits the cell (layout size stays 200
+      // under the scale-down fitted box).
+      expect(
+          tester.getRect(find.byKey(const ValueKey<String>('primary'))).width,
+          lessThanOrEqualTo(400 / 3 + 0.5));
+      expect(_centerY(tester, 'primary'), _centerY(tester, 'status'));
+      expect(tester.takeException(), isNull);
     });
   });
 
   group('SkyCardTemplate absent slots take no space', () {
-    testWidgets('no rail: left info fills the whole width',
+    testWidgets('no actions: no bottom bar, title fills the width',
         (WidgetTester tester) async {
       await _pump(
         tester,
@@ -124,11 +194,31 @@ void main() {
         ),
       );
       expect(_w(tester, 'title-row'), 400);
-      expect(find.byKey(const ValueKey<String>('sky-card-expand-capsule')),
-          findsNothing);
+      expect(_capsule, findsNothing);
+      expect(_bar, findsNothing);
+      // No bar, no bar gap: height is the title row alone.
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 20);
     });
 
-    testWidgets('one rail slot only: no placeholder rows or gaps',
+    testWidgets('palette+expand only: still no bottom bar',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '只有标题行',
+          summary: const <Widget>[Text('摘要')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+        ),
+      );
+      expect(_bar, findsNothing);
+      // Title 28 + 6 + summary line; nothing below it.
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height,
+          tester.getBottomLeft(find.text('摘要')).dy);
+    });
+
+    testWidgets('one action only: one full-width cell, no placeholders',
         (WidgetTester tester) async {
       await _pump(
         tester,
@@ -143,41 +233,59 @@ void main() {
           primaryAction: _box('primary', 72, 20),
         ),
       );
-      // Info width = card - gap(14) - rail(72); height is the
-      // taller side only (30), absent slots add nothing.
-      expect(_w(tester, 'title-row'), 400 - 14 - 72);
-      expect(_dy(tester, 'primary'), 0);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 30);
+      // Full-width title row, then the bar: the lone action
+      // centred in the single full-width cell.
+      // Height = title 30 + bar gap 8 + slot 20.
+      expect(_w(tester, 'title-row'), 400);
+      expect(tester.getSize(_bar).width, 400);
+      expect(_centerX(tester, 'primary'), closeTo(200, 0.5));
+      expect(_dy(tester, 'primary'), 38);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 58);
     });
 
     testWidgets('gap clamps to 8..32', (WidgetTester tester) async {
-      Future<double> infoWidth(double gap) async {
+      // The gap is the minimum title-to-controls distance on
+      // the title row, so use a title wide enough that the
+      // gap is what binds: title 300 + gap + palette 72.
+      Future<double> paletteDx(double gap, {double width = 404}) async {
         await _pump(
           tester,
           SkyCardTemplate(
             title: '间距',
             titleWidget: const SizedBox(
               key: ValueKey<String>('title-row'),
-              width: double.infinity,
+              width: 300,
               height: 20,
               child: ColoredBox(color: Colors.blueGrey),
             ),
-            primaryAction: _box('primary', 72, 20),
+            palette: _box('palette', 72, 20),
             gap: gap,
           ),
+          width: width,
         );
-        return _w(tester, 'title-row');
+        return _dx(tester, 'palette');
       }
 
-      expect(await infoWidth(100), 400 - 32 - 72);
-      expect(await infoWidth(2), 400 - 8 - 72);
-      expect(await infoWidth(double.nan), 400 - 14 - 72);
+      // gap 32: 300+32+72 = 404 exactly, palette at 332.
+      expect(await paletteDx(100), 332);
+      // gap 8: fits with slack, palette right-aligned at 332.
+      expect(await paletteDx(2), 332);
+      // gap 14 default: 300+14+72 = 386 < 404, right-aligned.
+      expect(await paletteDx(double.nan), 332);
+      // A gap that cannot fit narrows the title instead of
+      // moving the controls: title 380-32-72 = 276 wide,
+      // palette stays on the title row at the right edge.
+      expect(await paletteDx(32, width: 380), 308);
+      expect(_w(tester, 'title-row'), 276);
+      expect(_dy(tester, 'palette'), _dy(tester, 'title-row'));
+      expect(_right(tester, 'palette'), closeTo(380, 0.5));
     });
   });
 
   group('SkyCardTemplate expanded content', () {
-    testWidgets('child is full-width below, rail stays put; fold toggles',
-        (WidgetTester tester) async {
+    testWidgets(
+        'child full-width below summary, bar stays at card '
+        'bottom; fold toggles', (WidgetTester tester) async {
       bool expanded = true;
       await _pump(
         tester,
@@ -185,6 +293,7 @@ void main() {
           builder: (BuildContext context, StateSetter setState) {
             return SkyCardTemplate(
               title: '出口池',
+              summary: const <Widget>[Text('摘要字段')],
               palette: _box('palette', 24, 24),
               expanded: expanded,
               onExpansionChanged: (bool v) => setState(() => expanded = v),
@@ -195,40 +304,60 @@ void main() {
         ),
       );
       final double paletteDy = _dy(tester, 'palette');
-      // 整宽： child spans the card, below the rail's bottom.
+      final double paletteDx = _dx(tester, 'palette');
+      // 整宽： child spans the card, below the summary; the
+      // action bar is below the child, at the card bottom.
       expect(_dx(tester, 'child'), 0);
       expect(_w(tester, 'child'), 400);
+      expect(_dy(tester, 'child'),
+          greaterThan(tester.getBottomLeft(find.text('摘要字段')).dy));
       expect(
-          _dy(tester, 'child'),
+          tester.getTopLeft(_bar).dy,
           greaterThan(tester
-              .getBottomLeft(find.byKey(const ValueKey<String>('primary')))
+              .getBottomLeft(find.byKey(const ValueKey<String>('child')))
               .dy));
+      expect(tester.getBottomLeft(_bar).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
       expect(find.text('收起'), findsOneWidget);
+      final double expandedBarDy = tester.getTopLeft(_bar).dy;
 
-      await tester
-          .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
+      await tester.tap(_capsule);
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('child')), findsNothing);
       expect(find.text('展开'), findsOneWidget);
-      // 功能区不动： palette did not move when folding.
+      // 标题行不动： palette did not move when folding, and
+      // the bar is still the card's bottom row.
       expect(_dy(tester, 'palette'), paletteDy);
+      expect(_dx(tester, 'palette'), paletteDx);
+      expect(tester.getTopLeft(_bar).dy, lessThan(expandedBarDy));
+      expect(tester.getBottomLeft(_bar).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
+      expect(_centerX(tester, 'primary'), closeTo(200, 0.5));
 
-      await tester
-          .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
+      await tester.tap(_capsule);
       await tester.pump();
       expect(find.byKey(const ValueKey<String>('child')), findsOneWidget);
       expect(find.text('收起'), findsOneWidget);
+      expect(tester.getTopLeft(_bar).dy, expandedBarDy);
     });
 
-    testWidgets('no expanded slot: child shows, no capsule',
+    testWidgets('no expanded slot: child shows, no capsule, bar below',
         (WidgetTester tester) async {
       await _pump(
         tester,
-        SkyCardTemplate(title: '常开', child: _box('child', 10, 30)),
+        SkyCardTemplate(
+          title: '常开',
+          primaryAction: _box('primary', 72, 20),
+          child: _box('child', 10, 30),
+        ),
       );
       expect(_w(tester, 'child'), 400);
-      expect(find.byKey(const ValueKey<String>('sky-card-expand-capsule')),
-          findsNothing);
+      expect(_capsule, findsNothing);
+      expect(
+          tester.getTopLeft(_bar).dy,
+          greaterThan(tester
+              .getBottomLeft(find.byKey(const ValueKey<String>('child')))
+              .dy));
     });
   });
 
@@ -268,6 +397,157 @@ void main() {
       expect(text.maxLines, isNull);
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('SkyCardTemplate compact height', () {
+    // Node-style card with the real shared buttons and the
+    // 44-tall star a page hands in: title 28 + summary line
+    // + bottom bar 32 = 92, no placeholder rows anywhere.
+    testWidgets('node-style card stays compact, slots in order',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '东京 01',
+          summary: const <Widget>[Text('vless · tcp'), Text('42 ms')],
+          palette: IconButton(
+            key: const ValueKey<String>('palette'),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            style: IconButton.styleFrom(
+              minimumSize: const Size(28, 28),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.palette_outlined, size: 20),
+            onPressed: () {},
+          ),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          statusControl: const SizedBox(
+            key: ValueKey<String>('star'),
+            width: 28,
+            height: 44,
+            child: Center(child: Icon(Icons.star_border, size: 18)),
+          ),
+          moreAction: SkyMoreActionsButton<void>(
+            key: const ValueKey<String>('more'),
+            tooltip: '节点操作',
+            onPressed: () {},
+          ),
+        ),
+        width: 360,
+      );
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 92);
+      // The 44-tall star is capped to the slot height; the
+      // shared ⋯ button is exactly slot height, 28 circle.
+      expect(tester.getSize(find.byKey(const ValueKey<String>('star'))).height,
+          SkyCardTemplate.railSlotMaxHeight);
+      expect(tester.getSize(find.byKey(const ValueKey<String>('more'))),
+          const Size(32, 32));
+      // Title row: palette → 展开 at the right edge. Bottom
+      // bar: star → ⋯ in two equal cells (centres 90 / 270).
+      expect(_dx(tester, 'palette'), lessThan(tester.getTopLeft(_capsule).dx));
+      expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
+      expect(_centerX(tester, 'star'), closeTo(90, 0.5));
+      expect(_centerX(tester, 'more'), closeTo(270, 0.5));
+      expect(_dy(tester, 'star'),
+          greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
+      expect(find.text('展开'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    // Rule-style card: palette+展开 on the title row,
+    // switch → drag → ⋯ in three equal bottom cells.
+    testWidgets('rule-style card stays compact, slots in order',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '国内直连',
+          summary: const <Widget>[Text('→ 直连')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          statusControl: SizedBox(
+            key: const ValueKey<String>('switch-slot'),
+            width: 44,
+            child: Center(child: Switch(value: true, onChanged: (_) {})),
+          ),
+          dragHandle: const SizedBox(
+            key: ValueKey<String>('drag'),
+            width: 44,
+            height: 44,
+            child: Icon(Icons.drag_indicator, size: 22),
+          ),
+          moreAction: SkyMoreActionsButton<String>(
+            key: const ValueKey<String>('more'),
+            tooltip: '规则操作',
+            onSelected: (_) {},
+            itemBuilder: (_) => const <PopupMenuEntry<String>>[],
+          ),
+        ),
+        width: 360,
+      );
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 92);
+      expect(_centerX(tester, 'switch-slot'), closeTo(60, 0.5));
+      expect(_centerX(tester, 'drag'), closeTo(180, 0.5));
+      expect(_centerX(tester, 'more'), closeTo(300, 0.5));
+      expect(_centerY(tester, 'drag'), _centerY(tester, 'switch-slot'));
+      expect(tester.takeException(), isNull);
+    });
+
+    // 长标题： wraps inside the width left of palette+展开，
+    // controls stay on the title row at the right edge,
+    // summary full-width below, actions in the bottom bar.
+    testWidgets('long title wraps, title controls stay put',
+        (WidgetTester tester) async {
+      const String longTitle = '香港高速专线 03 | BGP | 流媒体解锁';
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: longTitle,
+          summary: const <Widget>[Text('vless · tcp'), Text('42 ms')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          statusControl: const SizedBox(
+            key: ValueKey<String>('star'),
+            width: 28,
+            height: 44,
+            child: Center(child: Icon(Icons.star_border, size: 18)),
+          ),
+          moreAction: SkyMoreActionsButton<void>(
+            key: const ValueKey<String>('more'),
+            tooltip: '节点操作',
+            onPressed: () {},
+          ),
+        ),
+        width: 360,
+      );
+      final Size titleSize = tester.getSize(find.text(longTitle));
+      // Title not crushed to a sliver and not truncated: it
+      // wraps to two lines in the width beside the controls.
+      expect(titleSize.width, greaterThan(200));
+      expect(titleSize.height, greaterThan(28));
+      expect(tester.getTopLeft(find.text(longTitle)).dy, 0);
+      // Palette+展开 still on the title row, right edge,
+      // clear of the title text.
+      expect(_dy(tester, 'palette'), lessThan(titleSize.height));
+      expect(_dx(tester, 'palette'), greaterThanOrEqualTo(titleSize.width + 8));
+      expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
+      // Summary full-width below the title; bar below that.
+      expect(tester.getTopLeft(find.text('vless · tcp')).dx, 0);
+      expect(tester.getTopLeft(find.text('vless · tcp')).dy,
+          greaterThan(titleSize.height));
+      expect(tester.getTopLeft(_bar).dy,
+          greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
+      expect(_centerX(tester, 'star'), closeTo(90, 0.5));
+      expect(_centerX(tester, 'more'), closeTo(270, 0.5));
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 102);
+      expect(find.text('展开'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

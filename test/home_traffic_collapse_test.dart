@@ -305,6 +305,18 @@ void main() {
       expect(find.text('11%'), findsOneWidget);
       expect(find.text('本次 48.0 MB'), findsOneWidget);
       expect(find.text('本次 6.0 MB'), findsOneWidget);
+      // 双环+胶囊整宽铺满：不再挤在左摘要列、右边留空。
+      // Both span (nearly) the whole card width, and the
+      // chips divide that width equally (2x2 on a phone).
+      final Rect cardRect = tester
+          .getRect(find.byKey(const ValueKey<String>('home-traffic-card')));
+      final Rect ringsRect = tester.getRect(
+          find.byKey(const ValueKey<String>('traffic-collapsed-dual-rings')));
+      final Rect chipsRect = tester.getRect(
+          find.byKey(const ValueKey<String>('traffic-collapsed-chips')));
+      expect(ringsRect.width, greaterThan(cardRect.width - 80));
+      expect(chipsRect.width, closeTo(ringsRect.width, 1));
+      expect(ringsRect.right, greaterThan(cardRect.right - 40));
 
       // 展开恢复全貌，再收起仍是记住的双圆环。
       await tester.tap(

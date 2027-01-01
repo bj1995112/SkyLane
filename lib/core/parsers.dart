@@ -5103,11 +5103,17 @@ class _PolicyMapper {
   (List<FlowPolicy>, String?, bool) _mapSingBoxRoute(RoutingData data) {
     final policies = <FlowPolicy>[];
     // clash_mode 是外部 Clash 模式门控，SkyLane 无此模式：
-    // 忽略该字段、保留规则，全部规则处理完只提示一次。
+    // 带真实匹配条件的规则忽略该字段、保留规则，全部规则
+    // 处理完只提示一次。但仅含 clash_mode 的 direct/global
+    // 规则是模式门控本身（模板里通常排在真实规则之前）：
+    // 忽略字段会把它变成无条件兜底，截断后面全部规则，
+    // 必须整条跳过、不作兜底。clash_mode 含 rule 的无条件
+    // 规则在规则模式下本就是兜底，照常保留。
     // 同类字段（inbound / auth_user / query_type /
     // network_type / wifi_bssid / *_regex / source_geoip
     // 等）真实收窄流量，丢弃会扩大命中，仍整条跳过。
     var clashModeIgnored = 0;
+    var clashModeGatesSkipped = 0;
     final route = data.singBoxRoute ?? const <String, dynamic>{};
 
     final rawRuleSets = route['rule_set'];
@@ -5301,6 +5307,47 @@ class _PolicyMapper {
           _warn('sing-box 规则 $index 动作「$actionName」不支持映射，已跳过');
           continue;
         }
+        // Mode-gate rule: clash_mode is its only matcher and
+        // the mode is direct/global (never rule). Skipping it
+        // is the faithful mapping — keeping it with the field
+        // ignored would make it an unconditional catch-all
+        // that sets the final exit and truncates every real
+        // rule after it, so a 节点+完整策略 import landed with
+        // no policies at all. A rule carrying any other
+        // matcher (known or unknown) is not a gate and keeps
+        // the ignore-the-field behaviour in classOf.
+        final List<String> clashModes = switch (rule['clash_mode']) {
+          final String mode when mode.isNotEmpty => <String>[
+              mode.toLowerCase(),
+            ],
+          final List<dynamic> modes => modes
+              .map((Object? e) => e.toString().toLowerCase())
+              .where((String e) => e.isNotEmpty)
+              .toList(),
+          _ => const <String>[],
+        };
+        const Set<String> gateOnlyKeys = <String>{
+          'clash_mode',
+          'action',
+          'outbound',
+          'method',
+          'no_drop',
+          'invert',
+        };
+        final bool hasOtherMatcher = rule.entries.any(
+          (MapEntry<String, dynamic> e) =>
+              !gateOnlyKeys.contains(e.key) &&
+              e.value != null &&
+              e.value != '' &&
+              !(e.value is List && (e.value as List).isEmpty),
+        );
+        if (clashModes.isNotEmpty &&
+            !clashModes.contains('rule') &&
+            !hasOtherMatcher &&
+            rule['invert'] != true) {
+          clashModeGatesSkipped++;
+          continue;
+        }
         final FlowClass? flowClass = classOf(rule, index);
         if (flowClass == null) {
           _warn('sing-box 规则 $index 条件无法映射，已跳过');
@@ -5420,10 +5467,17 @@ class _PolicyMapper {
     if (data.singBoxDns != null) {
       _warn('订阅包含自定义 DNS 配置，暂未映射，使用 SkyLane 默认 DNS 设置');
     }
-    if (clashModeIgnored > 0) {
+    if (clashModeIgnored > 0 || clashModeGatesSkipped > 0) {
       _warn(
-        '$clashModeIgnored 条 sing-box 规则含 clash_mode 条件：'
-        'SkyLane 无 Clash 模式，已忽略该字段并保留规则',
+        <String>[
+          if (clashModeIgnored > 0)
+            '$clashModeIgnored 条 sing-box 规则含 clash_mode 条件：'
+                'SkyLane 无 Clash 模式，已忽略该字段并保留规则',
+          if (clashModeGatesSkipped > 0)
+            '$clashModeGatesSkipped 条 sing-box 规则仅含 clash_mode '
+                'direct/global 模式门控：SkyLane 无 Clash 模式，已跳过'
+                '（不作为兜底，后续规则照常映射）',
+        ].join('；'),
       );
     }
     return (compactConsecutivePolicies(policies), finalPoolId, finalDirect);

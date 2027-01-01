@@ -3,8 +3,8 @@
 //   exit labelled); expanded fields span the full card width
 //   with the operation segment holding only the shared ⋯
 //   round button （编辑规则 in its menu, no 编辑条件 entry);
-//   the drag handle sits directly under the enable switch
-//   in the same column;
+//   switch / drag handle / ⋯ share the bottom equal-width
+//   action bar (F template);
 // - changing the exit attribute in the editor （专属 → 共用 /
 //   固定单节点 / 直连） drops the old binding and auto-cleans
 //   the old dedicated pool, unless it is the default exit or
@@ -333,7 +333,7 @@ void main() {
     // Full card width (390 page - page padding - card insets),
     // far wider than the header text squeezed beside controls.
     expect(tester.getSize(fields).width, greaterThan(300));
-    // 状态只说一次：开关在功能区，展开字段不再重复「状态」。
+    // 状态只说一次：开关在底部条，展开字段不再重复「状态」。
     expect(find.text('状态'), findsNothing);
     expect(find.text('匹配'), findsOneWidget);
     expect(find.text('出口'), findsOneWidget);
@@ -365,8 +365,9 @@ void main() {
     }
     final Finder actions =
         find.byKey(const ValueKey<String>('policy-actions-rule-a'));
-    expect(tester.getSize(actions).height, greaterThanOrEqualTo(44));
-    expect(tester.getSize(actions).width, greaterThanOrEqualTo(44));
+    // Shared ⋯ button is the compact slot size (32), centred
+    // in its equal-width bottom-bar cell.
+    expect(tester.getSize(actions), const Size(32, 32));
     await _tapVisible(tester, actions);
     // Menu carries the original (only) bottom operation.
     final Finder editItem =
@@ -379,8 +380,8 @@ void main() {
   });
 
   testWidgets(
-      'drag handle directly under enable switch, same column, '
-      'immediate drag (no long-press listener)', (tester) async {
+      'switch, drag handle and more share the bottom '
+      'equal-width bar; immediate drag (no long-press)', (tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -397,11 +398,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // Same column: centres aligned, handle below the switch.
-    expect(tester.getCenter(dragFinder).dx,
-        closeTo(tester.getCenter(switchFinder).dx, 1));
-    expect(tester.getTopLeft(dragFinder).dy,
-        greaterThanOrEqualTo(tester.getBottomLeft(switchFinder).dy - 1));
+    // Bottom bar (F): switch → handle → ⋯ on one row in
+    // equal-width cells (centres evenly spaced).
+    final Finder moreFinder =
+        find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
+    expect(moreFinder, findsOneWidget);
+    final Offset switchC = tester.getCenter(switchFinder);
+    final Offset dragC = tester.getCenter(dragFinder);
+    final Offset moreC = tester.getCenter(moreFinder);
+    expect(dragC.dy, closeTo(switchC.dy, 0.5));
+    expect(moreC.dy, closeTo(switchC.dy, 0.5));
+    expect(dragC.dx, greaterThan(switchC.dx));
+    expect(moreC.dx - dragC.dx, closeTo(dragC.dx - switchC.dx, 0.5));
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(

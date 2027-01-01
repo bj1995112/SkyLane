@@ -68,15 +68,26 @@ class AttributeBadgeRow extends StatelessWidget {
 /// Attribute badges for a pool/single card's expanded
 /// 信息 section under the standard template: the summary
 /// already states mode / current node / members / latency
-/// (and stays visible expanded), so 信息 carries only the
-/// attributes the summary does not repeat — 兜底 / 未被使用 /
-/// 专属·共用条数 / 单一. The mode badge is dropped here
-/// because the summary's 模式 field already says it once.
-/// An honest empty line replaces a silently blank section.
+/// (and stays visible expanded), so 信息 carries only what
+/// the summary does not repeat — 兜底 / 未被使用 /
+/// 专属·共用条数 / 单一 badges, the probe timing and the
+/// detail line （规则生成来源 / 当前依据 / guidance). The
+/// mode badge is dropped here because the summary's 模式
+/// field already says it once. An honest empty line
+/// replaces a silently blank section.
 class PoolCardAttributeBadges extends StatelessWidget {
-  const PoolCardAttributeBadges({super.key, required this.fields});
+  const PoolCardAttributeBadges({
+    super.key,
+    required this.fields,
+    this.showTiming = true,
+  });
 
   final PoolCardFields fields;
+
+  /// False when the folded summary already carries the
+  /// timing as its fourth field (no latency to show), so
+  /// expanded 信息 does not say it a second time.
+  final bool showTiming;
 
   @override
   Widget build(BuildContext context) {
@@ -84,14 +95,29 @@ class PoolCardAttributeBadges extends StatelessWidget {
       for (final CardBadge badge in fields.badges)
         if (badge.label != fields.modeLabel) badge,
     ];
-    if (badges.isEmpty) {
+    final List<String> notes = <String>[
+      if (showTiming && fields.timingLine.isNotEmpty) '测速 ${fields.timingLine}',
+      if (fields.detailLine.isNotEmpty) fields.detailLine,
+    ];
+    if (badges.isEmpty && notes.isEmpty) {
       return Text(
         context.pick('无额外属性，模式与当前节点见上方摘要。',
             'No extra attributes; mode and current node are in the summary above.'),
         style: AppText.of(context).caption(),
       );
     }
-    return AttributeBadgeRow(badges: badges);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (badges.isNotEmpty) AttributeBadgeRow(badges: badges),
+        for (final String note in notes) ...<Widget>[
+          if (badges.isNotEmpty || note != notes.first)
+            const SizedBox(height: AppSpacing.xs),
+          Text(note, style: AppText.of(context).caption()),
+        ],
+      ],
+    );
   }
 }
 
@@ -331,6 +357,7 @@ class PoolCardFields {
     required this.modeColor,
     required this.currentLabel,
     required this.metaLine,
+    this.detailLine = '',
     required this.timingLine,
     required this.regionCode,
     required this.latencyText,
@@ -398,9 +425,17 @@ class PoolCardFields {
         CardBadge(modeLabel, modeColor),
       ],
       currentLabel: chainLabel ? currentName : '本池当前 $currentName',
+      // 成员 field says members only. Origin / basis /
+      // guidance are detail, not summary: packing them into
+      // metaLine made the folded 成员 field a five-fact
+      // sentence （成员45 健康0 规则生成 连接后首次测速…).
+      // They ride [detailLine] into the expanded 信息
+      // section (and the pool header) instead.
       metaLine: <String>[
         '$memberCount节点 · 健康 $healthyCount',
         if (excludedCount > 0) '已排除 $excludedCount',
+      ].join(' · '),
+      detailLine: <String>[
         if (originName != null && originName.isNotEmpty) '规则「$originName」生成',
         if (currentBasisLabel != null && currentBasisLabel.isNotEmpty)
           currentBasisLabel == '预计'
@@ -457,7 +492,13 @@ class PoolCardFields {
   final String? extraBadge;
   final List<CardBadge> badges;
   final String currentLabel;
+
+  /// Members only: `45节点 · 健康 40` (+ 已排除 N).
   final String metaLine;
+
+  /// Expanded-信息 detail the summary must not pack in:
+  /// 规则生成来源 / 当前依据 / guidance, or empty.
+  final String detailLine;
   final String timingLine;
   final String regionCode;
   final String latencyText;
@@ -478,6 +519,7 @@ class PoolCardHeader extends StatelessWidget {
     required this.latencyColor,
     this.regionCode = '',
     this.metaLine,
+    this.detailLine,
     this.timingLine,
     this.extraBadge,
     this.badges = const <CardBadge>[],
@@ -518,6 +560,7 @@ class PoolCardHeader extends StatelessWidget {
       badges: fields.badges,
       currentLabel: fields.currentLabel,
       metaLine: fields.metaLine,
+      detailLine: fields.detailLine,
       timingLine: fields.timingLine,
       regionCode: fields.regionCode,
       latencyText: fields.latencyText,
@@ -549,6 +592,11 @@ class PoolCardHeader extends StatelessWidget {
 
   /// e.g. `45节点 · 健康40` / `被 2 条策略引用`.
   final String? metaLine;
+
+  /// Origin / basis / guidance caption under the meta row
+  /// (see [PoolCardFields.detailLine]); never packed into
+  /// the 成员 summary field.
+  final String? detailLine;
 
   /// e.g. `02:18 已测 · 下次 02:33` / `手动固定 · 故障才换`.
   final String? timingLine;
@@ -586,7 +634,7 @@ class PoolCardHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final String displayName =
         name.trim().isEmpty ? context.pick('出口池', 'Exit pool') : name;
-    final String detailLine = <String>[
+    final String metaTimingLine = <String>[
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
     ].join(' · ');
@@ -672,10 +720,10 @@ class PoolCardHeader extends StatelessWidget {
             if (trailing != null) trailing!,
           ],
         ),
-        if (detailLine.isNotEmpty) ...<Widget>[
+        if (metaTimingLine.isNotEmpty) ...<Widget>[
           const SizedBox(height: AppSpacing.s6),
           if (style == null)
-            Text(detailLine, style: AppText.of(context).caption())
+            Text(metaTimingLine, style: AppText.of(context).caption())
           else
             CardInfoView(style: style!, items: <CardInfoItem>[
               if (metaLine != null && metaLine!.isNotEmpty)
@@ -689,6 +737,10 @@ class PoolCardHeader extends StatelessWidget {
                     label: context.pick('测速', 'Probed'),
                     value: timingLine!),
             ]),
+        ],
+        if (detailLine != null && detailLine!.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(detailLine!, style: AppText.of(context).caption()),
         ],
       ],
     );

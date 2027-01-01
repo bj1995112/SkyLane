@@ -214,8 +214,9 @@ Widget proxyPrimaryActionButton(
         : Icon(action.icon, size: 16),
     label: Text(context.tr(action.label)),
     style: FilledButton.styleFrom(
-      minimumSize: const Size(0, 36),
+      minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
   );
 }
@@ -246,10 +247,11 @@ class ProxyFoldCapsule extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.pill),
           child: Container(
-            constraints: const BoxConstraints(minHeight: 36),
+            constraints: const BoxConstraints(
+                minHeight: SkyCardTemplate.expandCapsuleHeight),
             padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s10,
-              vertical: AppSpacing.xs,
+              horizontal: AppSpacing.sm,
+              vertical: AppSpacing.xxs,
             ),
             decoration: BoxDecoration(
               border: Border.all(color: context.palette.border),
@@ -275,7 +277,7 @@ class ProxyFoldCapsule extends StatelessWidget {
                   duration: AppMotion.effective(context, AppMotion.quick),
                   child: Icon(
                     Icons.keyboard_arrow_down,
-                    size: 18,
+                    size: 16,
                     color: context.palette.textMuted,
                   ),
                 ),

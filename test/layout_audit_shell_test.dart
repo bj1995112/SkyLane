@@ -139,7 +139,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('dashboard exit-mode segment and drag handle are >=44',
+  testWidgets('dashboard exit-mode segment >=44, drag handle slot-sized',
       (WidgetTester tester) async {
     setView(tester);
     final AppController app = AppController();
@@ -166,8 +166,11 @@ void main() {
     final Finder handle = find.byType(ReorderableDragStartListener);
     expect(handle, findsWidgets);
     final Size handleSize = tester.getSize(handle.first);
+    // F template: the handle keeps its 44 width but is capped
+    // to the 32px action-bar slot height, centred in its
+    // equal-width cell.
     expect(handleSize.width, greaterThanOrEqualTo(44));
-    expect(handleSize.height, greaterThanOrEqualTo(44));
+    expect(handleSize.height, 32);
     expect(tester.takeException(), isNull);
   });
 

@@ -1,8 +1,9 @@
-// 代理页标准卡（一种模板）：三段（订阅 / 出口 / 全部节点）
-// 左信息（摘要 ≤4 真实字段、状态只说一次）右功能区（调色板
-// +展开 → 开关 → 把手 → 主操作 → ⋯，展开不移动），展开
-// 信息/内容/操作三段整宽在下；存量外观旧 slot 与旧折叠键
-// 迁移不丢失且幂等。
+// 代理页标准卡（一种模板，F 版）：三段（订阅 / 出口 /
+// 全部节点）标题行只留标题+调色板+展开，摘要 ≤4 真实
+// 字段整宽在标题下（状态只说一次），开关 → 把手 →
+// 主操作 → ⋯ 在卡底等宽操作条，展开信息/内容/操作
+// 三段整宽在摘要下、操作条恒在卡底；存量外观旧 slot
+// 与旧折叠键迁移不丢失且幂等。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -208,10 +209,11 @@ void main() {
     });
   });
 
-  testWidgets('订阅卡：左摘要右功能区，展开功能区不动、三段整宽', (WidgetTester tester) async {
+  testWidgets('订阅卡：标题行调色板+展开、摘要整宽、底部等宽操作条，展开三段整宽操作条在卡底',
+      (WidgetTester tester) async {
     await _pump(tester);
     expect(tester.takeException(), isNull);
-    // 功能区：调色板（标准 slot）+ 展开胶囊在最上。
+    // 标题行：调色板（标准 slot）+ 展开胶囊在最上。
     expect(
         find.byKey(
             const ValueKey<String>('card-style-entry-proxy.subscription.sub1')),
@@ -227,8 +229,15 @@ void main() {
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('2 节点'), findsOneWidget);
-    // 功能区顺序：调色板+展开 → 启用开关 → 把手 → 主操作
-    // → ⋯，自上而下、右对齐。
+    // 标题行只留调色板+展开：同行、调色板在左。
+    final Finder paletteBtn = find.byKey(
+        const ValueKey<String>('card-style-entry-proxy.subscription.sub1'));
+    expect(tester.getCenter(paletteBtn).dx,
+        lessThan(tester.getCenter(foldBtn).dx));
+    expect(tester.getCenter(paletteBtn).dy,
+        closeTo(tester.getCenter(foldBtn).dy, 2));
+    // 底部操作条顺序：启用开关 → 把手 → 主操作 → ⋯，
+    // 四槽等宽均分（中心等距）、同行、在摘要下面。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
@@ -238,16 +247,29 @@ void main() {
     expect(moreBtn, findsOneWidget);
     expect(enableSwitch, findsOneWidget);
     expect(find.byIcon(Icons.drag_handle), findsOneWidget);
-    final double foldY = tester.getCenter(foldBtn).dy;
-    final double switchY = tester.getCenter(enableSwitch).dy;
-    final double handleY = tester.getCenter(find.byIcon(Icons.drag_handle)).dy;
+    final List<Offset> slotCenters = <Offset>[
+      tester.getCenter(enableSwitch),
+      tester.getCenter(find.byIcon(Icons.drag_handle)),
+      tester.getCenter(updateBtn),
+      tester.getCenter(moreBtn),
+    ];
+    for (int i = 1; i < slotCenters.length; i++) {
+      expect(slotCenters[i].dy, closeTo(slotCenters[0].dy, 0.5),
+          reason: 'slot $i on the bottom bar row');
+      expect(slotCenters[i].dx, greaterThan(slotCenters[i - 1].dx),
+          reason: 'slot $i after slot ${i - 1}');
+    }
+    final double cellStep = slotCenters[1].dx - slotCenters[0].dx;
+    for (int i = 2; i < slotCenters.length; i++) {
+      expect(slotCenters[i].dx - slotCenters[i - 1].dx, closeTo(cellStep, 0.5),
+          reason: 'equal-width cells at slot $i');
+    }
+    expect(slotCenters[0].dy,
+        greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
+    final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;
-    final double moreY = tester.getCenter(moreBtn).dy;
-    expect(foldY, lessThan(switchY));
-    expect(switchY, lessThan(handleY));
-    expect(handleY, lessThan(updateY));
-    expect(updateY, lessThan(moreY));
-    // 状态只说一次：开关在功能区，摘要/操作段不重复已启用。
+    final double moreX = tester.getCenter(moreBtn).dx;
+    // 状态只说一次：开关在底部条，摘要/操作段不重复已启用。
     expect(find.text('已启用'), findsNothing);
     // 折叠时三段不出现。
     expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
@@ -256,24 +278,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
-    // 展开功能区不动：主操作/开关/⋯ 原位保留且各只出现
-    // 一次，操作段只剩测速，不重复更新/启用。
+    // 展开后操作条恒在卡底：主操作/开关/⋯ 各只出现一次、
+    // 横向槽位不变，纵向落到三段下面；操作段只剩测速，
+    // 不重复更新/启用。
     expect(updateBtn, findsOneWidget);
-    expect(tester.getCenter(updateBtn).dy, updateY);
+    expect(tester.getCenter(updateBtn).dx, closeTo(updateX, 0.5));
+    expect(tester.getCenter(updateBtn).dy, greaterThan(updateY));
     expect(find.text('更新'), findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(enableSwitch, findsOneWidget);
     expect(find.textContaining('无流量配额信息'), findsOneWidget);
     expect(moreBtn, findsOneWidget);
-    expect(tester.getCenter(moreBtn).dy, moreY);
+    expect(tester.getCenter(moreBtn).dx, closeTo(moreX, 0.5));
     expect(
-        moreY,
-        lessThan(tester
-            .getTopLeft(_section('proxy-section-subscription-sub1', '信息'))
+        tester.getCenter(moreBtn).dy,
+        greaterThan(tester
+            .getBottomLeft(_section('proxy-section-subscription-sub1', '操作'))
             .dy));
   });
 
-  testWidgets('出口池卡：左摘要右功能区，展开三段且成员面板原样', (WidgetTester tester) async {
+  testWidgets('出口池卡：标题行调色板+展开、摘要整宽、底部操作条，展开三段且成员面板原样',
+      (WidgetTester tester) async {
     await _pump(tester);
     await tester.tap(find.text('出口 · 1'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -284,10 +309,25 @@ void main() {
         findsOneWidget);
     expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 4);
     expect(find.text('自动'), findsWidgets);
+    // 当前只说一次：字段名已是当前，值不再带本池当前前缀；
+    // 成员只说成员/健康，不打包规则生成与测速时间。
     expect(find.textContaining('当前 香港 01'), findsOneWidget);
+    expect(find.textContaining('本池当前'), findsNothing);
+    final Finder memberField =
+        find.byKey(const ValueKey<String>('proxy-summary-pool-pool-main-成员'));
+    expect(memberField, findsOneWidget);
+    expect(
+        find.descendant(of: memberField, matching: find.textContaining('健康')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: memberField, matching: find.textContaining('测速')),
+        findsNothing);
+    expect(
+        find.descendant(of: memberField, matching: find.textContaining('生成')),
+        findsNothing);
     expect(find.text('38 ms'), findsOneWidget);
-    // 功能区主操作：测速（内容段面板的测速本池是面板自带
-    // 入口，展开后与功能区主操作并存、各出现一次）。
+    // 底部条主操作：测速（内容段面板的测速本池是面板自带
+    // 入口，展开后与底部条主操作并存、各出现一次）。
     expect(find.text('测速'), findsOneWidget);
     expect(find.text('测速本池'), findsNothing);
 
@@ -296,7 +336,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main');
-    // 展开功能区不动：测速主操作仍在功能区。
+    // 展开后测速主操作仍在卡底操作条。
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
     // 内容段：共享池面板标准模板（编辑/测速/成员行）。
@@ -317,11 +357,12 @@ void main() {
         find.byKey(const ValueKey<String>('card-style-entry-proxy.allNodes')),
         findsOneWidget);
     _expectSectionsInOrder(tester, 'proxy-section-allNodes');
-    // 节点卡同套模板：标准 NodePickerRow，星标在功能区。
+    // 节点卡同套模板：标准 NodePickerRow，星标在底部条。
     expect(find.byType(NodePickerRow), findsNWidgets(2));
     expect(find.text('香港 01'), findsWidgets);
-    // 展开时摘要四字段 + 筛选主操作仍在功能区（不移动），
-    // 信息段只留搜索，不重复筛选胶囊。
+    // 展开时摘要四字段 + 筛选主操作在卡头底部条（全部节点
+    // 区三段是 sliver 在卡头下面），信息段只留搜索，
+    // 不重复筛选胶囊。
     expect(_summaryFieldCount('proxy-summary-allNodes'), 4);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);

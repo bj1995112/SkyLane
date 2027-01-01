@@ -501,7 +501,7 @@ class CardCustomStyle {
     this.railGap,
   });
 
-  /// 左右间距 （左边信息 ↔ 右边功能区） range and default
+  /// 左右间距 （标题 ↔ 标题行调色板/展开） range and default
   /// (定版 2027-01-01): slider-adjustable 8–32, default 14.
   static const double minRailGap = 8;
   static const double maxRailGap = 32;
@@ -604,8 +604,9 @@ class CardCustomStyle {
   /// Fixed card height when [adaptiveHeight] is off, 96..360.
   final double? fixedHeight;
 
-  /// 左右间距： gap between the left information column and
-  /// the right function rail of the standard card template
+  /// 左右间距： minimum gap between the title and the
+  /// palette/expand controls on the standard card template's
+  /// title row
   /// (`SkyCardTemplate`), [minRailGap]..[maxRailGap],
   /// default [defaultRailGap]. Unset follows the layer
   /// below / template, like every other field here.

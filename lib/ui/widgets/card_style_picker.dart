@@ -1732,7 +1732,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
             ),
           ),
           _hint(context,
-              '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距；左右间距是左边信息与右边功能区之间的距离（8–32，默认 14），拖动时上方预览实时变化。'),
+              '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距；左右间距是标题与右上角调色板/展开按钮之间的最小距离（8–32，默认 14），拖动时上方预览实时变化。'),
         ],
       ),
       (
@@ -2542,13 +2542,16 @@ class CardStyleEntryButton extends StatelessWidget {
         overridden ? '单卡样式（已单独设置）' : '单卡样式',
         'Card style',
       ),
+      // Compact sits beside the fold capsule in the rail's
+      // first slot: same height as the capsule so the row
+      // does not stretch the card.
       constraints: BoxConstraints(
         minWidth: compact ? 28 : 44,
-        minHeight: 44,
+        minHeight: compact ? SkyCardTemplate.expandCapsuleHeight : 44,
       ),
       style: compact
           ? IconButton.styleFrom(
-              minimumSize: const Size(28, 44),
+              minimumSize: const Size(28, SkyCardTemplate.expandCapsuleHeight),
               padding: EdgeInsets.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             )
