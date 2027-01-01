@@ -589,7 +589,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         : context.palette.border,
               ),
             ),
-            child: SkyCardTemplate(
+            child: SkyCardSpecView(
+              spec: SkyCardSpec(
+              kind: CardKind.node,
               title: displayName,
               titleWidget: Text(
                 displayName,
@@ -645,17 +647,13 @@ class _NodePickerRowState extends State<NodePickerRow> {
                   ),
                 ],
               ),
-              attributeRow: chips.isEmpty
-                  ? null
-                  : Wrap(
-                      spacing: AppSpacing.s6,
-                      runSpacing: AppSpacing.xs,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: chips,
-                    ),
-              summary: <Widget>[
+              attributes: chips,
+              summary: <SkySummarySpec>[
                 if (showProtocolText)
-                  Text(
+                  SkySummarySpec(
+                    id: 'protocol',
+                    field: CardInfoField.protocol,
+                    widget: Text(
                     node.isInfo
                         ? context.tr('订阅信息 · 不是可用出口')
                         : node.isUnsupported
@@ -666,9 +664,13 @@ class _NodePickerRowState extends State<NodePickerRow> {
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
+                    ),
                   ),
                 if (showLatencyCapsule)
-                  Container(
+                  SkySummarySpec(
+                    id: 'latency',
+                    field: CardInfoField.latency,
+                    widget: Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
                     decoration: BoxDecoration(
@@ -685,9 +687,12 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         weight: FontWeight.w600,
                       ),
                     ),
+                    ),
                   ),
                 if (showInfoView)
-                  CardInfoView(style: style, items: <CardInfoItem>[
+                  SkySummarySpec(
+                    id: 'info',
+                    widget: CardInfoView(style: style, items: <CardInfoItem>[
                     CardInfoItem(
                       field: CardInfoField.protocol,
                       value:
@@ -698,12 +703,15 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         field: CardInfoField.latency,
                         value: node.latencyLabel,
                       ),
-                  ]),
+                    ]),
+                  ),
                 // 来源与协议 / 延迟同为节点摘要字段（硬封
                 // 四字段：协议 / 延迟 / 来源至多三字段，
                 // 选中态由勾选表示、不写当前、不占字段）。
                 if (!node.isInfo)
-                  Text(
+                  SkySummarySpec(
+                    id: 'source',
+                    widget: Text(
                     context.pick(
                       '来源 ${node.sourceName.isEmpty ? '手动添加' : node.sourceName}',
                       'Source ${node.sourceName.isEmpty ? 'Manual' : node.sourceName}',
@@ -711,16 +719,20 @@ class _NodePickerRowState extends State<NodePickerRow> {
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
+                    ),
                   ),
                 // 入口附加控件（池编辑手动单选）内联在摘要行
                 // 末尾并压到行高：空圈不再单独撑起底部一排。
                 if (trailingControl != null)
-                  SizedBox(
+                  SkySummarySpec(
+                    id: 'manualPick',
+                    widget: SizedBox(
                     width: 32,
                     height: 32,
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       child: trailingControl,
+                    ),
                     ),
                   ),
               ],
@@ -735,23 +747,32 @@ class _NodePickerRowState extends State<NodePickerRow> {
               expanded: _expanded,
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
-              favoriteAction: favoriteStar,
-              // 移出进卡内底部条，紧贴「更多」左边（模板
-              // remove 槽位右往左排第二），不在卡外悬着。
-              removeAction: widget.removeAction,
-              moreAction: moreTap == null
-                  ? null
-                  : SkyMoreActionsButton<void>(
+              switches: <SkyControlSpec>[
+                if (favoriteStar != null)
+                  SkyControlSpec(
+                      role: SkyCardRole.favorite, widget: favoriteStar),
+              ],
+              actions: <SkyControlSpec>[
+                if (widget.removeAction != null)
+                  SkyControlSpec(
+                      role: SkyCardRole.remove,
+                      widget: widget.removeAction!),
+                if (moreTap != null)
+                  SkyControlSpec(
+                    role: SkyCardRole.more,
+                    widget: SkyMoreActionsButton<void>(
                       key: ValueKey<String>('node-menu-${node.id}'),
                       tooltip: context.tr(onNodeMenu != null && !node.isInfo
                           ? '节点操作'
                           : '查看节点详情'),
                       onPressed: moreTap,
                     ),
+                  ),
+              ],
               gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
               // 展开内容整宽在下：地区/来源/标签（摘要已说的
               // 协议/延迟/收藏不重复，「更多」 在功能区不重复）。
-              child: Column(
+              expansion: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -769,6 +790,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         .copyWith(fontSize: AppType.bodyCompact),
                   ),
                 ],
+              ),
               ),
             ),
           ),
