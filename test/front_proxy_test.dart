@@ -537,6 +537,8 @@ void main() {
       }
       await tester.enterText(find.byType(TextField).first, '流媒体');
       await tester.pump(const Duration(milliseconds: 300));
+      await tester.ensureVisible(find.text('流媒体').last);
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('流媒体').last);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.ensureVisible(find.text('编辑规则').last);

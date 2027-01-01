@@ -29,6 +29,9 @@ void main() {
     expect(find.text('切换场景'), findsOneWidget);
     expect(find.text('工作原理'), findsNothing);
     expect(find.text('流量走向'), findsOneWidget);
+    expect(find.text('流量入口'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-flow-fold')));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('流量入口'), findsOneWidget);
 
     // Flow stages + secondary pills: all entries preserved.
@@ -36,7 +39,7 @@ void main() {
       '规则表',
       '出口池',
       '规则集',
-      '命中分析',
+      '诊断',
       '批量改行为',
     ]) {
       expect(find.text(label), findsWidgets, reason: label);

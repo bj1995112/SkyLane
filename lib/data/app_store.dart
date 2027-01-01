@@ -1944,6 +1944,7 @@ class StoredState {
     this.homeNetworkCollapsed = true,
     this.strategyLayout = StrategyLayout.tabs,
     this.strategySceneCollapsed = true,
+    this.strategyFlowCollapsed = true,
     this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
     Map<String, String>? homeCardCollapsedStyles,
     Map<String, String>? homeCardExpandedStyles,
@@ -2073,6 +2074,9 @@ class StoredState {
   /// 策略页场景条是否折叠（默认折叠成瘦身条，展开后记住）。
   /// 折叠状态本身不是样式，恢复推荐不动它。
   bool strategySceneCollapsed;
+
+  /// 策略页流量走向卡是否折叠（默认折叠，展开后记住）。
+  bool strategyFlowCollapsed;
 
   /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
   HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
@@ -2255,6 +2259,7 @@ class StoredState {
         if (strategyLayout != StrategyLayout.tabs)
           'strategyLayout': strategyLayout.name,
         'strategySceneCollapsed': strategySceneCollapsed,
+        'strategyFlowCollapsed': strategyFlowCollapsed,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
         if (homeCardCollapsedStyles.isNotEmpty)
@@ -2350,6 +2355,7 @@ class StoredState {
       homeNetworkCollapsed: json['homeNetworkCollapsed'] != false,
       strategyLayout: StrategyLayout.fromName(json['strategyLayout']),
       strategySceneCollapsed: json['strategySceneCollapsed'] != false,
+      strategyFlowCollapsed: json['strategyFlowCollapsed'] != false,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
       homeCardCollapsedStyles: asStringMap(json['homeCardCollapsedStyles']),
@@ -3048,6 +3054,7 @@ List<String> _damagedStoredStateSections(
   section('homeCards', isListOfStrings, nullable: true);
   section('strategyLayout', (Object? v) => v is String);
   section('strategySceneCollapsed', (Object? v) => v is bool);
+  section('strategyFlowCollapsed', (Object? v) => v is bool);
   section(
     'customImportTemplates',
     (Object? v) => listEntriesOk(
@@ -3385,6 +3392,7 @@ class AppStore {
     'homeCards': '首页卡片',
     'strategyLayout': '策略页布局',
     'strategySceneCollapsed': '策略场景条折叠',
+    'strategyFlowCollapsed': '策略流量走向折叠',
     'subscriptionOrder': '订阅排序',
     'poolSortModes': '池排序方式',
     'poolLastAutoSelectors': '池选择器记录',
@@ -3433,6 +3441,7 @@ class AppStore {
       'homeCards',
       'strategyLayout',
       'strategySceneCollapsed',
+      'strategyFlowCollapsed',
       'subscriptionOrder',
       'poolSortModes',
       'poolLastAutoSelectors',

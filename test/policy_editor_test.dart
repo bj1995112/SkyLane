@@ -54,6 +54,8 @@ Future<EngineController> _pumpStrategy(
   // Rule cards are collapsed by default (one line of 走向）:
   // tap expands, then the single 编辑规则 button opens the
   // unified editor — there is no separate 编辑条件 entry.
+  await tester.ensureVisible(find.text('AI 服务').last);
+  await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 400));
   expect(find.text('编辑条件'), findsNothing);

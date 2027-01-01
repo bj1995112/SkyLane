@@ -113,7 +113,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('复制为规则模板'), findsOneWidget);
+    expect(find.text('复制为规则模板'), findsNothing);
     expect(find.text('更新此模板'), findsNothing);
     await tester.tap(find.text('切换场景'));
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
@@ -135,7 +135,6 @@ void main() {
     expect(engine.activeIsUserScene, isTrue);
     expect(engine.profile.name, '出差专用');
     expect(find.text('出差专用'), findsWidgets);
-    expect(find.text('重命名'), findsOneWidget);
     expect(engine.userScenarios.length, 1);
     expect(find.text('复制为规则模板'), findsNothing);
     expect(find.text('更新此模板'), findsNothing);
@@ -165,12 +164,13 @@ void main() {
     expect(find.textContaining('已修改未保存'), findsNothing);
 
     // Current custom scene rename syncs the hero immediately.
-    for (int i = 0; i < 6 && find.text('重命名').evaluate().isEmpty; i++) {
-      await tester.drag(find.byType(ListView).first, const Offset(0, 600));
-      await tester.pump(const Duration(milliseconds: 300));
-    }
-    await tester.ensureVisible(find.text('重命名'));
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('strategy-scene-fold')));
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-scene-fold')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-scene-menu')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
     await tester.tap(find.text('重命名'));
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(find.text('重命名模板'), findsOneWidget);
@@ -187,6 +187,11 @@ void main() {
     // Rule Templates row rename rejects a duplicate inline.
     engine.copyCurrentToUserScene(name: '第二场景');
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('strategy-scene-fold')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey<String>('strategy-scene-fold')));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.ensureVisible(find.text('切换场景'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('切换场景'));

@@ -4739,22 +4739,6 @@ class _SettingsContentState extends State<_SettingsContent>
         children: _connectionOrbEditor(st),
       ),
       _probeRow(
-        title: '策略页布局',
-        valueLabel: _strategyLayoutLabel(_controller.strategyLayout),
-        subtitle: 'A 页签（默认推荐）：规则表 / 出口池 / 规则集 / 命中分析页签切换；'
-            'B 滚动：场景条、流量走向、规则表长滚动；C 宫格：入口宫格加规则表。'
-            '三种布局功能相同，规则表保持原样；也可在策略页标题行切换。'
-            '恢复推荐回到 A 页签。',
-        children: _valueOptions<StrategyLayout>(
-          title: '策略页布局',
-          values: StrategyLayout.values,
-          current: _controller.strategyLayout,
-          format: _strategyLayoutLabel,
-          onPick: (StrategyLayout v) =>
-              setState(() => _controller.setStrategyLayout(v)),
-        ),
-      ),
-      _probeRow(
         title: '卡片样式',
         valueLabel: _cardStyleSummary(
           context.hasCardStyleProvider

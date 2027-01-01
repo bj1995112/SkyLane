@@ -481,6 +481,14 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  bool get strategyFlowCollapsed => _state.strategyFlowCollapsed;
+
+  void setStrategyFlowCollapsed(bool collapsed) {
+    if (_state.strategyFlowCollapsed == collapsed) return;
+    _state.strategyFlowCollapsed = collapsed;
+    _persist();
+  }
+
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 
