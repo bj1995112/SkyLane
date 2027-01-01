@@ -534,6 +534,7 @@ class ProxyStandardCard extends StatelessWidget {
     this.primaryAction,
     this.leading,
     this.headerExtra,
+    this.summaryRightColumn = false,
     this.titleMaxLines,
     this.foldKey,
     this.sectionKeyPrefix = 'proxy-card-section',
@@ -553,6 +554,11 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget actions;
   final Widget? leading;
   final Widget? headerExtra;
+
+  /// C版右列（订阅卡）：折叠时主操作在上、[headerExtra]
+  /// （⋯）在下，成一列贴卡右端；卡头只留调色板+展开
+  /// 胶囊。展开时主操作进操作段，⋯ 回卡头，不重复。
+  final bool summaryRightColumn;
   final int? titleMaxLines;
   final Key? foldKey;
   final String sectionKeyPrefix;
@@ -566,13 +572,18 @@ class ProxyStandardCard extends StatelessWidget {
       scope: kind.scope,
       compact: true,
     );
+    final bool rightColumn =
+        summaryRightColumn && !expanded && primaryAction != null;
     final Widget trailing = Row(
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[palette, if (headerExtra != null) headerExtra!],
+      children: <Widget>[
+        palette,
+        if (headerExtra != null && !rightColumn) headerExtra!,
+      ],
     );
     final Widget summary = ProxyCollapsedSummary(
       fields: summaryFields,
-      primaryAction: primaryAction,
+      primaryAction: rightColumn ? null : primaryAction,
       fieldKeyPrefix: summaryFieldKeyPrefix,
     );
     final Widget body = ProxyCardSections(
@@ -587,7 +598,7 @@ class ProxyStandardCard extends StatelessWidget {
     // summary or the expanded sections — so the primary
     // action and the 操作 entry for the same function are
     // never on screen together.
-    final Widget inner = Column(
+    final Widget mainColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -604,6 +615,38 @@ class ProxyStandardCard extends StatelessWidget {
         if (expanded) body else summary,
       ],
     );
+    final Widget inner = rightColumn
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(child: mainColumn),
+              const SizedBox(width: AppSpacing.sm),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  FilledButton.icon(
+                    key: const ValueKey<String>(
+                        'proxy-summary-primary-action'),
+                    onPressed:
+                        primaryAction!.enabled ? primaryAction!.onTap : null,
+                    icon: Icon(primaryAction!.icon, size: 14),
+                    label: Text(context.tr(primaryAction!.label)),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.xs),
+                    ),
+                  ),
+                  if (headerExtra != null) ...<Widget>[
+                    const SizedBox(height: AppSpacing.xs),
+                    headerExtra!,
+                  ],
+                ],
+              ),
+            ],
+          )
+        : mainColumn;
     if (context.hasCardStyleProvider) {
       return SkyCard(
         style: context.resolvedCardStyle(scope: kind.scope, slotId: slotId),

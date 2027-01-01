@@ -224,6 +224,18 @@ void main() {
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('2 节点'), findsOneWidget);
+    // C版右列：更新在上、⋯ 在下，同一右列。
+    final Finder updateBtn =
+        find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
+    final Finder moreBtn =
+        find.byKey(const ValueKey<String>('source-actions-sub1'));
+    expect(moreBtn, findsOneWidget);
+    expect(tester.getCenter(updateBtn).dy,
+        lessThan(tester.getCenter(moreBtn).dy));
+    expect(
+        (tester.getCenter(updateBtn).dx - tester.getCenter(moreBtn).dx)
+            .abs(),
+        lessThan(40));
     // 折叠时三段不出现。
     expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
 

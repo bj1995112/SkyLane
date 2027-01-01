@@ -3273,6 +3273,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onToggle: () =>
             _toggleCard(ProxyCardKind.subscription, source.id),
         foldKey: ValueKey<String>('source-expand-${source.id}'),
+        summaryRightColumn: true,
         sectionKeyPrefix: 'proxy-section-subscription-${source.id}',
         summaryFieldKeyPrefix: 'proxy-summary-subscription-${source.id}',
         headerExtra: SkyMoreActionsButton<String>(

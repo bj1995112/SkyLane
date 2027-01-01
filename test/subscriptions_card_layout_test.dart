@@ -183,14 +183,14 @@ void main() {
     expect(find.text('香港高速专线 03 | BGP'), findsOneWidget);
   });
 
-  testWidgets('node row: name and protocol get two lines',
+  testWidgets('node row: name wraps in full, protocol line too',
       (WidgetTester tester) async {
     await _pump(tester);
     await tester.tap(find.text('全部 · 3'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
 
-    expect(_textOf(tester, _nodeName).maxLines, 2);
+    expect(_textOf(tester, _nodeName).maxLines, isNull);
     // Two rendered lines at 360dp, not a single-line stub.
     expect(tester.getSize(find.text(_nodeName).first).height, greaterThan(36));
     expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(150));
