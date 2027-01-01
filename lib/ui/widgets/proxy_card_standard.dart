@@ -329,6 +329,7 @@ class ProxyCollapsedSummary extends StatelessWidget {
     super.key,
     required this.fields,
     this.primaryAction,
+    this.moreAction,
     this.fieldKeyPrefix = 'proxy-summary-field',
   }) : assert(
          fields.length <= ProxyCardStandard.maxSummaryFields,
@@ -337,6 +338,11 @@ class ProxyCollapsedSummary extends StatelessWidget {
 
   final List<ProxySummaryField> fields;
   final ProxyCardPrimaryAction? primaryAction;
+
+  /// ⋯ more entry: beside the primary action on the same
+  /// row (final rule widget-7562997501b4); alone at the
+  /// right end when there is no primary action. Once only.
+  final Widget? moreAction;
   final String fieldKeyPrefix;
 
   @override
@@ -377,7 +383,17 @@ class ProxyCollapsedSummary extends StatelessWidget {
       ],
     );
     final ProxyCardPrimaryAction? action = primaryAction;
-    if (action == null) return fieldColumn;
+    if (action == null) {
+      if (moreAction == null) return fieldColumn;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          Expanded(child: fieldColumn),
+          const SizedBox(width: AppSpacing.sm),
+          moreAction!,
+        ],
+      );
+    }
     final Widget button = FilledButton.icon(
       key: const ValueKey<String>('proxy-summary-primary-action'),
       onPressed: action.enabled ? action.onTap : null,
@@ -404,7 +420,19 @@ class ProxyCollapsedSummary extends StatelessWidget {
             children: <Widget>[
               fieldColumn,
               const SizedBox(height: AppSpacing.sm),
-              Align(alignment: Alignment.centerRight, child: button),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    button,
+                    if (moreAction != null) ...<Widget>[
+                      const SizedBox(width: AppSpacing.xs),
+                      moreAction!,
+                    ],
+                  ],
+                ),
+              ),
             ],
           );
         }
@@ -414,6 +442,10 @@ class ProxyCollapsedSummary extends StatelessWidget {
             Expanded(child: fieldColumn),
             const SizedBox(width: AppSpacing.sm),
             button,
+            if (moreAction != null) ...<Widget>[
+              const SizedBox(width: AppSpacing.xs),
+              moreAction!,
+            ],
           ],
         );
       },
@@ -487,12 +519,17 @@ class ProxyCardSections extends StatelessWidget {
     required this.info,
     required this.content,
     required this.actions,
+    this.moreAction,
     this.keyPrefix = 'proxy-card-section',
   });
 
   final Widget info;
   final Widget content;
   final Widget actions;
+
+  /// ⋯ beside the primary action in 操作 (secondary left,
+  /// primary + ⋯ right; alone right without a primary).
+  final Widget? moreAction;
   final String keyPrefix;
 
   @override
@@ -505,7 +542,20 @@ class ProxyCardSections extends StatelessWidget {
         const SizedBox(height: ProxyCardStandard.sectionGap),
         ProxyCardSection(section: 1, keyPrefix: keyPrefix, child: content),
         const SizedBox(height: ProxyCardStandard.sectionGap),
-        ProxyCardSection(section: 2, keyPrefix: keyPrefix, child: actions),
+        ProxyCardSection(
+          section: 2,
+          keyPrefix: keyPrefix,
+          child: moreAction == null
+              ? actions
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Expanded(child: actions),
+                    const SizedBox(width: AppSpacing.xs),
+                    moreAction!,
+                  ],
+                ),
+        ),
       ],
     );
   }
@@ -516,8 +566,8 @@ class ProxyCardSections extends StatelessWidget {
 /// sits in the head's trailing row (hidden without a
 /// card-style provider, like everywhere else); [headerExtra]
 /// is the ⋯ more entry, which never enters the head — it
-/// lives in the operation area (subscription C版 right
-/// column), never duplicated.
+/// lives beside the primary action (widget-7562997501b4),
+/// never duplicated, never in the head.
 class ProxyStandardCard extends StatelessWidget {
   const ProxyStandardCard({
     super.key,
@@ -555,10 +605,9 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget? leading;
   final Widget? headerExtra;
 
-  /// C版右列（订阅卡）：主操作在上、[headerExtra]（⋯）在
-  /// 其正下方右下角，成一列贴卡右端，折叠展开都在；卡头
-  /// 只留调色板+展开胶囊。展开时主操作进操作段，右列上位
-  /// 留空、⋯ 位置不变，不重复。
+  /// ⋯ 贴主操作右边同一行并排（取代旧竖排）：折叠在摘要
+  /// 主操作旁，展开在操作段主操作旁，只出现一次；卡头只
+  /// 留调色板+展开胶囊。
   final bool summaryRightColumn;
   final int? titleMaxLines;
   final Key? foldKey;
@@ -576,22 +625,22 @@ class ProxyStandardCard extends StatelessWidget {
     // Narrow + large text: the right column would squeeze
     // the summary fields into overflow; fall back to the
     // summary-row primary action (which stacks at 2x).
-    final bool rightColumn = summaryRightColumn &&
-        primaryAction != null &&
-        MediaQuery.textScalerOf(context).scale(1) <= 1.3;
     // ⋯ never enters the head (final card rule): trailing is
-    // palette only; the more entry sits in the right column,
-    // or right-aligned under the body at large text scales.
+    // palette only; the more entry sits beside the primary
+    // action, folded and expanded, once only.
     final Widget trailing = palette;
+    final Widget? more = summaryRightColumn ? headerExtra : null;
     final Widget summary = ProxyCollapsedSummary(
       fields: summaryFields,
-      primaryAction: rightColumn ? null : primaryAction,
+      primaryAction: primaryAction,
+      moreAction: more,
       fieldKeyPrefix: summaryFieldKeyPrefix,
     );
     final Widget body = ProxyCardSections(
       info: info,
       content: content,
       actions: actions,
+      moreAction: more,
       keyPrefix: sectionKeyPrefix,
     );
     // One head in both modes: the standard header (title
@@ -615,45 +664,9 @@ class ProxyStandardCard extends StatelessWidget {
         ),
         SizedBox(height: expanded ? AppSpacing.md : AppSpacing.sm),
         if (expanded) body else summary,
-        if (summaryRightColumn && !rightColumn && headerExtra != null)
-          Align(alignment: Alignment.centerRight, child: headerExtra),
       ],
     );
-    final Widget inner = rightColumn
-        ? Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(child: mainColumn),
-              const SizedBox(width: AppSpacing.sm),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  if (expanded)
-                    const SizedBox(height: 36)
-                  else
-                    FilledButton.icon(
-                    key: const ValueKey<String>(
-                        'proxy-summary-primary-action'),
-                    onPressed:
-                        primaryAction!.enabled ? primaryAction!.onTap : null,
-                    icon: Icon(primaryAction!.icon, size: 14),
-                    label: Text(context.tr(primaryAction!.label)),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 36),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.xs),
-                    ),
-                  ),
-                  if (headerExtra != null) ...<Widget>[
-                    const SizedBox(height: AppSpacing.xs),
-                    headerExtra!,
-                  ],
-                ],
-              ),
-            ],
-          )
-        : mainColumn;
+    final Widget inner = mainColumn;
     if (context.hasCardStyleProvider) {
       return SkyCard(
         style: context.resolvedCardStyle(scope: kind.scope, slotId: slotId),

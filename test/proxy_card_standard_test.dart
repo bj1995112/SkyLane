@@ -224,18 +224,18 @@ void main() {
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('2 节点'), findsOneWidget);
-    // C版右列：更新在上、⋯ 在下，同一右列。
+    // ⋯ 贴主操作右边同一行并排（取代旧竖排）。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
         find.byKey(const ValueKey<String>('source-actions-sub1'));
     expect(moreBtn, findsOneWidget);
-    expect(tester.getCenter(updateBtn).dy,
-        lessThan(tester.getCenter(moreBtn).dy));
     expect(
-        (tester.getCenter(updateBtn).dx - tester.getCenter(moreBtn).dx)
+        (tester.getCenter(updateBtn).dy - tester.getCenter(moreBtn).dy)
             .abs(),
-        lessThan(40));
+        lessThan(24));
+    expect(tester.getCenter(moreBtn).dx,
+        greaterThan(tester.getCenter(updateBtn).dx));
     // 折叠时三段不出现。
     expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
 
@@ -250,8 +250,7 @@ void main() {
     expect(find.text('测速'), findsOneWidget);
     expect(find.byType(Switch), findsWidgets);
     expect(find.textContaining('无流量配额信息'), findsOneWidget);
-    // C版最终版：展开后 ⋯ 仍在右列（更新钮正下方位置），
-    // 不回卡头——其中心低于卡头折叠胶囊、贴右端。
+    // 展开后 ⋯ 在操作段靠右、不回卡头，只出现一次。
     expect(moreBtn, findsOneWidget);
     final Finder foldBtn =
         find.byKey(const ValueKey<String>('source-expand-sub1'));
