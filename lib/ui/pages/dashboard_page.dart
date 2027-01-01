@@ -3928,15 +3928,21 @@ class _DashboardPageState extends State<DashboardPage>
             summaryWidget: collapsedStyle == HomeCardCollapsedStyle.tiles
                 ? HomeCardSummaryTiles(
                     key: const ValueKey<String>('home-exit-collapsed-tiles'),
+                    // Pool field归属 类型 / 成员 / 模式 /
+                    // 测速，与代理页池卡同一口径；池名与
+                    // 当前节点在单行样式与展开内容里。
                     items: <(String, String)>[
                       (
-                        context.pick('出口池', 'Exit pool'),
-                        pool?.name ?? context.pick('暂无默认出口', 'No default exit'),
+                        context.pick('类型', 'Type'),
+                        pool == null
+                            ? context.pick('暂无默认出口', 'No default exit')
+                            : pool.isDedicatedPool
+                                ? context.pick('专属', 'Dedicated')
+                                : context.pick('共用', 'Shared'),
                       ),
                       (
-                        context.pick('当前节点', 'Current node'),
-                        current.node?.name ??
-                            context.pick('无当前节点', 'No current node'),
+                        context.pick('成员', 'Members'),
+                        '${members.length}',
                       ),
                       (
                         context.pick('模式', 'Mode'),
@@ -3947,8 +3953,8 @@ class _DashboardPageState extends State<DashboardPage>
                                 : context.tr(_selectorLabel(pool.selectorType)),
                       ),
                       (
-                        context.pick('成员', 'Members'),
-                        '${members.length}',
+                        context.pick('测速', 'Probed'),
+                        pool == null ? '—' : _timingLine(pool, current.node),
                       ),
                     ],
                   )

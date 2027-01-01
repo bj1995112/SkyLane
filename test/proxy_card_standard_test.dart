@@ -239,9 +239,9 @@ void main() {
         lessThan(tester.getCenter(foldBtn).dx));
     expect(tester.getCenter(paletteBtn).dy,
         closeTo(tester.getCenter(foldBtn).dy, 2));
-    // 开关层：把手 → 启用主开关两槽等宽均分、同行、
-    // 在摘要下面；底部操作固定三列右往左：主操作中
-    // 格、⋯ 钉最右下格，在开关层下面。
+    // 开关层靠右三列：把手紧贴启用主开关前面（中/右
+    // 格，不均分）、同行、在摘要下面；底部操作固定
+    // 三列：主操作中格、「更多」最右下格。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
@@ -265,10 +265,10 @@ void main() {
         reason: 'primary and more share the bottom bar row');
     expect(updateC.dy, greaterThan(switchC.dy),
         reason: 'bottom bar below the switch layer');
-    expect(updateC.dx, closeTo((dragC.dx + switchC.dx) / 2, 0.5),
-        reason: 'primary in the middle cell of the three-column grid');
-    expect(moreC.dx, greaterThan(switchC.dx),
-        reason: 'more pinned to the bottom-right cell');
+    expect(updateC.dx, closeTo(dragC.dx, 0.5),
+        reason: 'primary and drag share the middle column');
+    expect(moreC.dx, closeTo(switchC.dx, 0.5),
+        reason: 'more and main switch share the right column');
     expect(dragC.dy, greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
     final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;
@@ -282,9 +282,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
-    // 展开后开关层在三段下面、操作条恒在卡底：主操作/
-    // 开关/⋯ 各只出现一次、横向槽位不变，纵向落到三段
-    // 下面；操作段只剩测速，不重复更新/启用。
+    // 展开后开关层仍在摘要下、三段上面（展开不移位）、
+    // 操作条恒在卡底：主操作/开关/更多各只出现一次、
+    // 横向槽位不变；操作段只剩测速，不重复更新/启用。
     expect(updateBtn, findsOneWidget);
     expect(tester.getCenter(updateBtn).dx, closeTo(updateX, 0.5));
     expect(tester.getCenter(updateBtn).dy, greaterThan(updateY));
@@ -293,10 +293,10 @@ void main() {
     expect(enableSwitch, findsOneWidget);
     expect(
         tester.getCenter(enableSwitch).dy,
-        greaterThan(tester
-            .getBottomLeft(_section('proxy-section-subscription-sub1', '操作'))
+        lessThan(tester
+            .getTopLeft(_section('proxy-section-subscription-sub1', '信息'))
             .dy),
-        reason: 'switch layer below the expanded sections');
+        reason: 'switch layer above the expanded sections');
     expect(tester.getCenter(enableSwitch).dy,
         lessThan(tester.getCenter(updateBtn).dy),
         reason: 'switch layer above the bottom bar');
@@ -320,8 +320,9 @@ void main() {
         find.byKey(
             const ValueKey<String>('card-style-entry-proxy.pool.pool-main')),
         findsOneWidget);
-    // 摘要三字段（当前/成员/延迟；模式等属性在标题下
-    // 属性行，摘要去重不重复模式）。
+    // 摘要三字段（当前/成员/测速；类型/模式等属性在
+    // 标题下属性行，摘要去重不重复模式；当前延迟在
+    // 展开信息，不占摘要）。
     expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 3);
     expect(find.byKey(const ValueKey<String>('sky-card-attribute-row')),
         findsOneWidget);
@@ -342,7 +343,10 @@ void main() {
     expect(
         find.descendant(of: memberField, matching: find.textContaining('生成')),
         findsNothing);
-    expect(find.text('38 ms'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('proxy-summary-pool-pool-main-测速')),
+        findsOneWidget);
+    expect(find.text('38 ms'), findsNothing);
     // 底部条主操作：测速（内容段面板的测速本池是面板自带
     // 入口，展开后与底部条主操作并存、各出现一次）。
     expect(find.text('测速'), findsOneWidget);
@@ -356,6 +360,8 @@ void main() {
     // 展开后测速主操作仍在卡底操作条。
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
+    // 信息段：当前延迟在这里说一次。
+    expect(find.textContaining('当前延迟'), findsOneWidget);
     // 内容段：共享池面板标准模板（编辑/测速/成员行）。
     expect(find.text('编辑出口池'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);

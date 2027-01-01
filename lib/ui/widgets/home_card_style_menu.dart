@@ -200,6 +200,9 @@ class HomeCardSummaryTiles extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 摘要最多四字段（定版硬约束）：小格也守同一上限，
+    // 超出直接在调试期暴露，不静默多排一行。
+    assert(items.length <= 4, '摘要最多四字段');
     final SkyPalette palette = context.palette;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -226,15 +229,15 @@ class HomeCardSummaryTiles extends StatelessWidget {
                     children: <Widget>[
                       Text(
                         label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
+                        overflow: TextOverflow.visible,
                         style: AppText.of(context).caption(),
                       ),
                       const SizedBox(height: AppSpacing.xxs),
                       Text(
                         value,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
+                        overflow: TextOverflow.visible,
                         style: AppText.of(context).bodySmall().copyWith(
                               fontWeight: FontWeight.w700,
                             ),

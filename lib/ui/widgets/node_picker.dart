@@ -324,7 +324,7 @@ Future<void> showNodeFavoriteScopeMenu(
 /// fields (favorite scope / hop / other-pool chips, protocol,
 /// latency capsule); right rail in fixed order — palette +
 /// expand, favorite star as the status control (with the
-/// selected check), then the ⋯ more entry (no ⓘ anywhere).
+/// selected check), then the 「更多」 more entry (no ⓘ anywhere).
 /// Expanding never moves the rail; region / source / tag
 /// details run full width underneath. Entrances that need
 /// extra controls （池编辑的成员勾选框 / 手动单选， 代理链的
@@ -354,12 +354,12 @@ class NodePickerRow extends StatefulWidget {
   final FavoriteScope? favoriteScope;
   final VoidCallback? onFavoriteTap;
 
-  /// ⋯ menu (proxy page), in the rail's more slot; also
+  /// 「更多」 menu (proxy page), in the rail's more slot; also
   /// the long-press action. Hidden when null and no
   /// [onDetailTap] either.
   final VoidCallback? onNodeMenu;
 
-  /// Detail entry: the ⋯ more slot when there is no menu
+  /// Detail entry: the 「更多」 more slot when there is no menu
   /// (and long-press); no ⓘ button anywhere. Tapping the
   /// row itself always stays select-only.
   final VoidCallback? onDetailTap;
@@ -497,36 +497,30 @@ class _NodePickerRowState extends State<NodePickerRow> {
         !node.isUnsupported &&
         style.infoStyle != CardInfoStyle.detailed;
 
-    // Bottom slots by frequency, right-to-left from
-    // under the expand capsule: favorite star, then
-    // status = selected check + entrance control
-    // （手动单选）, ⋯ pinned bottom-right. No main switch
-    // on a node card, so no switch layer.
+    // Bottom slots: favorite star, entrance control
+    // （手动单选）, 「更多」 bottom-right. No main switch
+    // on a node card, so no switch layer. 当前 is stated
+    // once as summary text — no duplicate check icon.
     final List<Widget> statusControls = <Widget>[
-      if (selected && node.isSelectableExit)
-        const Icon(
-          Icons.check_circle,
-          size: 20,
-          color: AppColors.accentViolet,
-        ),
       if (trailingControl != null) trailingControl,
     ];
     final Widget? favoriteStar =
         !node.isInfo && !node.isUnsupported && favoriteScope != null
             ? _favoriteStarButton(context, favoriteScope, onFavoriteTap)
             : null;
-    // ⋯ more slot: the node menu where one exists (it
+    // 「更多」 more slot: the node menu where one exists (it
     // carries 查看详情）, otherwise the detail sheet
     // itself — the ⓘ replacement. Info nodes go straight
     // to their detail, as long-press always did.
     final VoidCallback? moreTap =
         node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap);
+    // 来源进摘要（节点字段归属：协议 / 延迟 / 来源 /
+    // 当前），展开内容只留地区/标签，不重复来源。
     final String detailLine = <String>[
       if (node.regionName.isNotEmpty)
         node.city.isEmpty
             ? node.regionName
             : '${node.regionName} · ${node.city}',
-      if (node.sourceName.isNotEmpty) node.sourceName,
       if (node.tags.isNotEmpty) node.tags.join(' · '),
     ].join(' · ');
 
@@ -557,7 +551,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                               ),
                       )
                   : widget.onTap,
-          // Long-press: the ⋯ menu where one exists, otherwise
+          // Long-press: the More menu where one exists, otherwise
           // the detail sheet — info nodes included (their detail
           // explains they are subscription notices, not exits).
           onLongPress: node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap),
@@ -653,12 +647,29 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         field: CardInfoField.latency,
                         value: node.latencyLabel,
                       ),
-                    if (style.infoStyle == CardInfoStyle.custom)
-                      CardInfoItem(
-                        field: CardInfoField.region,
-                        value: node.regionCode.isEmpty ? '--' : node.regionCode,
-                      ),
                   ]),
+                // 来源 / 当前与协议 / 延迟同为节点四字段，
+                // 折叠常显；当前只在选中时标（状态勾是
+                // 同一事实的图形，文字只说这一次）。
+                if (!node.isInfo)
+                  Text(
+                    context.pick(
+                      '来源 ${node.sourceName.isEmpty ? '手动添加' : node.sourceName}',
+                      'Source ${node.sourceName.isEmpty ? 'Manual' : node.sourceName}',
+                    ),
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                if (selected && node.isSelectableExit)
+                  Text(
+                    context.pick('当前', 'Current'),
+                    style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: AppType.bodyCompact,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.accentViolet,
+                        ),
+                  ),
               ],
               palette: style == null
                   ? null
@@ -689,7 +700,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                     ),
               gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
               // 展开内容整宽在下：地区/来源/标签（摘要已说的
-              // 协议/延迟/收藏不重复，⋯ 在功能区不重复）。
+              // 协议/延迟/收藏不重复，「更多」 在功能区不重复）。
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -701,7 +712,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     detailLine.isEmpty
-                        ? context.pick('暂无地区/来源信息', 'No region/source info')
+                        ? context.pick('暂无地区/标签信息', 'No region/tag info')
                         : detailLine,
                     style: AppText.of(context)
                         .bodySmall()
@@ -1039,8 +1050,8 @@ class CurrentNodeBanner extends StatelessWidget {
                 ),
                 Text(
                   current?.name ?? emptyText,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  softWrap: true,
+                  overflow: TextOverflow.visible,
                   style: AppText.of(context).body().copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -1048,8 +1059,8 @@ class CurrentNodeBanner extends StatelessWidget {
                 if (subtitle != null && subtitle!.isNotEmpty)
                   Text(
                     subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    softWrap: true,
+                    overflow: TextOverflow.visible,
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
@@ -1151,7 +1162,7 @@ class NodePickerList extends StatefulWidget {
   /// chain hop order; default derives from the selected node.
   final String? bannerSubtitle;
 
-  /// ⋯ detail override per row. Default (null): when [controller]
+  /// 「更多」 detail override per row. Default (null): when [controller]
   /// is present every row opens the shared node detail sheet
   /// (detail + manual edit / copy-as-manual), so every entrance
   /// built on this list gets 查看节点详情 without extra wiring;

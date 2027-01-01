@@ -269,15 +269,12 @@ void main() {
       inRow('exit-route-pool-pool-auto', find.textContaining('2节点 · 健康')),
       findsOneWidget,
     );
-    // Caption sits below the latency, full card width (not
-    // squeezed beside / covered by the latency column).
+    // 当前延迟 rides the same full-width 成员/测速 line
+    // (no right-hand latency column squeezing it).
     final Finder autoLatency =
-        inRow('exit-route-pool-pool-auto', find.text('60 ms'));
+        inRow('exit-route-pool-pool-auto', find.textContaining('当前延迟 60 ms'));
     expect(autoLatency, findsOneWidget);
-    expect(
-      tester.getTopLeft(autoDetail).dy,
-      greaterThan(tester.getTopLeft(autoLatency).dy),
-    );
+    expect(tester.getTopLeft(autoDetail).dy, tester.getTopLeft(autoLatency).dy);
     // No line cap: the detail line wraps at full card width
     // instead of truncating the timing line.
     expect(tester.widget<Text>(autoDetail).maxLines, isNull);

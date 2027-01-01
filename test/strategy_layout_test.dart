@@ -234,9 +234,9 @@ void main() {
     expect(app.strategySceneCollapsed, isTrue);
     expect(find.text('QUIC 拦截'), findsNothing);
 
-    // Tabs reach the same sections. 出口池/规则集/诊断 drop
-    // the content-card shell: equal tabs + section header
-    // （标题/副标题/新建） + list only.
+    // Tabs reach the same sections. 四页签同内容区卡壳：
+    // 卡头标题为当前页签，分区头只留副标题/新建、
+    // 不重复标题。
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
     await tester.pump(const Duration(milliseconds: 400));
     // Same section template as the scroll sub-page, no back link.
@@ -245,21 +245,21 @@ void main() {
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsNothing);
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
-        findsNothing);
+        findsOneWidget);
     expect(find.text('选择器决定池内如何挑节点'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-出口池')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-规则集')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
-        findsNothing);
+        findsOneWidget);
     expect(find.text('供流分类引用的规则集合'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
         findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-诊断')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
-        findsNothing);
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-template-诊断')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),

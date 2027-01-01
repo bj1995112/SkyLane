@@ -74,7 +74,10 @@ void _expectSharedPanel() {
   expect(find.text('编辑出口池'), findsOneWidget);
   expect(find.text('测速本池'), findsOneWidget);
   expect(find.text('启用策略'), findsOneWidget);
-  expect(find.text('更多'), findsNothing);
+  // Node rows carry the written 「更多」 button (定版:
+  // 汉字不用 ⋯); no 更多 drawer capsule.
+  expect(find.text('更多'), findsWidgets);
+  expect(find.byIcon(Icons.more_horiz), findsNothing);
   expect(find.text('删除出口池'), findsNothing);
   expect(find.text('编辑成员'), findsNothing);
   // Members: health line, search, sort, favorite pinning, rich rows.

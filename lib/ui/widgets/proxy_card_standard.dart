@@ -15,11 +15,11 @@ import 'card_system.dart';
 /// ([ProxyCardSections]) full width underneath, then the
 /// switch layer when the card has a switch （收藏/把手/
 /// 状态在主开关前面，其余开关跟后）, then the bottom
-/// action bar （主操作 → 附加操作 → 移出与 ⋯). Both layers
+/// action bar （主操作 → 附加操作 → 移出与 「更多」). Both layers
 /// run at most three equal cells per row, overflow
-/// continuing right-to-left downwards, never into ⋯;
+/// continuing right-to-left downwards, never into 「更多」;
 /// nothing occupies space it does not have. The primary
-/// action and the ⋯ entry live in the bottom bar folded
+/// action and the 「更多」 entry live in the bottom bar folded
 /// and expanded alike, so callers must not repeat them in
 /// the 操作 section.
 ///
@@ -412,10 +412,10 @@ Widget _proxyTitleWidget(
 }
 
 /// Retired folded-summary shell, now a thin wrapper: the
-/// summary fields (plus the primary / ⋯ entries when given)
+/// summary fields (plus the primary / 「更多」 entries when given)
 /// as one wrap of widgets. New code passes summary fields
 /// to [ProxyStandardCard] / [SkyCardTemplate] instead, where
-/// the primary action and ⋯ live in the function rail.
+/// the primary action and 「更多」 live in the function rail.
 @Deprecated('改用 ProxyStandardCard / SkyCardTemplate 的 summary')
 class ProxyCollapsedSummary extends StatelessWidget {
   const ProxyCollapsedSummary({
@@ -512,7 +512,7 @@ class ProxyCardSection extends StatelessWidget {
 /// The expanded three-section body every proxy card shares:
 /// 信息 / 内容 / 操作， same titles, same gaps, same order,
 /// full width under the template head. The primary action
-/// and the ⋯ entry are not repeated here — they live in
+/// and the 「更多」 entry are not repeated here — they live in
 /// the function rail, folded and expanded alike. A section
 /// with nothing real to show still renders its title with
 /// an honest empty line rather than silently vanishing, so
@@ -552,14 +552,14 @@ class ProxyCardSections extends StatelessWidget {
 /// [title], at most four [summaryFields]; palette entry
 /// for [slotId] + fold capsule on the title row. Below
 /// the expanded 信息 / 内容 / 操作 sections (full width,
-/// never repeating the primary action or the ⋯ entry)
+/// never repeating the primary action or the 「更多」 entry)
 /// sits the switch layer when the card has a switch:
 /// [favoriteAction] / [dragHandle] / [statusControl]
 /// before [mainSwitch], then [switches] — at most three
 /// per row, overflow right-to-left downwards. The
 /// bottom bar ([primaryAction], [extraActions],
-/// [removeAction], [headerExtra] as ⋯) follows the same
-/// three-per-row rule and overflow never enters ⋯.
+/// [removeAction], [headerExtra] as 「更多」) follows the same
+/// three-per-row rule and overflow never enters 「更多」.
 /// Each slot only when given, never occupying space
 /// otherwise, and unmoved by expanding.
 class ProxyStandardCard extends StatelessWidget {
@@ -589,7 +589,8 @@ class ProxyStandardCard extends StatelessWidget {
     this.gap,
     this.sectionKeyPrefix = 'proxy-card-section',
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
-    @Deprecated('⋯ 恒进功能区 moreAction; ignored') this.summaryRightColumn = false,
+    @Deprecated('「更多」 恒进功能区 moreAction; ignored')
+    this.summaryRightColumn = false,
     @Deprecated('名称不截断（定版）; ignored') this.titleMaxLines,
     @Deprecated('展开胶囊由模板渲染; ignored') this.foldKey,
   }) : assert(
@@ -614,7 +615,7 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget actions;
   final Widget? leading;
 
-  /// The ⋯ more entry (rail's last slot, beside
+  /// The 「更多」 more entry (rail's last slot, beside
   /// [removeAction]); the name is historical — it never
   /// enters the head row any more.
   final Widget? headerExtra;
@@ -633,7 +634,7 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget? dragHandle;
 
   /// 主开关，e.g. a subscription's enable switch:
-  /// 展开内容下方开关层主位，收藏/拖拽在它前面。
+  /// 摘要下方开关层主位（展开正下方），收藏/拖拽在它前面。
   final Widget? mainSwitch;
 
   /// 其余开关，跟在主开关后面，每排最多三个、
@@ -641,10 +642,10 @@ class ProxyStandardCard extends StatelessWidget {
   final List<Widget> switches;
 
   /// 底部附加操作，跟在主操作后面，每排最多
-  /// 三个、溢出右往左往下排，不进 ⋯。
+  /// 三个、溢出右往左往下排，不进 「更多」。
   final List<Widget> extraActions;
 
-  /// 移出 entry (bottom bar, beside the ⋯).
+  /// 移出 entry (bottom bar, beside the 「更多」).
   final Widget? removeAction;
 
   /// Left/right gap override; null follows the resolved

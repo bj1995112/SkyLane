@@ -28,7 +28,7 @@ Widget _probe(Widget child) {
 }
 
 void main() {
-  testWidgets('exit node metrics/score grow instead of shrinking at 2x',
+  testWidgets('exit node latency/source grow instead of shrinking at 2x',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(320, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -61,8 +61,10 @@ void main() {
     // Five digits at 15px mono / 2x are far wider than the old
     // fixed 58px FittedBox column that shrank them back down.
     expect(tester.getSize(find.text('12345')).width, greaterThan(58));
-    expect(tester.getSize(find.text('100')).width, greaterThan(46));
-    // Region/city/source subtitle is uncapped (wraps in full).
+    // Node fields only （协议/延迟/来源/当前）: no score badge.
+    expect(find.text('评分'), findsNothing);
+    expect(find.text('当前'), findsOneWidget);
+    // Source line is uncapped (wraps in full).
     final Text subtitle = tester
         .widget<Text>(find.textContaining('A Very Long Fake Subscription'));
     expect(subtitle.maxLines, isNull);

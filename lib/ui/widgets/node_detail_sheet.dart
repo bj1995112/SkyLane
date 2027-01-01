@@ -16,10 +16,10 @@ import 'selfbuilt_node_editor.dart';
 /// Why this exists: tapping a node row *selects* the exit in every
 /// list （全部 / 分组展开 / 首页池 / 策略选节点 / 搜索）, and the only
 /// "edit" that existed was the local overlay （别名 / 地区 / 隐藏） in
-/// the proxy page's ⋯ menu — there was no way to see a node's
+/// the proxy page's 「更多」 menu — there was no way to see a node's
 /// server / port / transport / TLS, and no way to fix a manual
 /// node's server or credentials. The row therefore gains a
-/// dedicated ⋯ button (see NodePickerRow.onDetailTap) that opens
+/// dedicated 「更多」 button (see NodePickerRow.onDetailTap) that opens
 /// this sheet without disturbing tap-to-select, and this sheet is
 /// also where editing lives:
 ///
@@ -1223,7 +1223,7 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
         Text(
           context.pick(
             '「${_node.name}」的数据已经不在本地了（可能刚被删除或订阅已更新），'
-                '这里只能看到列表里的概要。回列表刷新后再点行尾的 ⋯ 查看。',
+                '这里只能看到列表里的概要。回列表刷新后再点行尾的「更多」查看。',
             '"${_node.name}" is no longer stored locally (deleted, or the '
                 'subscription just updated). Only the list summary is left.',
           ),
@@ -1287,9 +1287,9 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
         const SizedBox(height: AppSpacing.sm),
         Text(
           context.pick(
-            '点节点行是选它做出口；详情在行尾的 ⋯ 里看。'
+            '点节点行是选它做出口；详情在行尾的「更多」里看。'
                 '密码、UUID 等敏感信息只打码显示，不会明文出现。',
-            'Tapping a row selects the exit; details live behind the ⋯ '
+            'Tapping a row selects the exit; details live behind the More '
                 'at the end of the row. Secrets are always masked.',
           ),
           style: AppText.of(context).caption(),
@@ -1351,13 +1351,13 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
                   '直接改的内容会消失。所以这里不提供假编辑——'
                   '想改就先复制为手动节点，改副本，副本归你维护、不会被冲掉；'
                   '原节点继续跟订阅更新。只想改显示名/地区/隐藏，'
-                  '用代理页 ⋯ 菜单里的「本地覆盖」，那个不会被更新冲掉。',
+                  '用代理页「更多」菜单里的「本地覆盖」，那个不会被更新冲掉。',
               'This is a subscription node and cannot be edited directly: '
                   'the next subscription update replaces its nodes wholesale, '
                   'so edits would vanish. Copy it as a manual node and edit '
                   'the copy instead; the original keeps following the '
                   'subscription. For display name / region / hiding only, '
-                  'use Local override in the ⋯ menu on the Proxy tab.',
+                  'use Local override in the More menu on the Proxy tab.',
             ),
             style: AppText.of(context).bodySmall(),
           ),
@@ -1459,7 +1459,7 @@ class _SubscriptionEditBlockedSheet extends StatelessWidget {
                   '下次更新就没了，所以这里拦下不让改。\n\n'
                   '想改：复制为手动节点再编辑，副本归你维护、不会被冲掉，'
                   '原节点继续跟订阅更新。只想改显示名、地区或隐藏它，'
-                  '用「本地覆盖」（代理页节点 ⋯ 菜单里），那个更新不会冲掉。',
+                  '用「本地覆盖」（代理页节点「更多」菜单里），那个更新不会冲掉。',
               '"${detail.applied.name}" comes from the subscription '
                   '"${detail.sourceName}". Updates replace its nodes '
                   'wholesale, so direct edits would vanish. Copy it as a '

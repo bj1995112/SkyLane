@@ -79,6 +79,7 @@ class PoolCardAttributeBadges extends StatelessWidget {
     super.key,
     required this.fields,
     this.showTiming = true,
+    this.showLatency = false,
   });
 
   final PoolCardFields fields;
@@ -88,10 +89,18 @@ class PoolCardAttributeBadges extends StatelessWidget {
   /// 信息 does not say it a second time.
   final bool showTiming;
 
+  /// True on pool cards: the folded summary carries
+  /// 成员 / 测速 / 当前， so the current node's latency
+  /// lives here in expanded 信息 instead of the summary.
+  final bool showLatency;
+
   @override
   Widget build(BuildContext context) {
+    final String latency = fields.latencyText.trim();
     final List<String> notes = <String>[
       if (showTiming && fields.timingLine.isNotEmpty) '测速 ${fields.timingLine}',
+      if (showLatency && latency.isNotEmpty && latency != '无' && latency != '—')
+        '当前延迟 $latency',
       if (fields.detailLine.isNotEmpty) fields.detailLine,
     ];
     if (notes.isEmpty) {
@@ -449,7 +458,7 @@ class PoolCardFields {
   /// Fields for a rule's single pinned node （代理 → 出口
   /// 单一筛选）: same slots as a pool card — node name as the
   /// title, 手动 + 单一 badges, the owning rule on the
-  /// current line, 单一节点 · 不建池 meta, no probe timing.
+  /// current line, 单一节点 · 不建池 meta, 手动固定测速口径。
   factory PoolCardFields.forSingle(
     BuildContext context, {
     required String nodeName,
@@ -472,7 +481,7 @@ class PoolCardFields {
       ],
       currentLabel: '规则「$policyName」固定${policyEnabled ? '' : ' · 规则已关闭'}',
       metaLine: '单一节点 · 不建池',
-      timingLine: '',
+      timingLine: '手动固定 · 不定期测速',
       regionCode: regionCode,
       latencyText: latencyText,
       latencyColor: latencyColor,
@@ -604,11 +613,11 @@ class PoolCardHeader extends StatelessWidget {
 
   /// Resolved card style governing the information layout:
   /// meta line = 状态 field, timing line = 更新时间 field,
-  /// current node = 走向， latency column = 延迟. Null keeps
+  /// current node = 走向， inline 当前延迟 = 延迟. Null keeps
   /// the legacy single detail line (isolated tests).
   final ResolvedCardStyle? style;
 
-  /// Extra control after the latency column (单卡样式入口）.
+  /// Extra control at the title row's right (单卡样式入口）.
   final Widget? trailing;
 
   /// False hides the chevron entirely (a card with nowhere
@@ -627,9 +636,19 @@ class PoolCardHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final String displayName =
         name.trim().isEmpty ? context.pick('出口池', 'Exit pool') : name;
+    // Same fields as the proxy pool card, same order:
+    // 类型/模式 badges, 当前 line, then 成员 · 测速 ·
+    // 当前延迟 on one full-width line — no right-hand
+    // latency column squeezing the name/summary.
+    final bool showLatency =
+        (style == null || style!.fields.contains(CardInfoField.latency)) &&
+            latencyText.trim().isNotEmpty &&
+            latencyText.trim() != '无' &&
+            latencyText.trim() != '—';
     final String metaTimingLine = <String>[
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
+      if (showLatency) '当前延迟 ${latencyText.trim()}',
     ].join(' · ');
     final List<CardBadge> shownBadges = badges.isNotEmpty
         ? badges
@@ -686,30 +705,17 @@ class PoolCardHeader extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: AppSpacing.sm),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                if (style == null ||
-                    style!.fields.contains(CardInfoField.latency))
-                  Text(latencyText,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: AppText.of(context).mono(
-                          size: AppType.bodyCompact,
-                          color: latencyColor,
-                          weight: FontWeight.w700)),
-                if (showChevron)
-                  Icon(
-                      expanded == null
-                          ? Icons.chevron_right
-                          : expanded!
-                              ? Icons.expand_less
-                              : Icons.expand_more,
-                      size: 18,
-                      color: context.palette.textMuted),
-              ],
-            ),
+            if (showChevron) ...<Widget>[
+              const SizedBox(width: AppSpacing.sm),
+              Icon(
+                  expanded == null
+                      ? Icons.chevron_right
+                      : expanded!
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                  size: 18,
+                  color: context.palette.textMuted),
+            ],
             if (trailing != null) trailing!,
           ],
         ),
@@ -729,6 +735,11 @@ class PoolCardHeader extends StatelessWidget {
                     field: CardInfoField.updatedAt,
                     label: context.pick('测速', 'Probed'),
                     value: timingLine!),
+              if (showLatency)
+                CardInfoItem(
+                    field: CardInfoField.latency,
+                    label: context.pick('当前延迟', 'Latency'),
+                    value: latencyText.trim()),
             ]),
         ],
         if (detailLine != null && detailLine!.isNotEmpty) ...<Widget>[

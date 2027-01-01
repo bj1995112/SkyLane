@@ -1983,7 +1983,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   // Node actions (long-press / more menu, chain proxy)
   // ------------------------------------------------------------------
 
-  /// Node detail sheet （长按 / ⋯ 菜单「查看节点详情」): server /
+  /// Node detail sheet （长按 / 「更多」菜单「查看节点详情」): server /
   /// port / transport / TLS / latency / source, secrets masked.
   /// Editing lives inside it too — manual nodes edit for real,
   /// subscription nodes get the copy-as-manual path (a direct
@@ -1995,7 +1995,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onConfigChanged: () => widget.engine?.notifyExternalConfigChange(),
       );
 
-  /// ⋯ 菜单「编辑节点」: same editor as the detail sheet's button,
+  /// 「更多」菜单「编辑节点」: same editor as the detail sheet's button,
   /// including the subscription-node block + copy-as-manual path.
   Future<void> _editNode(ExitNode node) async {
     await showNodeEditSheet(
@@ -3235,11 +3235,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// left status dot + full name + four summary fields
   /// （属性 / 格式 / 节点 / 更新）; palette+展开 on the title
   /// row, 拖拽 → 启用主开关 in the switch layer below the
-  /// expanded content, 更新主操作 → ⋯ in the bottom bar,
+  /// expanded content, 更新主操作 → 「更多」 in the bottom bar,
   /// unmoved by expanding. Expanded 信息 / 内容 / 操作 run full width
   /// below; 操作 keeps only what the rail does not already
   /// carry （测速 for a normal source; 手动添加's primary is
-  /// 测速 itself). The ⋯ menu keeps every management entry.
+  /// 测速 itself). The 「更多」 menu keeps every management entry.
   Widget _sourceCard(
     BuildContext context,
     SubscriptionSource source, {
@@ -3259,15 +3259,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final bool badgeOrCustom = style != null &&
         (style.infoStyle == CardInfoStyle.badge ||
             style.infoStyle == CardInfoStyle.custom);
-    // 属性行（标题下）：含策略 / 代理拉取 / 格式芯片，
-    // 摘要不再重复属性与格式，只留节点 / 更新。
+    // 属性行（标题下）：含策略（常显，含/不含都标）/
+    // 代理拉取（有才标）/ 格式芯片——属性不进信息样式
+    // 字段门控。摘要节点数 / 更新时间按样式字段门控
+    // （节点 / 更新时间勾选，简洁/徽标默认不勾则不显，
+    // 与展开信息的主机/流量同一逻辑边界，不留死设置）。
+    // 默认详细四项齐全：节点数 / 格式 / 含策略 / 更新。
     final Widget attributeChips = Wrap(
       spacing: AppSpacing.s6,
       runSpacing: AppSpacing.s6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
-        if (source.containsStrategy)
-          const TagChip(label: '含策略', color: AppColors.accentViolet),
+        TagChip(
+          label: source.containsStrategy ? '含策略' : '不含策略',
+          color: source.containsStrategy
+              ? AppColors.accentViolet
+              : AppColors.neutral,
+        ),
         if (source.id != 'manual' &&
             widget.controller.metaOf(source.id).fetchViaProxy)
           const TagChip(label: '代理拉取', color: AppColors.accent),
@@ -3292,8 +3300,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         expanded: expanded,
         onToggle: () => _toggleCard(ProxyCardKind.subscription, source.id),
-        // 主开关进展开内容下方的开关层，拖拽在它前面；
-        // 底部条只剩主操作 + ⋯。
+        // 主开关进摘要下方的开关层（展开正下方），拖拽在它前面；
+        // 底部条只剩主操作 + 「更多」。
         mainSwitch: Switch(
           key: ValueKey<String>('source-enabled-${source.id}'),
           value: source.enabled,
@@ -3344,15 +3352,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         attributeRow: attributeChips,
         summaryFields: <ProxySummaryField>[
-          ProxySummaryField(
-            label: '节点',
-            child: _countCapsule(source.nodeCount),
-          ),
-          ProxySummaryField(
-            label: '更新',
-            value: '${source.updatedLabel}'
-                '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-          ),
+          if (shows(CardInfoField.node))
+            ProxySummaryField(
+              label: '节点',
+              child: _countCapsule(source.nodeCount),
+            ),
+          if (shows(CardInfoField.updatedAt))
+            ProxySummaryField(
+              label: '更新',
+              value: '${source.updatedLabel}'
+                  '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+            ),
         ],
         // Rail primary action, folded and expanded alike
         // (never repeated in 操作）. 手动添加 has no update,
@@ -3385,8 +3395,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 source.id == 'manual'
                     ? context.pick('手动添加的节点没有订阅主机。',
                         'Manual nodes have no subscription host.')
-                    : context.pick('暂无主机信息，订阅地址在 ⋯ 里编辑。',
-                        'No host info; edit the subscription URL from ⋯.'),
+                    : context.pick('暂无主机信息，订阅地址在「更多」里编辑。',
+                        'No host info; edit the subscription URL from More.'),
                 style: AppText.of(context).caption(),
               )
             : badgeOrCustom
@@ -3450,14 +3460,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             .copyWith(fontSize: AppType.bodyCompact),
                       ),
         // 操作段只放开关层/底部条没有的：启用主开关在
-        // 展开内容下方的开关层、更新主操作在底部条，
+        // 摘要下方的开关层、更新主操作在底部条，
         // 这里不重复。手动添加的主操作就是测速，操作段
         // 说明去向。测速在停用时仍可用（手动测速/更新
         // 不受停用影响）。
         actions: source.id == 'manual'
             ? Text(
-                context.pick('启用开关在卡片下方的开关层，测速是底部条的主操作，删除等管理在 ⋯ 里。',
-                    'The enable switch sits in the switch layer below, speed test is the bottom bar primary action, and management lives in ⋯.'),
+                context.pick('启用开关在摘要下方的开关层，测速是底部条的主操作，删除等管理在「更多」里。',
+                    'The enable switch sits in the switch layer below, speed test is the bottom bar primary action, and management lives in More.'),
                 style: AppText.of(context).caption(),
               )
             : Wrap(
@@ -4435,48 +4445,34 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Whether the summary's fourth field is the probe timing
-  /// instead of latency: with no current node the latency is
-  /// a bare 无 repeating 当前 无， so the timing （连接后首次
-  /// 测速 / 规则已关闭 · 不测速） is the useful status. The
-  /// expanded 信息 section then omits its timing note.
-  bool _exitSummaryShowsTiming(PoolCardFields fields) {
-    final String latency = fields.latencyText.trim();
-    final bool hasLatency =
-        latency.isNotEmpty && latency != '无' && latency != '—';
-    return !hasLatency && fields.timingLine.isNotEmpty;
-  }
-
   /// Folded summary for an exit card （池 / 单一）: at most
-  /// four real fields from the one [PoolCardFields] set —
-  /// 当前 / 成员 / 延迟（无延迟时测速）; 模式与专属·共用
-  /// 等属性在标题下属性行，摘要不重复 — each stating
-  /// one fact once. The 当前 label already names the field,
-  /// so the value drops its 本池当前 prefix （当前 本池当前 无
-  /// said it twice); 成员 is members only, never packed
-  /// with 规则生成 / 测速时间 (those live in expanded 信息）.
-  List<ProxySummaryField> _exitSummaryFields(PoolCardFields fields) {
+  /// four real fields. Pool field归属 is 类型 / 成员 /
+  /// 模式 / 测速 — 类型（专属/共用/单一）与模式在标题下
+  /// 属性行，摘要说成员 / 测速（常显，不被延迟顶掉），
+  /// 外加当前节点（选节点的结果，折叠也要看得见）；
+  /// 当前延迟移展开信息，不占摘要。单一卡摘要说
+  /// 当前（所属规则）/ 成员 / 延迟 / 测速四字段。
+  /// The 当前 label already names the field, so the value
+  /// drops its 本池当前 prefix; 成员 is members only.
+  List<ProxySummaryField> _exitSummaryFields(PoolCardFields fields,
+      {required bool isPool}) {
     String current = fields.currentLabel.trim();
     if (current.startsWith('本池当前')) {
       current = current.substring(4).trimLeft();
     } else if (current.startsWith('当前')) {
       current = current.substring(2).trimLeft();
     }
-    final bool showsTiming = _exitSummaryShowsTiming(fields);
     final String latency = fields.latencyText.trim();
     final bool hasLatency =
         latency.isNotEmpty && latency != '无' && latency != '—';
     return <ProxySummaryField>[
       ProxySummaryField(label: '当前', value: current),
       ProxySummaryField(label: '成员', value: fields.metaLine),
-      if (showsTiming)
-        ProxySummaryField(label: '测速', value: fields.timingLine)
-      else if (hasLatency)
+      if (!isPool && hasLatency)
         ProxySummaryField(
           label: '延迟',
           child: Text(
             fields.latencyText,
-            maxLines: 1,
             softWrap: false,
             style: AppText.of(context).mono(
                 size: AppType.bodyCompact,
@@ -4484,6 +4480,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 weight: FontWeight.w700),
           ),
         ),
+      ProxySummaryField(
+        label: '测速',
+        value: fields.timingLine.isEmpty ? '未测速' : fields.timingLine,
+      ),
     ];
   }
 
@@ -4541,7 +4541,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         sectionKeyPrefix: 'proxy-section-single-${policy.id}',
         summaryFieldKeyPrefix: 'proxy-summary-single-${policy.id}',
         attributeRow: AttributeBadgeRow(badges: fields.badges),
-        summaryFields: _exitSummaryFields(fields),
+        summaryFields: _exitSummaryFields(fields, isPool: false),
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速',
           icon: Icons.bolt_outlined,
@@ -4556,7 +4556,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         // 成员/延迟且展开保留，信息段只留测速/详情。
         info: PoolCardAttributeBadges(
           fields: fields,
-          showTiming: !_exitSummaryShowsTiming(fields),
+          showTiming: false,
         ),
         content: PoolExpansionPanel(
           key: ValueKey<String>('pool-panel-$keyId'),
@@ -4758,7 +4758,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         sectionKeyPrefix: 'proxy-section-pool-${group.id}',
         summaryFieldKeyPrefix: 'proxy-summary-pool-${group.id}',
         attributeRow: AttributeBadgeRow(badges: fields.badges),
-        summaryFields: _exitSummaryFields(fields),
+        summaryFields: _exitSummaryFields(fields, isPool: true),
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速',
           icon: Icons.bolt_outlined,
@@ -4771,11 +4771,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
         ),
         // 属性（兜底/专属·共用/模式）在标题下属性行，
-        // 摘要说当前/成员/延迟（或测速）且展开保留，
-        // 信息段只留测速/详情，状态只说一次。
+        // 摘要说当前/成员/测速且展开保留，信息段只留
+        // 当前延迟/详情，状态只说一次。
         info: PoolCardAttributeBadges(
           fields: fields,
-          showTiming: !_exitSummaryShowsTiming(fields),
+          showTiming: false,
+          showLatency: true,
         ),
         content: PoolExpansionPanel(
           key: ValueKey<String>('pool-panel-${group.id}'),
@@ -5493,10 +5494,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   const SizedBox(height: AppSpacing.sm),
                   Text(
                     context.pick(
-                      '点节点行选它做出口；长按或点 ⋯ 看详情（服务器/端口/延迟）并编辑节点。'
+                      '点节点行选它做出口；长按或点「更多」看详情（服务器/端口/延迟）并编辑节点。'
                           '手动节点改完真生效，订阅节点需复制为手动节点再改。'
                           '显示 $shown / ${nodes.length} 个节点。',
-                      'Tap a row to select the exit; long-press or tap ⋯ for details '
+                      'Tap a row to select the exit; long-press or tap More for details '
                           '(server / port / latency) and editing. Manual nodes '
                           'edit for real; subscription nodes must be copied first. '
                           'Showing $shown / ${nodes.length} nodes.',

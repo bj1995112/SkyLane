@@ -1466,18 +1466,17 @@ class _StrategyPageState extends State<StrategyPage> {
     }
   }
 
-  /// 子页模板（唯一一份）：[返回链] → 分区头（标题+
-  /// 副标题+新建胶囊）→ 内容。页签版 showBack=false
-  /// 直接嵌在页签下；一页滚动版点进去 showBack=true。
+  /// 子页模板（唯一一份）：[返回链] → 内容区卡同壳
+  /// （卡头标题即分区名，折叠摘要为副标题）→ 分区头
+  /// （只留副标题+新建胶囊，不重复标题）→ 内容。
+  /// 页签版由 [_overviewContent] 把四页签放进同一壳，
+  /// 这里 showBack=false 只出壳内部分；一页滚动版
+  /// 点进去 showBack=true，返回链在壳上方。
   Widget _sectionTemplate(String page, {required bool showBack}) {
-    return Column(
+    final Widget body = Column(
       key: ValueKey<String>('strategy-section-template-$page'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (showBack) ...<Widget>[
-          _backLink(),
-          const SizedBox(height: AppSpacing.sm),
-        ],
         _sectionHeader(page),
         const SizedBox(height: AppSpacing.md),
         if (showBack) ...<Widget>[
@@ -1485,6 +1484,19 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.s18),
         ],
         ..._sectionContent(page),
+      ],
+    );
+    if (!showBack) return body;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _backLink(),
+        const SizedBox(height: AppSpacing.sm),
+        _contentCard(
+          title: context.tr(page),
+          summary: _sectionMeta(page).$1,
+          children: <Widget>[body],
+        ),
       ],
     );
   }
@@ -1596,46 +1608,40 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ];
       case StrategyLayout.tabs:
-        // 规则表保留内容卡本体：卡头直接是分区名+副标题，
-        // 等宽四页签在卡头下，规则表本体原样。
-        if (_strategyTab == '规则表') {
-          return <Widget>[
-            ..._sceneAndDraft(),
-            const SizedBox(height: AppSpacing.md),
-            _trafficFlowCard(),
-            const SizedBox(height: AppSpacing.md),
-            _contentCard(
-              title: context.pick('规则表', 'Rule table'),
-              summary: context.pick(
-                  '启用 ${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} 条 · 自上而下首中即停',
-                  '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} enabled · Top-down, first match wins'),
-              children: <Widget>[
-                _strategyTabs(),
-                const SizedBox(height: AppSpacing.lg),
-                _policyCardStream(),
-              ],
-            ),
-          ];
-        }
-        // 出口池 / 规则集 / 诊断去掉内容区大卡嵌套外壳：
-        // 只留等宽页签 + 子页头部（标题/副标题/新建）+ 列表，
-        // 与一页滚动版子页共用同一头部与列表组件。
+        // 四页签同壳：内容区卡卡头标题为当前页签、折叠
+        // 摘要为其副标题/条数，等宽四页签在卡头下，
+        // 分区头只留副标题+新建（不重复标题），本体原样。
+        final String tab = _strategyTab;
         return <Widget>[
           ..._sceneAndDraft(),
           const SizedBox(height: AppSpacing.md),
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.md),
-          _strategyTabs(),
-          const SizedBox(height: AppSpacing.lg),
-          _sectionTemplate(_strategyTab, showBack: false),
+          _contentCard(
+            title: tab == '规则表'
+                ? context.pick('规则表', 'Rule table')
+                : context.tr(tab),
+            summary: tab == '规则表'
+                ? context.pick(
+                    '启用 ${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} 条 · 自上而下首中即停',
+                    '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} enabled · Top-down, first match wins')
+                : _sectionMeta(tab).$1,
+            children: <Widget>[
+              _strategyTabs(),
+              const SizedBox(height: AppSpacing.lg),
+              if (tab == '规则表')
+                _policyCardStream()
+              else
+                _sectionTemplate(tab, showBack: false),
+            ],
+          ),
         ];
     }
   }
 
-  /// 内容区卡（策略页第三卡，仅规则表保留）：标准模板
-  /// 左信息（分区名 + 启用条数/首中即停摘要）右功能区
-  /// （调色板+展开），默认展开；页签版等宽四页签与规则表
-  /// 本体整宽在下面，[_policyCardStream] 一行不改。
+  /// 内容区卡（策略页第三卡，四页签/子页同壳）：标准
+  /// 模板标题左、调色板+展开右，折叠摘要为分区副标题/
+  /// 条数，默认展开；页签与分区本体整宽在下面。
   Widget _contentCard({
     required String title,
     required String summary,
@@ -1824,10 +1830,9 @@ class _StrategyPageState extends State<StrategyPage> {
         _ => ('', null, null),
       };
 
-  /// 子页头部本体：按卡头标准收小——标题（卡头字号）+
-  /// 一行副标题，右端同行小号蓝色描边「+新建」胶囊
-  /// （仅真有新建操作的分区），不与页签重复大标题。
-  /// 页签版直接用，一页滚动版子页在它上方再加返回链。
+  /// 分区头部本体：只留一行副标题 + 右端小号蓝色描边
+  /// 「+新建」胶囊（仅真有新建操作的分区）。标题已在
+  /// 内容区卡卡头（页签版与页签同名），这里不重复。
   Widget _sectionHeader(String page) {
     final (String subtitle, String? actionLabel, VoidCallback? onAction) =
         _sectionMeta(page);
@@ -1836,25 +1841,13 @@ class _StrategyPageState extends State<StrategyPage> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                context.tr(page),
-                maxLines: 1,
-                softWrap: false,
-                style: AppText.of(context).sectionTitle(),
-              ),
-              const SizedBox(height: AppSpacing.xxs),
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.of(context).caption(
-                  context.palette.textSecondary,
-                ),
-              ),
-            ],
+          child: Text(
+            subtitle,
+            softWrap: true,
+            overflow: TextOverflow.visible,
+            style: AppText.of(context).caption(
+              context.palette.textSecondary,
+            ),
           ),
         ),
         if (actionLabel != null && onAction != null)
@@ -2087,7 +2080,7 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// 当前场景区块卡（标准模板：左信息右功能区）。左边
   /// 场景名（+已修改徽标）/ 启用条数 / 兜底三字段摘要；
-  /// 功能区调色板+展开、主操作「切换场景」、⋯ 菜单
+  /// 功能区调色板+展开、主操作「切换场景」、「更多」菜单
   /// （复制为新模板/重命名/导出/导入/恢复内置原版）；
   /// 展开内容整宽在下：说明、四等分处置统计、QUIC 开关。
   /// 内置场景直接改并持久化，不自动复制；改过标「已修改」。
@@ -2194,7 +2187,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         );
 
-    // ⋯ 进功能区 moreAction，不进卡头、不藏展开区。
+    // 「更多」 进功能区 moreAction，不进卡头、不藏展开区。
     final Widget sceneMenu = SkyMoreActionsButton<String>(
       key: const ValueKey<String>('strategy-scene-menu'),
       tooltip: context.pick('场景操作', 'Scene actions'),
@@ -2873,7 +2866,7 @@ class _StrategyPageState extends State<StrategyPage> {
     // Standard template: left name (never truncated, no
     // sequence number) + badges/route summary, right
     // function column palette+expand -> enable switch ->
-    // drag handle (directly under the switch) -> ⋯ menu
+    // drag handle (directly under the switch) -> 「更多」 menu
     // (编辑规则 inside it). Expanded 匹配 / 出口 / 当前
     // fields span the full width below; the enable state
     // is said once, by the switch. Conditions live inside
@@ -2952,22 +2945,43 @@ class _StrategyPageState extends State<StrategyPage> {
                         opacity: policy.enabled ? 1 : 0.45,
                         child: AttributeBadgeRow(badges: badges),
                       ),
-                // Folded summary is the route line only
-                // (attributes are on the row above; expanded
-                // 信息 fields carry 匹配/出口/当前）, wraps in
-                // full — never an ellipsis hiding the exit.
+                // Rule field归属 行为 / 匹配 / 出口：行为在
+                // 属性行，折叠摘要说匹配 + 出口两行（直连/
+                // 拦截/DNS 的出口就是行为本身，不再重复
+                // 一行；有前置链时只说前置），整宽折行不
+                // 截断；展开后摘要隐藏，信息段接续同口径。
                 summaryWidget: expanded
                     ? null
                     : Opacity(
                         opacity: policy.enabled ? 1 : 0.45,
-                        child: Text(
-                          key: ValueKey<String>('policy-route-${policy.id}'),
-                          '→ $exitLabel$frontLabel',
-                          softWrap: true,
-                          overflow: TextOverflow.visible,
-                          style: AppText.of(context)
-                              .bodySmall(context.palette.textSecondary)
-                              .copyWith(fontSize: AppType.labelLarge),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              key:
+                                  ValueKey<String>('policy-match-${policy.id}'),
+                              '${context.pick('匹配', 'Match')} $matchLabel',
+                              softWrap: true,
+                              overflow: TextOverflow.visible,
+                              style: AppText.of(context)
+                                  .bodySmall(context.palette.textSecondary)
+                                  .copyWith(fontSize: AppType.labelLarge),
+                            ),
+                            if (isRoute || frontLabel.isNotEmpty)
+                              Text(
+                                key: ValueKey<String>(
+                                    'policy-route-${policy.id}'),
+                                isRoute
+                                    ? '→ $exitLabel$frontLabel'
+                                    : '→${frontLabel.replaceFirst(' · ', ' ')}',
+                                softWrap: true,
+                                overflow: TextOverflow.visible,
+                                style: AppText.of(context)
+                                    .bodySmall(context.palette.textSecondary)
+                                    .copyWith(fontSize: AppType.labelLarge),
+                              ),
+                          ],
                         ),
                       ),
                 palette: CardStyleEntryButton(
@@ -2980,8 +2994,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 onExpansionChanged: (bool e) => setState(() => e
                     ? _expandedPolicies.add(policy.id)
                     : _expandedPolicies.remove(policy.id)),
-                // 主开关进展开内容下方的开关层，拖拽在它
-                // 前面；底部条只剩 ⋯。
+                // 主开关进摘要下方的开关层（展开正下方），拖拽在它
+                // 前面；底部条只剩 「更多」。
                 mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
                   // Same column width as the drag handle
@@ -6436,16 +6450,20 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
-              Text(
-                enabled
-                    ? context.pick('参与测试', 'Included')
-                    : context.pick('不参与', 'Excluded'),
-                style: AppText.of(context).caption().copyWith(
-                      color: enabled
-                          ? context.palette.primarySolid
-                          : context.palette.textMuted,
-                      fontWeight: FontWeight.w600,
-                    ),
+              Flexible(
+                child: Text(
+                  enabled
+                      ? context.pick('参与测试', 'Included')
+                      : context.pick('不参与', 'Excluded'),
+                  textAlign: TextAlign.end,
+                  softWrap: true,
+                  style: AppText.of(context).caption().copyWith(
+                        color: enabled
+                            ? context.palette.primarySolid
+                            : context.palette.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
               ),
             ],
           ),

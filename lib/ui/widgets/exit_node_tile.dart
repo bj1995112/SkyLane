@@ -85,10 +85,10 @@ class RegionBadge extends StatelessWidget {
 
 /// One exit node row through the one [SkyCardTemplate]
 /// （定版 2027-01-01): left the region badge, full
-/// never-truncated name and at most four summary fields
-/// (region/city/source, tags, protocol + latency / jitter /
-/// loss, score); right rail the selected check as status
-/// control and the ⋯ detail entry (no ⓘ). Tappable for
+/// never-truncated name; node field归属 协议（属性行芯片）/
+/// 延迟 / 来源 / 当前（摘要三字段，当前只在选中时标）;
+/// bottom the selected check as status
+/// control and the 「更多」 detail entry (no ⓘ). Tappable for
 /// selection; long-press also opens the detail.
 class ExitNodeTile extends StatelessWidget {
   const ExitNodeTile({
@@ -97,18 +97,16 @@ class ExitNodeTile extends StatelessWidget {
     required this.selected,
     this.onTap,
     this.onDetailTap,
-    this.showScore = true,
   });
 
   final ExitNode node;
   final bool selected;
   final VoidCallback? onTap;
 
-  /// ⋯ detail entry (and long-press): opens the node detail
+  /// 「更多」 detail entry (and long-press): opens the node detail
   /// sheet without selecting, same contract as NodePickerRow.
   /// Hidden when null.
   final VoidCallback? onDetailTap;
-  final bool showScore;
 
   @override
   Widget build(BuildContext context) {
@@ -188,56 +186,31 @@ class ExitNodeTile extends StatelessWidget {
                 ],
               ),
               summary: <Widget>[
-                // Region / city / source wraps in full: it
-                // identifies the node, truncation could cut
-                // the source name off.
+                _metric(
+                  context,
+                  '延迟',
+                  node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
+                  'ms',
+                  context.palette.latencyColor(node.latencyMs),
+                ),
                 Text(
-                  node.city.isEmpty
-                      ? '${node.regionName} · ${node.sourceName}'
-                      : '${node.regionName} · ${node.city} · ${node.sourceName}',
+                  context.pick(
+                    '来源 ${node.sourceName.isEmpty ? '手动添加' : node.sourceName}',
+                    'Source ${node.sourceName.isEmpty ? 'Manual' : node.sourceName}',
+                  ),
                   style: AppText.of(context)
                       .bodySmall()
                       .copyWith(fontSize: AppType.bodyCompact),
                 ),
-                // Protocol + metrics: jitter / loss join only
-                // when the summary column is truly wide, so a
-                // phone-width card never squeezes the name.
-                LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints constraints) {
-                    final bool wide = constraints.maxWidth >= 420;
-                    return Wrap(
-                      spacing: AppSpacing.lg,
-                      runSpacing: AppSpacing.sm,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        _metric(
-                          context,
-                          '延迟',
-                          node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
-                          'ms',
-                          context.palette.latencyColor(node.latencyMs),
+                if (selected)
+                  Text(
+                    context.pick('当前', 'Current'),
+                    style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: AppType.bodyCompact,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.accent,
                         ),
-                        if (wide) ...<Widget>[
-                          _metric(
-                            context,
-                            '抖动',
-                            '${node.jitterMs}',
-                            'ms',
-                            context.palette.textSecondary,
-                          ),
-                          _metric(
-                            context,
-                            '丢包',
-                            node.lossPercent.toStringAsFixed(1),
-                            '%',
-                            context.palette.lossColor(node.lossPercent),
-                          ),
-                        ],
-                      ],
-                    );
-                  },
-                ),
-                if (showScore) _scoreBadge(context),
+                  ),
               ],
               statusControl: Icon(
                 selected ? Icons.check_circle : Icons.radio_button_unchecked,
@@ -287,35 +260,6 @@ class ExitNodeTile extends StatelessWidget {
               Text(unit, style: AppText.of(context).caption()),
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _scoreBadge(BuildContext context) {
-    final Color color = context.palette.scoreColor(node.score);
-    // Min width + horizontal padding: the badge grows with the
-    // score / text scale instead of FittedBox-shrinking both
-    // lines back to unreadable inside a fixed 46px box.
-    return Container(
-      constraints: const BoxConstraints(minWidth: 46),
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm, vertical: AppSpacing.s5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            '${node.score}',
-            textAlign: TextAlign.center,
-            style: AppText.of(context)
-                .mono(size: 15, color: color, weight: FontWeight.w700),
-          ),
-          Text('评分', style: AppText.of(context).caption(color)),
         ],
       ),
     );

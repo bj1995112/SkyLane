@@ -568,15 +568,15 @@ class SkyPrimaryButton extends StatelessWidget {
   }
 }
 
-/// 全站共用 ⋯ 圆钮：操作区里收纳全部操作的
-/// 唯一入口样式——surfaceMuted 圆底 + border 描边 +
-/// more_horiz。紧凑尺寸与卡片功能区槽高一致
-/// （[SkyCardTemplate.railSlotMaxHeight] 高、28 圆底），
-/// 竖列里不撑高卡片。两种用法二选一：
+/// 全站共用「更多」按钮（定版：写汉字，不用 ⋯ 图标）：
+/// 操作区里收纳其余操作的唯一入口样式——surfaceMuted
+/// 胶囊底 + border 描边 + 「更多」文字。高度与卡片
+/// 功能区槽高一致（[SkyCardTemplate.railSlotMaxHeight]），
+/// 不撑高卡片。两种用法二选一：
 ///  * 菜单式：传 [itemBuilder] + [onSelected]（PopupMenu）；
 ///  * 回调式：传 [onPressed]（调用方自己开菜单/抽屉）。
-/// [compact] 只给行内空间被挤压的条目行（节点行）：触控
-/// 宽收窄到 28dp，圆钮样式不变。
+/// [compact] 只给行内空间被挤压的条目行（节点行）：
+/// 横向内边距收窄，文字与样式不变。
 class SkyMoreActionsButton<T> extends StatelessWidget {
   const SkyMoreActionsButton({
     super.key,
@@ -599,24 +599,25 @@ class SkyMoreActionsButton<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final SkyPalette palette = context.palette;
-    final double width = compact ? 28 : SkyCardTemplate.railSlotMaxHeight;
-    final Widget circle = SizedBox(
-      width: width,
+    final Widget pill = Container(
       height: SkyCardTemplate.railSlotMaxHeight,
+      padding: EdgeInsets.symmetric(
+          horizontal: compact ? AppSpacing.sm : AppSpacing.s10),
+      decoration: BoxDecoration(
+        color: palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: palette.border),
+      ),
       child: Center(
-        child: Container(
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: palette.surfaceMuted,
-            shape: BoxShape.circle,
-            border: Border.all(color: palette.border),
-          ),
-          child: Icon(
-            Icons.more_horiz,
-            size: 18,
-            color: palette.textSecondary,
-          ),
+        widthFactor: 1,
+        child: Text(
+          context.pick('更多', 'More'),
+          maxLines: 1,
+          softWrap: false,
+          style: AppText.of(context).caption().copyWith(
+                fontWeight: FontWeight.w700,
+                color: palette.textSecondary,
+              ),
         ),
       ),
     );
@@ -624,11 +625,11 @@ class SkyMoreActionsButton<T> extends StatelessWidget {
       return PopupMenuButton<T>(
         tooltip: tooltip,
         padding: EdgeInsets.zero,
-        constraints: BoxConstraints(
-            minWidth: width, minHeight: SkyCardTemplate.railSlotMaxHeight),
+        constraints:
+            const BoxConstraints(minHeight: SkyCardTemplate.railSlotMaxHeight),
         onSelected: onSelected,
         itemBuilder: itemBuilder!,
-        child: circle,
+        child: pill,
       );
     }
     return Tooltip(
@@ -640,8 +641,8 @@ class SkyMoreActionsButton<T> extends StatelessWidget {
           color: AppColors.transparent,
           child: InkWell(
             onTap: onPressed,
-            customBorder: const CircleBorder(),
-            child: circle,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: pill,
           ),
         ),
       ),

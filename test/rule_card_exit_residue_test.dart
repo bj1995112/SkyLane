@@ -294,7 +294,7 @@ void main() {
   testWidgets(
       'collapsed card badge row under name with fallback '
       'label; expanded fields full width, operation segment '
-      'only ⋯ round button with 编辑规则 in menu', (WidgetTester tester) async {
+      'only written 更多 button with 编辑规则 in menu', (WidgetTester tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -324,7 +324,9 @@ void main() {
         greaterThan(tester.getBottomLeft(find.text('兜底').last).dy - 1));
     expect(find.text('编辑规则'), findsNothing);
     expect(find.text('编辑条件'), findsNothing);
-    expect(find.textContaining('匹配'), findsNothing);
+    // 规则字段归属：行为在属性行，折叠摘要说匹配+出口。
+    expect(find.byKey(const ValueKey<String>('policy-match-rule-a')),
+        findsOneWidget);
 
     await _tapVisible(tester, find.text('规则A').last);
     final Finder fields =
@@ -342,7 +344,7 @@ void main() {
     expect(find.text('兜底'), findsWidgets);
     expect(find.text('专属'), findsWidgets);
     expect(find.text('编辑条件'), findsNothing);
-    // Operation segment: only the shared ⋯ round button,
+    // Operation segment: only the shared written 更多 button,
     // no direct operation buttons; 编辑规则 is in the menu.
     expect(find.text('编辑规则'), findsNothing);
     final Finder actionsRow =
@@ -360,14 +362,15 @@ void main() {
       expect(
         find.descendant(of: actionsRow, matching: find.byType(t)),
         findsNothing,
-        reason: 'operation segment holds only the ⋯ button, no $t',
+        reason: 'operation segment holds only the 更多 button, no $t',
       );
     }
     final Finder actions =
         find.byKey(const ValueKey<String>('policy-actions-rule-a'));
-    // Shared ⋯ button is the compact slot size (32), centred
-    // in its bottom-bar cell.
-    expect(tester.getSize(actions), const Size(32, 32));
+    // Shared 更多 button is slot-height written text,
+    // centred in its bottom-bar cell.
+    expect(tester.getSize(actions).height, 32);
+    expect(find.text('更多'), findsWidgets);
     await _tapVisible(tester, actions);
     // Menu carries the original (only) bottom operation.
     final Finder editItem =
@@ -399,9 +402,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // Switch layer: drag → main switch on one row in
-    // equal halves （拖拽在主开关前）; ⋯ alone pinned to
-    // the bottom-right cell below the layer.
+    // Switch layer right-anchored three columns: drag
+    // immediately before the main switch (middle/right
+    // cells, not equal halves); 更多 alone in the
+    // bottom-right cell below, same column as the switch.
     final Finder moreFinder =
         find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
     expect(moreFinder, findsOneWidget);
@@ -413,7 +417,7 @@ void main() {
     expect(dragC.dy, closeTo(switchC.dy, 0.5));
     expect(switchC.dx, greaterThan(dragC.dx));
     expect(moreC.dy, greaterThan(switchC.dy));
-    expect(moreC.dx, greaterThan(switchC.dx));
+    expect(moreC.dx, closeTo(switchC.dx, 0.5));
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(

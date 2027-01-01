@@ -245,7 +245,7 @@ class PoolExpansionPanel extends StatefulWidget {
   /// (region groups have no engine pool to notify through).
   final ValueChanged<ExitGroup>? onGroupUpdated;
 
-  /// Node ⋯ / long-press menu (proxy page); hidden when null.
+  /// Node 「更多」 / long-press menu (proxy page); hidden when null.
   final ValueChanged<ExitNode>? onNodeMenu;
 
   /// Upstream （链式） node name shown on the protocol line.

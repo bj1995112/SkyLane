@@ -293,9 +293,15 @@ void main() {
       expect(controller.homeExitCollapsed, isTrue);
       expect(find.byKey(const ValueKey<String>('home-exit-collapsed-tiles')),
           findsOneWidget);
-      expect(find.text('出口池'), findsOneWidget);
-      expect(find.text('兜底池'), findsWidgets);
-      expect(find.text('成员'), findsOneWidget);
+      // Pool field归属 tiles: 类型 / 成员 / 模式 / 测速
+      // (scoped to the tiles: the bottom primary action
+      // is also labelled 测速).
+      final Finder tiles =
+          find.byKey(const ValueKey<String>('home-exit-collapsed-tiles'));
+      for (final String label in <String>['类型', '成员', '模式', '测速']) {
+        expect(find.descendant(of: tiles, matching: find.text(label)),
+            findsOneWidget);
+      }
 
       await openMenu(tester, HomeCards.network);
       await pick(tester, '信息小格');

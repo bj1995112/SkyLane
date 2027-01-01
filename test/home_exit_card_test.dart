@@ -330,7 +330,7 @@ void main() {
       find.textContaining('very-long-hostname-for-exit-card-layout'),
       findsNothing,
     );
-    expect(find.text('10 ms'), findsOneWidget);
+    expect(find.textContaining('当前延迟 10 ms'), findsOneWidget);
     expect(find.textContaining(longPool), findsOneWidget);
     expect(find.textContaining(longScene), findsNothing);
     expect(tester.takeException(), isNull);
@@ -344,7 +344,7 @@ void main() {
     );
     engine.setNodes(nodes);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('5 ms'), findsOneWidget);
+    expect(find.textContaining('当前延迟 5 ms'), findsOneWidget);
     expect(find.text('最快节点'), findsNothing);
     expect(find.text(longName), findsNothing);
 
@@ -563,7 +563,8 @@ void main() {
         inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
     expect(inRow('exit-route-pool-pool-stream', find.text('本池当前 日本 01')),
         findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
+    expect(
+        inRow('exit-route-pool-pool-stream', find.textContaining('当前延迟 60 ms')),
         findsOneWidget);
     expect(
       inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),

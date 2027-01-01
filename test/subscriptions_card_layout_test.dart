@@ -164,7 +164,10 @@ void main() {
     // second group may not be built yet in the lazy list).
     expect(find.textContaining('已排除 1'), findsWidgets);
     expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
-    expect(find.text('38 ms'), findsOneWidget);
+    // Pool summary is 当前/成员/测速； current latency
+    // lives in expanded 信息， not the folded summary.
+    expect(find.text('38 ms'), findsNothing);
+    expect(find.textContaining('测速'), findsWidgets);
 
     // Empty group and all-excluded group: no phantom current
     // node. Template cards are taller, so scroll the last
@@ -178,8 +181,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('1节点'), findsOneWidget);
     expect(find.textContaining('当前 无'), findsWidgets);
-    // No bare 延迟 无 repeating 当前 无： the fourth field is
-    // the probe timing instead (status stated once).
+    // No bare 延迟 无 repeating 当前 无 (status stated once).
     expect(find.text('无'), findsNothing);
     expect(find.textContaining('测速'), findsWidgets);
 
@@ -196,11 +198,14 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     // Shared pool expansion panel (same as 策略 → 出口池）:
-    // 编辑出口池 + 测速本池 capsules, no 更多 drawer, no delete
+    // 编辑出口池 + 测速本池 capsules, no delete
     // capsule (deleting lives only in the editor sheet).
     expect(find.text('编辑出口池'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
-    expect(find.text('更多'), findsNothing);
+    // Node rows carry the written 「更多」 button (定版:
+    // 汉字不用 ⋯); no 更多 drawer capsule.
+    expect(find.text('更多'), findsWidgets);
+    expect(find.byIcon(Icons.more_horiz), findsNothing);
     expect(find.text('删除出口池'), findsNothing);
     expect(find.text(_nodeName), findsWidgets);
     expect(find.text('香港高速专线 03 | BGP'), findsOneWidget);

@@ -72,7 +72,7 @@ Future<void> _pumpPoolCard(
 
 bool _exceeded(WidgetTester tester, String text) {
   final RenderParagraph paragraph =
-      tester.renderObject<RenderParagraph>(find.text(text).first);
+      tester.renderObject<RenderParagraph>(find.textContaining(text).first);
   return paragraph.didExceedMaxLines;
 }
 
@@ -87,9 +87,11 @@ void _expectCardElements(
 }) {
   expect(find.text(name), findsOneWidget);
   expect(find.text(modeLabel), findsOneWidget);
-  expect(find.text(latencyText), findsOneWidget);
+  // Latency rides the full-width 成员/测速 line as
+  // 当前延迟 X (no right-hand column), same as proxy.
+  expect(find.textContaining('当前延迟 $latencyText'), findsOneWidget);
   expect(find.byIcon(Icons.expand_more), findsOneWidget);
-  expect(find.text(detailLine), findsOneWidget);
+  expect(find.textContaining(detailLine), findsOneWidget);
   expect(tester.takeException(), isNull);
 }
 
@@ -97,7 +99,7 @@ void _expectCardElements(
 /// right edge, never ellipsized) whatever the badges do.
 void _expectLatencyIntact(WidgetTester tester, String latencyText) {
   final Rect card = tester.getRect(find.byType(PoolCardHeader));
-  final Rect latency = tester.getRect(find.text(latencyText));
+  final Rect latency = tester.getRect(find.textContaining('当前延迟 $latencyText'));
   expect(latency.right, lessThanOrEqualTo(card.right + 0.5));
   expect(latency.left, greaterThanOrEqualTo(card.left));
   expect(_exceeded(tester, latencyText), isFalse);
@@ -306,7 +308,7 @@ void main() {
     // The badges get their own row above the detail line
     // instead of squeezing it from the left.
     expect(
-      tester.getRect(find.text(detail)).top,
+      tester.getRect(find.textContaining(detail)).top,
       greaterThanOrEqualTo(tester.getRect(find.text('规则专属池')).bottom - 0.5),
     );
     _expectCardElements(
@@ -452,7 +454,7 @@ void main() {
     expect(single.badges.map((CardBadge b) => b.label), <String>['单一', '手动']);
     expect(single.currentLabel, '规则「流媒体」固定');
     expect(single.metaLine, '单一节点 · 不建池');
-    expect(single.timingLine, '');
+    expect(single.timingLine, '手动固定 · 不定期测速');
   });
 
   testWidgets(
