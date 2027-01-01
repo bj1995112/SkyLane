@@ -65,16 +65,15 @@ class AttributeBadgeRow extends StatelessWidget {
   }
 }
 
-/// Attribute badges for a pool/single card's expanded
-/// 信息 section under the standard template: the summary
-/// already states mode / current node / members / latency
-/// (and stays visible expanded), so 信息 carries only what
-/// the summary does not repeat — 兜底 / 未被使用 /
-/// 专属·共用条数 / 单一 badges, the probe timing and the
-/// detail line （规则生成来源 / 当前依据 / guidance). The
-/// mode badge is dropped here because the summary's 模式
-/// field already says it once. An honest empty line
-/// replaces a silently blank section.
+/// Expanded 信息 notes for a pool/single card under the
+/// standard template: the attribute badges （兜底 / 专属·
+/// 共用 / 模式 / 单一） now live on the template's
+/// attribute row under the title (folded and expanded),
+/// and the summary states 当前 / 成员 / 延迟（或测速）,
+/// so 信息 carries only what neither repeats — the probe
+/// timing and the detail line （规则生成来源 / 当前依据 /
+/// guidance). An honest empty line replaces a silently
+/// blank section.
 class PoolCardAttributeBadges extends StatelessWidget {
   const PoolCardAttributeBadges({
     super.key,
@@ -85,24 +84,20 @@ class PoolCardAttributeBadges extends StatelessWidget {
   final PoolCardFields fields;
 
   /// False when the folded summary already carries the
-  /// timing as its fourth field (no latency to show), so
-  /// expanded 信息 does not say it a second time.
+  /// timing as a field (no latency to show), so expanded
+  /// 信息 does not say it a second time.
   final bool showTiming;
 
   @override
   Widget build(BuildContext context) {
-    final List<CardBadge> badges = <CardBadge>[
-      for (final CardBadge badge in fields.badges)
-        if (badge.label != fields.modeLabel) badge,
-    ];
     final List<String> notes = <String>[
       if (showTiming && fields.timingLine.isNotEmpty) '测速 ${fields.timingLine}',
       if (fields.detailLine.isNotEmpty) fields.detailLine,
     ];
-    if (badges.isEmpty && notes.isEmpty) {
+    if (notes.isEmpty) {
       return Text(
-        context.pick('无额外属性，模式与当前节点见上方摘要。',
-            'No extra attributes; mode and current node are in the summary above.'),
+        context.pick('无额外信息，属性见标题下属性行，当前节点见上方摘要。',
+            'No extra info; attributes are under the title, current node in the summary above.'),
         style: AppText.of(context).caption(),
       );
     }
@@ -110,10 +105,8 @@ class PoolCardAttributeBadges extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        if (badges.isNotEmpty) AttributeBadgeRow(badges: badges),
         for (final String note in notes) ...<Widget>[
-          if (badges.isNotEmpty || note != notes.first)
-            const SizedBox(height: AppSpacing.xs),
+          if (note != notes.first) const SizedBox(height: AppSpacing.xs),
           Text(note, style: AppText.of(context).caption()),
         ],
       ],

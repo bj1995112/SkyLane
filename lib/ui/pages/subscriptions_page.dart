@@ -3259,6 +3259,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final bool badgeOrCustom = style != null &&
         (style.infoStyle == CardInfoStyle.badge ||
             style.infoStyle == CardInfoStyle.custom);
+    // 属性行（标题下）：含策略 / 代理拉取 / 格式芯片，
+    // 摘要不再重复属性与格式，只留节点 / 更新。
     final Widget attributeChips = Wrap(
       spacing: AppSpacing.s6,
       runSpacing: AppSpacing.s6,
@@ -3269,11 +3271,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         if (source.id != 'manual' &&
             widget.controller.metaOf(source.id).fetchViaProxy)
           const TagChip(label: '代理拉取', color: AppColors.accent),
+        TagChip(label: source.formatLabel, color: AppColors.accentBlue),
       ],
     );
-    final bool hasAttributes = source.containsStrategy ||
-        (source.id != 'manual' &&
-            widget.controller.metaOf(source.id).fetchViaProxy);
     return Opacity(
       opacity: source.enabled ? 1 : 0.55,
       child: ProxyStandardCard(
@@ -3342,19 +3342,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             ),
           ],
         ),
+        attributeRow: attributeChips,
         summaryFields: <ProxySummaryField>[
-          ProxySummaryField(
-            label: '属性',
-            child: hasAttributes
-                ? attributeChips
-                : Text(context.pick('常规', 'Standard'),
-                    style: AppText.of(context).bodySmall()),
-          ),
-          ProxySummaryField(
-            label: '格式',
-            child:
-                TagChip(label: source.formatLabel, color: AppColors.accentBlue),
-          ),
           ProxySummaryField(
             label: '节点',
             child: _countCapsule(source.nodeCount),
@@ -3388,7 +3377,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 摘要已说属性/格式/节点/更新且展开保留，信息段只
+        // 属性行已说含策略/代理拉取/格式、摘要说节点/更新
+        // 且展开保留，信息段只
         // 留摘要没说的主机（长主机独占一行，不挤芯片）。
         info: source.host.isEmpty
             ? Text(
@@ -4459,7 +4449,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// Folded summary for an exit card （池 / 单一）: at most
   /// four real fields from the one [PoolCardFields] set —
-  /// 模式 / 当前 / 成员 / 延迟（无延迟时测速） — each stating
+  /// 当前 / 成员 / 延迟（无延迟时测速）; 模式与专属·共用
+  /// 等属性在标题下属性行，摘要不重复 — each stating
   /// one fact once. The 当前 label already names the field,
   /// so the value drops its 本池当前 prefix （当前 本池当前 无
   /// said it twice); 成员 is members only, never packed
@@ -4476,10 +4467,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final bool hasLatency =
         latency.isNotEmpty && latency != '无' && latency != '—';
     return <ProxySummaryField>[
-      ProxySummaryField(
-        label: '模式',
-        child: TagChip(label: fields.modeLabel, color: fields.modeColor),
-      ),
       ProxySummaryField(label: '当前', value: current),
       ProxySummaryField(label: '成员', value: fields.metaLine),
       if (showsTiming)
@@ -4553,6 +4540,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onToggle: () => _toggleCard(ProxyCardKind.single, policy.id),
         sectionKeyPrefix: 'proxy-section-single-${policy.id}',
         summaryFieldKeyPrefix: 'proxy-summary-single-${policy.id}',
+        attributeRow: AttributeBadgeRow(badges: fields.badges),
         summaryFields: _exitSummaryFields(fields),
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速',
@@ -4564,8 +4552,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             scopeLabel: '全部节点',
           ),
         ),
-        // 摘要已说模式/当前/成员/延迟且展开保留，信息段只
-        // 留摘要没重复的属性徽标（单一）与测速/详情。
+        // 属性（单一/手动）在标题下属性行，摘要说当前/
+        // 成员/延迟且展开保留，信息段只留测速/详情。
         info: PoolCardAttributeBadges(
           fields: fields,
           showTiming: !_exitSummaryShowsTiming(fields),
@@ -4769,6 +4757,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onToggle: () => _toggleCard(ProxyCardKind.pool, group.id),
         sectionKeyPrefix: 'proxy-section-pool-${group.id}',
         summaryFieldKeyPrefix: 'proxy-summary-pool-${group.id}',
+        attributeRow: AttributeBadgeRow(badges: fields.badges),
         summaryFields: _exitSummaryFields(fields),
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速',
@@ -4781,9 +4770,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             poolId: _isPoolGroup(group.id) ? group.id : null,
           ),
         ),
-        // 摘要已说模式/当前/成员/延迟（或测速）且展开保留，
-        // 信息段只留摘要没重复的徽标（兜底/专属·共用等）
-        // 与测速/详情，状态只说一次。
+        // 属性（兜底/专属·共用/模式）在标题下属性行，
+        // 摘要说当前/成员/延迟（或测速）且展开保留，
+        // 信息段只留测速/详情，状态只说一次。
         info: PoolCardAttributeBadges(
           fields: fields,
           showTiming: !_exitSummaryShowsTiming(fields),

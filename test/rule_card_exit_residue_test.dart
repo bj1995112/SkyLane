@@ -400,8 +400,8 @@ void main() {
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
     // Switch layer: drag → main switch on one row in
-    // equal halves （拖拽在主开关前）; ⋯ alone centred in
-    // the bottom bar below the layer.
+    // equal halves （拖拽在主开关前）; ⋯ alone pinned to
+    // the bottom-right cell below the layer.
     final Finder moreFinder =
         find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
     expect(moreFinder, findsOneWidget);
@@ -413,7 +413,7 @@ void main() {
     expect(dragC.dy, closeTo(switchC.dy, 0.5));
     expect(switchC.dx, greaterThan(dragC.dx));
     expect(moreC.dy, greaterThan(switchC.dy));
-    expect(moreC.dx, closeTo((dragC.dx + switchC.dx) / 2, 0.5));
+    expect(moreC.dx, greaterThan(switchC.dx));
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(

@@ -5,30 +5,32 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import 'card_style.dart';
 
-/// SkyLane 卡片标准模板（F 版定版 2027-01-01，
-/// 2027-01-01 晚规矩更新：三列换行 + 开关层）。
+/// SkyLane 卡片标准模板（定版 2027-01-01，
+/// 2027-01-01 晚规矩更新：属性行 + 右锚操作）。
 ///
-/// 一种模板：标题行只留标题 + 调色板 + 展开/收起
-/// （展开胶囊保留文字），摘要整宽在标题下面，
-/// 展开内容整宽在摘要下面。展开内容下面是中间
-/// 开关层（有主开关/其余开关时才渲染）：收藏、
-/// 拖拽、状态指示都在主开关前面，其余开关跟在
-/// 主开关后面；没有开关的卡，收藏/拖拽/状态
-/// 不单独占一层，仍进底部操作条。底部操作条
-/// 始终在卡底：主操作、附加操作、移出、⋯
-/// 顺序固定。开关层与操作条同一排版规矩：
-/// 一排最多三个等宽格排满，溢出继续右往左
-/// 下一排（蛇形续排，第三排再左往右），末排
-/// 不满留空格不拉宽；溢出不进 ⋯ 更多菜单。
-/// 三个以内少则均分整宽；一层什么都没有时
-/// 不渲染、不占位。全站卡片都套这一模板。
-/// 摘要最多四字段，状态只说一次，名称不截断
-/// （标题行给标题留出调色板/展开之外的全部宽度，
-/// 长标题换行，不挤控件也不被控件挤没）。
-/// 标题与调色板/展开的间距 [gap] 可拖动调节，
-/// 高度自适应不裁切。
+/// 一种模板，自上而下：标题行只留标题 + 调色板 +
+/// 展开/收起（展开胶囊保留文字）；标题下属性行
+/// （徽标/芯片等属性，没有属性的卡不渲染、不占位）；
+/// 摘要整宽在属性行下面，最多四字段、去重、状态
+/// 只说一次；展开内容整宽在摘要下面。展开内容
+/// 下面是中间开关层（有主开关/其余开关时才渲染）：
+/// 收藏、拖拽、状态指示都在主开关前面，其余开关
+/// 跟在主开关后面；中间层每排最多三个，排满后
+/// 其余开关右往左续排下一排。没有开关的卡不设
+/// 中间层，收藏/状态/拖拽进底部操作，从展开
+/// 胶囊正下方的右侧起按使用频率右往左排。
+/// 底部操作固定三列等宽格、右往左排、每排三个
+/// 排满续下一排（仍右往左），溢出不进 ⋯ 更多
+/// 菜单；⋯ 钉在最右下格，其余操作按频率
+/// （主操作 → 附加操作 → 收藏 → 状态 → 拖拽 →
+/// 移出）填其余格，末排不满留空格不拉宽。
+/// 一层什么都没有时不渲染、不占位。全站卡片都
+/// 套这一模板。名称不截断（标题行给标题留出
+/// 调色板/展开之外的全部宽度，长标题换行，不挤
+/// 控件也不被控件挤没）。标题与调色板/展开的
+/// 间距 [gap] 可拖动调节，高度自适应不裁切。
 ///
-/// 紧凑化：操作条每槽高度上限 [railSlotMaxHeight]
+/// 紧凑化：操作槽高度上限 [railSlotMaxHeight]
 /// （随系统字号放大），展开胶囊 [expandCapsuleHeight]
 /// 高；调用方传进来的 44 高星标/开关/把手/⋯ 在槽内
 /// 收紧，图标与文字本身不裁。槽内内容居中，宽于
@@ -58,8 +60,9 @@ class SkyCardTemplate extends StatelessWidget {
   /// 之间的竖间距；无操作时连条带间距一起不占位。
   static const double actionBarTopGap = AppSpacing.sm;
 
-  /// 开关层与底部操作条每排最多几个等宽格；溢出
-  /// 右往左续排下一行，不进 ⋯ 更多菜单。
+  /// 开关层与底部操作条每排最多几个等宽格；底部
+  /// 固定三列右往左排、排满续下一排，溢出不进
+  /// ⋯ 更多菜单，⋯ 钉最右下格。
   static const int maxPerRow = 3;
 
   /// 同一层内排与排之间的竖间距。
@@ -79,6 +82,7 @@ class SkyCardTemplate extends StatelessWidget {
   const SkyCardTemplate({
     super.key,
     required this.title,
+    this.attributeRow,
     this.summary = const <Widget>[],
     this.leading,
     this.titleWidget,
@@ -105,7 +109,14 @@ class SkyCardTemplate extends StatelessWidget {
   /// 渲染标题行（名称+徽标等真实字段），[title] 仍作语义名。
   final String title;
 
-  /// 摘要字段，最多四个，状态只说一次；标题下面整宽一行。
+  /// 属性行：标题正下方的徽标/芯片行（处置/模式/
+  /// 专属·共用/格式/标签等属性），整宽；没有属性
+  /// 的卡传 null，不渲染、不占位。属性只在这里说
+  /// 一次，摘要与展开内容不再重复同一属性。
+  final Widget? attributeRow;
+
+  /// 摘要字段，最多四个、去重，状态只说一次；
+  /// 属性行下面整宽一行。
   final List<Widget> summary;
 
   /// 标题前的身份件（图标块 / 地区块等），在标题行内，
@@ -129,7 +140,7 @@ class SkyCardTemplate extends StatelessWidget {
   final ValueChanged<bool>? onExpansionChanged;
 
   /// 收藏（星标）。有开关层时排在主开关前面；
-  /// 没有开关时进底部操作条第一槽。
+  /// 没有开关时进底部操作，按频率右往左排。
   final Widget? favoriteAction;
 
   /// 状态指示（选中勾/已指定等，不是开关）。
@@ -141,23 +152,25 @@ class SkyCardTemplate extends StatelessWidget {
   /// 没有开关时进底部操作条。
   final Widget? dragHandle;
 
-  /// 主开关：展开内容下方的中间开关层主位，
-  /// 收藏/拖拽/状态都在它前面。
+  /// 主开关：展开内容下方的中间层主位，收藏/
+  /// 拖拽/状态都在它前面。
   final Widget? mainSwitch;
 
-  /// 其余开关：跟在主开关后面，开关层每排最多
-  /// 三个、溢出右往左往下排。
+  /// 其余开关：跟在主开关后面，中间层每排最多
+  /// 三个、排满后其余右往左往下排。
   final List<Widget> switches;
 
-  /// 底部操作条主操作。多操作卡的其余操作放
-  /// [extraActions] 往下排，不进 ⋯ 更多菜单。
+  /// 底部主操作：频率最高，排在底部最右上格
+  /// （展开胶囊正下方）。多操作卡的其余操作放
+  /// [extraActions] 右往左往下排，不进 ⋯。
   final Widget? primaryAction;
 
-  /// 底部附加操作：跟在主操作后面、移出/⋯ 前面，
-  /// 每排最多三个、溢出右往左往下排。
+  /// 底部附加操作：按频率跟在主操作后面右往左
+  /// 排，每排三个排满续下一排，不进 ⋯。
   final List<Widget> extraActions;
 
-  /// 底部操作条末尾：移出（文字）与 ⋯，各占一槽等宽。
+  /// 移出（文字）按频率排在底部操作末尾；⋯ 钉在
+  /// 最右下格，不随其余操作流动。
   final Widget? removeAction;
   final Widget? moreAction;
 
@@ -257,12 +270,14 @@ class SkyCardTemplate extends StatelessWidget {
     // 中间开关层 only exists when the card really has a
     // switch: 收藏 → 拖拽 → 状态 → 主开关 → 其余开关，
     // below the expanded content, above the bottom bar.
-    // Without a switch, 收藏/拖拽/状态 stay in the bottom
-    // bar instead of taking a layer of their own, so
+    // Without a switch, 收藏/状态/拖拽 join the bottom
+    // actions instead of taking a layer of their own, so
     // switch-less cards (nodes, home cards) keep their
-    // height. Bottom bar order: （收藏 → 状态 → 拖拽 when
-    // there is no switch layer) → 主操作 → 附加操作 →
-    // 移出 → ⋯. Absent slots take no space.
+    // height; they排布 from the right side under the expand
+    // capsule by frequency, like every bottom action:
+    // 主操作 → 附加操作 → 收藏 → 状态 → 拖拽 → 移出，
+    // with ⋯ pinned to the bottom-right cell. Absent
+    // slots take no space.
     final bool hasSwitchLayer = mainSwitch != null || switches.isNotEmpty;
     final List<Widget> switchItems = <Widget>[
       if (hasSwitchLayer && favoriteAction != null) favoriteAction!,
@@ -272,59 +287,90 @@ class SkyCardTemplate extends StatelessWidget {
       ...switches,
     ];
     final List<Widget> actions = <Widget>[
+      if (primaryAction != null) primaryAction!,
+      ...extraActions,
       if (!hasSwitchLayer && favoriteAction != null) favoriteAction!,
       if (!hasSwitchLayer && statusControl != null) statusControl!,
       if (!hasSwitchLayer && dragHandle != null) dragHandle!,
-      if (primaryAction != null) primaryAction!,
-      ...extraActions,
       if (removeAction != null) removeAction!,
-      if (moreAction != null) moreAction!,
     ];
-    // One layer （开关层 or 操作条）: at most [maxPerRow]
-    // equal cells per row. Three or fewer split the full
-    // width evenly (the old bar geometry); more than
-    // three use a fixed three-column grid and overflow
-    // continues right-to-left on the next row (snake:
-    // row 1 L→R, row 2 R→L, row 3 L→R …), a short last
-    // row leaving its empty cells blank instead of
-    // stretching. Overflow never collapses into ⋯.
-    Widget layer(Key key, List<Widget> items) {
-      Widget cell(Widget? item) => Expanded(
-            child: item == null
-                ? const SizedBox.shrink()
-                : Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: capSlot(item),
-                    ),
+    Widget cell(Widget? item) => Expanded(
+          child: item == null
+              ? const SizedBox.shrink()
+              : Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: capSlot(item),
                   ),
-          );
-      if (items.length <= maxPerRow) {
-        return Row(
+                ),
+        );
+    Widget grid(Key key, List<List<Widget?>> rows) => Column(
           key: key,
-          children: <Widget>[for (final Widget item in items) cell(item)],
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (int r = 0; r < rows.length; r++) ...<Widget>[
+              if (r > 0) const SizedBox(height: layerRowGap),
+              Row(
+                children: <Widget>[
+                  for (final Widget? item in rows[r]) cell(item)
+                ],
+              ),
+            ],
+          ],
+        );
+    // Switch layer: three or fewer split the full width
+    // evenly （收藏/拖拽在主开关左边）; more than three use
+    // a fixed three-column grid — first row left-to-right
+    // so 收藏/拖拽 stay literally before the main switch,
+    // overflow rows continue right-to-left downwards.
+    Widget switchLayer() {
+      if (switchItems.length <= maxPerRow) {
+        return Row(
+          key: const ValueKey<String>('sky-card-switch-layer'),
+          children: <Widget>[for (final Widget item in switchItems) cell(item)],
         );
       }
-      final List<Widget> rows = <Widget>[];
+      final List<List<Widget?>> rows = <List<Widget?>>[];
       for (int start = 0, row = 0;
-          start < items.length;
+          start < switchItems.length;
           start += maxPerRow, row++) {
         final List<Widget?> visual = List<Widget?>.filled(maxPerRow, null);
-        for (int i = 0; i < maxPerRow && start + i < items.length; i++) {
-          // Odd rows run right-to-left: the first overflow
-          // item lands under the last cell of the row above.
-          visual[row.isEven ? i : maxPerRow - 1 - i] = items[start + i];
+        for (int i = 0; i < maxPerRow && start + i < switchItems.length; i++) {
+          visual[row == 0 ? i : maxPerRow - 1 - i] = switchItems[start + i];
         }
-        if (row > 0) rows.add(const SizedBox(height: layerRowGap));
-        rows.add(Row(
-          children: <Widget>[for (final Widget? item in visual) cell(item)],
-        ));
+        rows.add(visual);
       }
-      return Column(
-        key: key,
-        mainAxisSize: MainAxisSize.min,
-        children: rows,
-      );
+      return grid(const ValueKey<String>('sky-card-switch-layer'), rows);
+    }
+
+    // Bottom actions: a fixed three-column grid filled
+    // right-to-left, top row first （从展开右侧按频率排）,
+    // a full row continuing right-to-left on the next row
+    // down; overflow never collapses into ⋯. The ⋯ entry
+    // is pinned to the bottom-right cell and the other
+    // actions fill the remaining cells in frequency order,
+    // so 移出 lands beside ⋯ whenever the last row has
+    // room for it. A short last row leaves its empty cells
+    // blank instead of stretching; one lone action sits in
+    // the right cell under the expand capsule.
+    Widget actionBar() {
+      final int total = actions.length + (moreAction == null ? 0 : 1);
+      final int rowCount = (total + maxPerRow - 1) ~/ maxPerRow;
+      final List<List<Widget?>> rows = <List<Widget?>>[
+        for (int r = 0; r < rowCount; r++)
+          List<Widget?>.filled(maxPerRow, null),
+      ];
+      if (moreAction != null) {
+        rows[rowCount - 1][maxPerRow - 1] = moreAction;
+      }
+      int next = 0;
+      for (int r = 0; r < rowCount && next < actions.length; r++) {
+        for (int c = maxPerRow - 1; c >= 0 && next < actions.length; c--) {
+          if (rows[r][c] != null) continue; // the pinned ⋯ cell
+          rows[r][c] = actions[next++];
+        }
+      }
+      return grid(const ValueKey<String>('sky-card-action-bar'), rows);
     }
 
     return Column(
@@ -347,8 +393,17 @@ class SkyCardTemplate extends StatelessWidget {
                   ],
                 ),
         ),
-        if (summaryContent != null) ...<Widget>[
+        if (attributeRow != null) ...<Widget>[
           const SizedBox(height: AppSpacing.s6),
+          SizedBox(
+            key: const ValueKey<String>('sky-card-attribute-row'),
+            width: double.infinity,
+            child: attributeRow,
+          ),
+        ],
+        if (summaryContent != null) ...<Widget>[
+          SizedBox(
+              height: attributeRow == null ? AppSpacing.s6 : AppSpacing.xs),
           SizedBox(width: double.infinity, child: summaryContent),
         ],
         if (child != null && isExpanded) ...<Widget>[
@@ -359,12 +414,12 @@ class SkyCardTemplate extends StatelessWidget {
         // summary when folded); no switches, no layer.
         if (switchItems.isNotEmpty) ...<Widget>[
           const SizedBox(height: actionBarTopGap),
-          layer(const ValueKey<String>('sky-card-switch-layer'), switchItems),
+          switchLayer(),
         ],
         // No actions, no bar and no gap: nothing placeholders.
-        if (actions.isNotEmpty) ...<Widget>[
+        if (actions.isNotEmpty || moreAction != null) ...<Widget>[
           const SizedBox(height: actionBarTopGap),
-          layer(const ValueKey<String>('sky-card-action-bar'), actions),
+          actionBar(),
         ],
       ],
     );

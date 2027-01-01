@@ -2132,39 +2132,36 @@ class _StrategyPageState extends State<StrategyPage> {
       ),
       child: Text(context.tr('切换场景')),
     );
-    // 左边摘要：场景名+已修改 / 启用条数 / 兜底，名称不截断。
+    // 属性行：已修改芯片（未修改不占位）；摘要：场景名 /
+    // 启用条数 / 兜底，名称不截断，属性不重复。
+    final Widget? attributeRow = !modified
+        ? null
+        : Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+              decoration: BoxDecoration(
+                color: context.palette.warning.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              child: Text(
+                context.pick('已修改', 'Modified'),
+                style: TextStyle(
+                    color: context.palette.warning,
+                    fontSize: AppType.label,
+                    fontWeight: FontWeight.w700),
+              ),
+            ),
+          );
     final Widget summary = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            Text(
-              _profile.name,
-              softWrap: true,
-              style: AppText.of(context)
-                  .body()
-                  .copyWith(fontWeight: FontWeight.w800),
-            ),
-            if (modified)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: context.palette.warning.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-                child: Text(
-                  context.pick('已修改', 'Modified'),
-                  style: TextStyle(
-                      color: context.palette.warning,
-                      fontSize: AppType.label,
-                      fontWeight: FontWeight.w700),
-                ),
-              ),
-          ],
+        Text(
+          _profile.name,
+          softWrap: true,
+          style:
+              AppText.of(context).body().copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: AppSpacing.xxs),
         Text(
@@ -2309,6 +2306,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final Widget template = SkyCardTemplate(
       title: context.pick('当前场景', 'Current scene'),
       foldKey: const ValueKey<String>('strategy-scene-fold'),
+      attributeRow: attributeRow,
       summaryWidget: summary,
       palette: style == null
           ? null
@@ -2847,9 +2845,10 @@ class _StrategyPageState extends State<StrategyPage> {
       FlowActionType.block || FlowActionType.reject => AppColors.catRed,
       FlowActionType.dns => AppColors.catAmber,
     };
-    // Summary badges under the name: 兜底 → 处置 → 属性
-    // (<=3, plus the route line = four summary fields max;
-    // pool mode lives on the pool card / expanded fields).
+    // Attribute badges on the attribute row under the
+    // title: 兜底 → 处置 → 属性 (<=3); the summary below
+    // is the route line only, so nothing is said twice
+    // (pool mode lives on the pool card / expanded fields).
     final List<CardBadge> badges = <CardBadge>[
       if (catchAll || isDefaultExit)
         CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
@@ -2947,18 +2946,21 @@ class _StrategyPageState extends State<StrategyPage> {
                         fontSize: AppType.title, fontWeight: FontWeight.w700),
                   ),
                 ),
-                summaryWidget: Opacity(
-                  opacity: policy.enabled ? 1 : 0.45,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      if (badges.isNotEmpty) AttributeBadgeRow(badges: badges),
-                      if (!expanded) ...<Widget>[
-                        if (badges.isNotEmpty)
-                          const SizedBox(height: AppSpacing.xs),
-                        // Folded route wraps in full — never an
-                        // ellipsis hiding the exit.
-                        Text(
+                attributeRow: badges.isEmpty
+                    ? null
+                    : Opacity(
+                        opacity: policy.enabled ? 1 : 0.45,
+                        child: AttributeBadgeRow(badges: badges),
+                      ),
+                // Folded summary is the route line only
+                // (attributes are on the row above; expanded
+                // 信息 fields carry 匹配/出口/当前）, wraps in
+                // full — never an ellipsis hiding the exit.
+                summaryWidget: expanded
+                    ? null
+                    : Opacity(
+                        opacity: policy.enabled ? 1 : 0.45,
+                        child: Text(
                           key: ValueKey<String>('policy-route-${policy.id}'),
                           '→ $exitLabel$frontLabel',
                           softWrap: true,
@@ -2967,10 +2969,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               .bodySmall(context.palette.textSecondary)
                               .copyWith(fontSize: AppType.labelLarge),
                         ),
-                      ],
-                    ],
-                  ),
-                ),
+                      ),
                 palette: CardStyleEntryButton(
                   slotId: 'policy.${policy.id}',
                   slotLabel: policy.name,

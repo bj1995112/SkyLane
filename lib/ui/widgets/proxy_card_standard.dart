@@ -162,7 +162,9 @@ class ProxyCardPrimaryAction {
   final bool busy;
 }
 
-/// Summary fields as template summary widgets: at most
+/// Summary fields as template summary widgets: deduped
+/// by label (first occurrence wins — 摘要去重，同一事实
+/// 只说一次）, then at most
 /// [ProxyCardStandard.maxSummaryFields], each keyed
 /// `$keyPrefix-<label>` so finders keep working. A field
 /// with a [ProxySummaryField.child] renders that child
@@ -173,9 +175,14 @@ List<Widget> proxySummaryFieldWidgets(
   List<ProxySummaryField> fields, {
   String keyPrefix = 'proxy-summary-field',
 }) {
+  final Set<String> seen = <String>{};
+  final List<ProxySummaryField> deduped = <ProxySummaryField>[
+    for (final ProxySummaryField field in fields)
+      if (seen.add(field.label)) field,
+  ];
   return <Widget>[
     for (final ProxySummaryField field
-        in fields.take(ProxyCardStandard.maxSummaryFields))
+        in deduped.take(ProxyCardStandard.maxSummaryFields))
       KeyedSubtree(
         key: ValueKey<String>('$keyPrefix-${field.label}'),
         child: field.child ??
@@ -306,6 +313,7 @@ class ProxyStandardCardHeader extends StatelessWidget {
     required this.onToggle,
     this.leading,
     this.trailing,
+    this.attributeRow,
     this.summaryFields = const <ProxySummaryField>[],
     this.primaryAction,
     this.favoriteAction,
@@ -330,6 +338,9 @@ class ProxyStandardCardHeader extends StatelessWidget {
   /// Palette entry for the rail's first slot; the template
   /// adds the fold capsule beside it.
   final Widget? trailing;
+
+  /// 属性行（标题下徽标行），透传模板；无属性传 null。
+  final Widget? attributeRow;
   final List<ProxySummaryField> summaryFields;
   final ProxyCardPrimaryAction? primaryAction;
   final Widget? favoriteAction;
@@ -353,6 +364,7 @@ class ProxyStandardCardHeader extends StatelessWidget {
       title: title,
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
+      attributeRow: attributeRow,
       summary: proxySummaryFieldWidgets(
         context,
         summaryFields,
@@ -565,6 +577,7 @@ class ProxyStandardCard extends StatelessWidget {
     required this.actions,
     this.primaryAction,
     this.leading,
+    this.attributeRow,
     this.headerExtra,
     this.favoriteAction,
     this.statusControl,
@@ -592,6 +605,10 @@ class ProxyStandardCard extends StatelessWidget {
   final VoidCallback onToggle;
   final List<ProxySummaryField> summaryFields;
   final ProxyCardPrimaryAction? primaryAction;
+
+  /// 属性行：标题正下方的徽标行（模式/专属·共用/
+  /// 格式等），透传模板；摘要不再重复这些属性。
+  final Widget? attributeRow;
   final Widget info;
   final Widget content;
   final Widget actions;
@@ -650,6 +667,7 @@ class ProxyStandardCard extends StatelessWidget {
       title: title,
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
+      attributeRow: attributeRow,
       summary: proxySummaryFieldWidgets(
         context,
         summaryFields,

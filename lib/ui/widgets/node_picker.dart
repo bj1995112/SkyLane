@@ -426,8 +426,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
     bool shows(CardInfoField field) =>
         style == null || style.fields.contains(field);
 
-    // Summary field one: status chips （收藏作用域 / 跳序 /
-    // 其他池当前 / 信息·不支持）.
+    // Attribute-row chips under the title （收藏作用域 /
+    // 跳序 / 其他池当前 / 信息·不支持）; the summary below
+    // keeps protocol / latency only, nothing said twice.
     final List<Widget> chips = <Widget>[
       if (!node.isInfo &&
           favoriteScope != null &&
@@ -496,11 +497,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
         !node.isUnsupported &&
         style.infoStyle != CardInfoStyle.detailed;
 
-    // Bottom bar slots: favorite star first （收藏槽）,
-    // then status = selected check + entrance control
-    // （手动单选）; nothing when none apply. No main
-    // switch on a node card, so no switch layer — the
-    // star stays in the bottom bar beside ⋯.
+    // Bottom slots by frequency, right-to-left from
+    // under the expand capsule: favorite star, then
+    // status = selected check + entrance control
+    // （手动单选）, ⋯ pinned bottom-right. No main switch
+    // on a node card, so no switch layer.
     final List<Widget> statusControls = <Widget>[
       if (selected && node.isSelectableExit)
         const Icon(
@@ -599,14 +600,15 @@ class _NodePickerRowState extends State<NodePickerRow> {
                     const SizedBox(width: AppSpacing.iconTile),
                 ],
               ),
+              attributeRow: chips.isEmpty
+                  ? null
+                  : Wrap(
+                      spacing: AppSpacing.s6,
+                      runSpacing: AppSpacing.xs,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: chips,
+                    ),
               summary: <Widget>[
-                if (chips.isNotEmpty)
-                  Wrap(
-                    spacing: AppSpacing.s6,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: chips,
-                  ),
                 if (showProtocolText)
                   Text(
                     node.isInfo

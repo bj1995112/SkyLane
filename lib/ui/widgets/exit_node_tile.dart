@@ -164,6 +164,29 @@ class ExitNodeTile extends StatelessWidget {
                 ],
               ),
               leading: RegionBadge(code: node.regionCode),
+              // Attribute row under the title: 信息 / 标签 /
+              // 协议芯片； summary keeps region/source,
+              // metrics and score only — nothing twice.
+              attributeRow: Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                children: <Widget>[
+                  if (node.isInfo)
+                    TagChip(
+                      label: '信息',
+                      color: context.palette.warning,
+                    ),
+                  ...node.tags.map(
+                    (String tag) => TagChip(
+                      label: tag,
+                      color: tag == '疑似重复'
+                          ? context.palette.warning
+                          : AppColors.neutral,
+                    ),
+                  ),
+                  TagChip(label: node.protocol, mono: true),
+                ],
+              ),
               summary: <Widget>[
                 // Region / city / source wraps in full: it
                 // identifies the node, truncation could cut
@@ -176,26 +199,6 @@ class ExitNodeTile extends StatelessWidget {
                       .bodySmall()
                       .copyWith(fontSize: AppType.bodyCompact),
                 ),
-                if (node.isInfo || node.tags.isNotEmpty)
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: <Widget>[
-                      if (node.isInfo)
-                        TagChip(
-                          label: '信息',
-                          color: context.palette.warning,
-                        ),
-                      ...node.tags.map(
-                        (String tag) => TagChip(
-                          label: tag,
-                          color: tag == '疑似重复'
-                              ? context.palette.warning
-                              : AppColors.neutral,
-                        ),
-                      ),
-                    ],
-                  ),
                 // Protocol + metrics: jitter / loss join only
                 // when the summary column is truly wide, so a
                 // phone-width card never squeezes the name.
@@ -207,7 +210,6 @@ class ExitNodeTile extends StatelessWidget {
                       runSpacing: AppSpacing.sm,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        TagChip(label: node.protocol, mono: true),
                         _metric(
                           context,
                           '延迟',

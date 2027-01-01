@@ -791,6 +791,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
               child: SkyCardTemplate(
                 key: const ValueKey<String>('card-rail-gap-preview'),
                 title: context.pick('左边信息', 'Left Info'),
+                attributeRow: Text(context.pick('属性行', 'Attributes'),
+                    style: AppText.of(context).caption()),
                 summary: <Widget>[
                   Text(context.pick('摘要字段', 'Summary Field')),
                 ],

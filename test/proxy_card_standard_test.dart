@@ -222,8 +222,11 @@ void main() {
         find.byKey(const ValueKey<String>('sky-card-expand-capsule'));
     expect(foldBtn, findsOneWidget);
     expect(find.text('展开'), findsWidgets);
-    // 折叠摘要 ≤4 真实字段 + 一个主操作（更新）。
-    expect(_summaryFieldCount('proxy-summary-subscription-sub1'), 4);
+    // 折叠摘要两字段（节点/更新；含策略/格式在标题下
+    // 属性行，不进摘要）+ 一个主操作（更新）。
+    expect(_summaryFieldCount('proxy-summary-subscription-sub1'), 2);
+    expect(find.byKey(const ValueKey<String>('sky-card-attribute-row')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
     expect(find.text('含策略'), findsOneWidget);
@@ -237,8 +240,8 @@ void main() {
     expect(tester.getCenter(paletteBtn).dy,
         closeTo(tester.getCenter(foldBtn).dy, 2));
     // 开关层：把手 → 启用主开关两槽等宽均分、同行、
-    // 在摘要下面；底部条：主操作 → ⋯ 两槽等宽，在
-    // 开关层下面。两层横向槽位对齐（各占一半）。
+    // 在摘要下面；底部操作固定三列右往左：主操作中
+    // 格、⋯ 钉最右下格，在开关层下面。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
@@ -262,10 +265,10 @@ void main() {
         reason: 'primary and more share the bottom bar row');
     expect(updateC.dy, greaterThan(switchC.dy),
         reason: 'bottom bar below the switch layer');
-    expect(updateC.dx, closeTo(dragC.dx, 0.5),
-        reason: 'both layers split into equal halves');
-    expect(moreC.dx, closeTo(switchC.dx, 0.5),
-        reason: 'both layers split into equal halves');
+    expect(updateC.dx, closeTo((dragC.dx + switchC.dx) / 2, 0.5),
+        reason: 'primary in the middle cell of the three-column grid');
+    expect(moreC.dx, greaterThan(switchC.dx),
+        reason: 'more pinned to the bottom-right cell');
     expect(dragC.dy, greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
     final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;
@@ -317,7 +320,11 @@ void main() {
         find.byKey(
             const ValueKey<String>('card-style-entry-proxy.pool.pool-main')),
         findsOneWidget);
-    expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 4);
+    // 摘要三字段（当前/成员/延迟；模式等属性在标题下
+    // 属性行，摘要去重不重复模式）。
+    expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 3);
+    expect(find.byKey(const ValueKey<String>('sky-card-attribute-row')),
+        findsOneWidget);
     expect(find.text('自动'), findsWidgets);
     // 当前只说一次：字段名已是当前，值不再带本池当前前缀；
     // 成员只说成员/健康，不打包规则生成与测速时间。

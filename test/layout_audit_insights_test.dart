@@ -461,7 +461,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('SectionCard trailing centred in bottom action bar',
+  testWidgets('SectionCard trailing right-anchored in bottom action bar',
       (WidgetTester tester) async {
     _setView(tester);
     await tester.pumpWidget(_probe(
@@ -481,11 +481,10 @@ void main() {
     expect(tester.takeException(), isNull);
     final Rect card = tester.getRect(find.byType(SectionCard));
     final Rect icon = tester.getRect(find.byKey(const Key('info-trailing')));
-    // F template: trailing is the primary action, alone in
-    // the bottom equal-width bar — centred horizontally,
-    // below the body, height within the slot cap (32px at
-    // 1x text, scaled up to 51.2 at this probe's 2x).
-    expect(icon.center.dx, closeTo(card.center.dx, 0.5));
+    // 定版: bottom actions fill right-to-left in fixed
+    // three-column cells; a lone primary action sits in the
+    // right cell (centre of the right third), below the body.
+    expect(icon.center.dx, greaterThan(card.center.dx));
     expect(icon.top, greaterThan(tester.getBottomLeft(find.text('body')).dy));
     expect(icon.height, lessThanOrEqualTo(32 * 1.6));
   });
