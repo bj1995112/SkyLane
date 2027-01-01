@@ -572,8 +572,13 @@ class ProxyStandardCard extends StatelessWidget {
       scope: kind.scope,
       compact: true,
     );
-    final bool rightColumn =
-        summaryRightColumn && !expanded && primaryAction != null;
+    // Narrow + large text: the right column would squeeze
+    // the summary fields into overflow; fall back to the
+    // summary-row primary action (which stacks at 2x).
+    final bool rightColumn = summaryRightColumn &&
+        !expanded &&
+        primaryAction != null &&
+        MediaQuery.textScalerOf(context).scale(1) <= 1.3;
     final Widget trailing = Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
