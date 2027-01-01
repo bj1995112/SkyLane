@@ -515,9 +515,9 @@ class ProxyCardSections extends StatelessWidget {
 /// expanded three sections. The palette entry for [slotId]
 /// sits in the head's trailing row (hidden without a
 /// card-style provider, like everywhere else); [headerExtra]
-/// is the one extra head control a card may keep (the
-/// subscription ⋯ menu) — function entries otherwise live in
-/// the 操作 section, never duplicated in the head.
+/// is the ⋯ more entry, which never enters the head — it
+/// lives in the operation area (subscription C版 right
+/// column), never duplicated.
 class ProxyStandardCard extends StatelessWidget {
   const ProxyStandardCard({
     super.key,
@@ -555,9 +555,10 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget? leading;
   final Widget? headerExtra;
 
-  /// C版右列（订阅卡）：折叠时主操作在上、[headerExtra]
-  /// （⋯）在下，成一列贴卡右端；卡头只留调色板+展开
-  /// 胶囊。展开时主操作进操作段，⋯ 回卡头，不重复。
+  /// C版右列（订阅卡）：主操作在上、[headerExtra]（⋯）在
+  /// 其正下方右下角，成一列贴卡右端，折叠展开都在；卡头
+  /// 只留调色板+展开胶囊。展开时主操作进操作段，右列上位
+  /// 留空、⋯ 位置不变，不重复。
   final bool summaryRightColumn;
   final int? titleMaxLines;
   final Key? foldKey;
@@ -576,16 +577,12 @@ class ProxyStandardCard extends StatelessWidget {
     // the summary fields into overflow; fall back to the
     // summary-row primary action (which stacks at 2x).
     final bool rightColumn = summaryRightColumn &&
-        !expanded &&
         primaryAction != null &&
         MediaQuery.textScalerOf(context).scale(1) <= 1.3;
-    final Widget trailing = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        palette,
-        if (headerExtra != null && !rightColumn) headerExtra!,
-      ],
-    );
+    // ⋯ never enters the head (final card rule): trailing is
+    // palette only; the more entry sits in the right column,
+    // or right-aligned under the body at large text scales.
+    final Widget trailing = palette;
     final Widget summary = ProxyCollapsedSummary(
       fields: summaryFields,
       primaryAction: rightColumn ? null : primaryAction,
@@ -598,7 +595,7 @@ class ProxyStandardCard extends StatelessWidget {
       keyPrefix: sectionKeyPrefix,
     );
     // One head in both modes: the standard header (title
-    // left, palette + extra + fold capsule right, stacking
+    // left, palette + fold capsule right, stacking
     // under a long name on phone widths) over the folded
     // summary or the expanded sections — so the primary
     // action and the 操作 entry for the same function are
@@ -618,6 +615,8 @@ class ProxyStandardCard extends StatelessWidget {
         ),
         SizedBox(height: expanded ? AppSpacing.md : AppSpacing.sm),
         if (expanded) body else summary,
+        if (summaryRightColumn && !rightColumn && headerExtra != null)
+          Align(alignment: Alignment.centerRight, child: headerExtra),
       ],
     );
     final Widget inner = rightColumn
@@ -630,7 +629,10 @@ class ProxyStandardCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
-                  FilledButton.icon(
+                  if (expanded)
+                    const SizedBox(height: 36)
+                  else
+                    FilledButton.icon(
                     key: const ValueKey<String>(
                         'proxy-summary-primary-action'),
                     onPressed:

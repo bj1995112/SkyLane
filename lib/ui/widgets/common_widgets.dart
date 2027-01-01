@@ -567,7 +567,7 @@ class SkyPrimaryButton extends StatelessWidget {
   }
 }
 
-/// 全站共用 ⋯ 圆钮：展开操作段 / 卡头里收纳全部操作的
+/// 全站共用 ⋯ 圆钮：操作区里收纳全部操作的
 /// 唯一入口样式——surfaceMuted 圆底 + border 描边 +
 /// more_horiz，44dp 触控。两种用法二选一：
 ///  * 菜单式：传 [itemBuilder] + [onSelected]（PopupMenu）；

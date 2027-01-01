@@ -250,6 +250,14 @@ void main() {
     expect(find.text('测速'), findsOneWidget);
     expect(find.byType(Switch), findsWidgets);
     expect(find.textContaining('无流量配额信息'), findsOneWidget);
+    // C版最终版：展开后 ⋯ 仍在右列（更新钮正下方位置），
+    // 不回卡头——其中心低于卡头折叠胶囊、贴右端。
+    expect(moreBtn, findsOneWidget);
+    final Finder foldBtn =
+        find.byKey(const ValueKey<String>('source-expand-sub1'));
+    expect(tester.getCenter(moreBtn).dy,
+        greaterThan(tester.getCenter(foldBtn).dy + 20));
+    expect(tester.getCenter(moreBtn).dx, greaterThan(300));
   });
 
   testWidgets('出口池卡：折叠四字段一主操作，展开三段且成员面板原样',
@@ -297,7 +305,7 @@ void main() {
             const ValueKey<String>('card-style-entry-proxy.allNodes')),
         findsOneWidget);
     _expectSectionsInOrder(tester, 'proxy-section-allNodes');
-    // 条目节点卡本身不改：仍是标准 NodePickerRow。
+    // 节点卡同套规矩：标准 NodePickerRow，收藏进摘要。
     expect(find.byType(NodePickerRow), findsNWidgets(2));
     expect(find.text('香港 01'), findsWidgets);
     // 信息段保留搜索与筛选胶囊入口。
