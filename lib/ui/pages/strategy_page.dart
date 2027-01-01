@@ -34,7 +34,6 @@ import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/card_style_picker.dart';
-import '../widgets/proxy_card_standard.dart' show ProxyFoldCapsule;
 import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/condition_editor.dart';
@@ -1590,9 +1589,9 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.md),
           _contentCard(
             title: context.pick('规则表', 'Rule table'),
-            subtitle: context.pick(
-                '自上而下 · 首中即停', 'Top-down · first match wins'),
-            summary: context.pick('规则表', 'Rule table'),
+            summary: context.pick(
+                '启用 ${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} 条 · 自上而下首中即停',
+                '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} enabled · Top-down, first match wins'),
             children: <Widget>[_policyCardStream()],
           ),
         ];
@@ -1607,10 +1606,9 @@ class _StrategyPageState extends State<StrategyPage> {
             const SizedBox(height: AppSpacing.md),
             _contentCard(
               title: context.pick('规则表', 'Rule table'),
-              subtitle: context.pick(
-                  '自上而下 · 首中即停', 'Top-down · first match wins'),
-              summary:
-                  context.pick('当前 $_strategyTab', 'Current: $_strategyTab'),
+              summary: context.pick(
+                  '启用 ${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} 条 · 自上而下首中即停',
+                  '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length} enabled · Top-down, first match wins'),
               children: <Widget>[
                 _strategyTabs(),
                 const SizedBox(height: AppSpacing.lg),
@@ -1634,73 +1632,60 @@ class _StrategyPageState extends State<StrategyPage> {
     }
   }
 
-  /// 内容区卡（策略页第三卡，仅规则表保留）：默认展开，
-  /// 卡头直接是当前分区名 + 一句副标题，不再叠「内容区」
-  /// 双标题；页签版等宽四页签在卡头下。规则表本体整块
-  /// 复用 [_policyCardStream]，一行不改。折叠只留摘要。
+  /// 内容区卡（策略页第三卡，仅规则表保留）：标准模板
+  /// 左信息（分区名 + 启用条数/首中即停摘要）右功能区
+  /// （调色板+展开），默认展开；页签版等宽四页签与规则表
+  /// 本体整宽在下面，[_policyCardStream] 一行不改。
   Widget _contentCard({
     required String title,
-    required String subtitle,
     required String summary,
     required List<Widget> children,
   }) {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.strategy, 'strategy.flow');
-    final Widget body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: children,
+    final Widget template = SkyCardTemplate(
+      hideSummaryWhenExpanded: true,
+      title: title,
+      foldKey: const ValueKey<String>('strategy-content-fold'),
+      summary: <Widget>[Text(summary)],
+      palette: style == null
+          ? null
+          : CardStyleEntryButton(
+              slotId: 'strategy.flow',
+              slotLabel: context.pick('策略内容区卡', 'Strategy Content Card'),
+              scope: CardStyleScope.strategy,
+              compact: true,
+            ),
+      expanded: !_contentCollapsed,
+      onExpansionChanged: (bool e) => setState(() => _contentCollapsed = !e),
+      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
     );
-    final Widget summaryWidget =
-        Text(summary, style: AppText.of(context).bodySmall());
     if (style == null) {
       return KeyedSubtree(
         key: const ValueKey<String>('strategy-content-card'),
         child: _plainCard(
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm, vertical: AppSpacing.cardPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _plainBlockHeader(
-              title,
-              collapsed: _contentCollapsed,
-              onCollapsed: (bool c) => setState(() => _contentCollapsed = c),
-              foldKey: const ValueKey<String>('strategy-content-fold'),
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              subtitle,
-              style: AppText.of(context)
-                  .bodySmall(context.palette.textSecondary),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_contentCollapsed) summaryWidget else body,
-          ],
-        ),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm, vertical: AppSpacing.cardPadding),
+          child: template,
         ),
       );
     }
     return SkyCard(
       key: const ValueKey<String>('strategy-content-card'),
       style: style,
-      title: title,
-      subtitle: subtitle,
-      trailing: CardStyleEntryButton(
-        slotId: 'strategy.flow',
-        slotLabel: context.pick('策略内容区卡', 'Strategy Content Card'),
-        scope: CardStyleScope.strategy,
-        compact: true,
-      ),
-      collapsible: true,
-      expanded: !_contentCollapsed,
-      onExpansionChanged: (bool e) => setState(() => _contentCollapsed = !e),
-      foldKey: const ValueKey<String>('strategy-content-fold'),
-      collapsedSummary: summaryWidget,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.sm, vertical: AppSpacing.cardPadding),
-      child: body,
+      child: template,
     );
   }
 
@@ -1716,56 +1701,56 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
     final Widget row = IntrinsicHeight(
       child: Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (final (String label, String sub) in tabs)
-          Expanded(
-            child: Material(
-              color: _strategyTab == label
-                  ? context.palette.primarySolid.withValues(alpha: 0.12)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              child: InkWell(
-                key: ValueKey<String>('strategy-tab-$label'),
-                onTap: () => _switchStrategyTab(label),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final (String label, String sub) in tabs)
+            Expanded(
+              child: Material(
+                color: _strategyTab == label
+                    ? context.palette.primarySolid.withValues(alpha: 0.12)
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(AppRadius.lg),
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 56),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
-                  alignment: Alignment.center,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        context.tr(label),
-                        maxLines: 1,
-                        softWrap: false,
-                        textAlign: TextAlign.center,
-                        style: AppText.of(context).bodySmall().copyWith(
-                              fontWeight: _strategyTab == label
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                              color: _strategyTab == label
-                                  ? context.palette.primarySolid
-                                  : null,
-                            ),
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      Text(
-                        sub,
-                        maxLines: 1,
-                        softWrap: false,
-                        textAlign: TextAlign.center,
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
+                child: InkWell(
+                  key: ValueKey<String>('strategy-tab-$label'),
+                  onTap: () => _switchStrategyTab(label),
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 56),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          context.tr(label),
+                          maxLines: 1,
+                          softWrap: false,
+                          textAlign: TextAlign.center,
+                          style: AppText.of(context).bodySmall().copyWith(
+                                fontWeight: _strategyTab == label
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                color: _strategyTab == label
+                                    ? context.palette.primarySolid
+                                    : null,
+                              ),
+                        ),
+                        const SizedBox(height: AppSpacing.xxs),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          softWrap: false,
+                          textAlign: TextAlign.center,
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
       ),
     );
     return row;
@@ -1806,8 +1791,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// 分区头部元信息：副标题一句 + 右端新建动作（无新建
   /// 操作的分区为 null）。页签版分区头与一页滚动版子页头
   /// 共用，保证两版标题/副标题/新建一致。
-  (String, String?, VoidCallback?) _sectionMeta(String page) =>
-      switch (page) {
+  (String, String?, VoidCallback?) _sectionMeta(String page) => switch (page) {
         '规则集' => (
             context.pick('供流分类引用的规则集合',
                 'Predefined rule collections referenced by flow classes'),
@@ -1917,32 +1901,32 @@ class _StrategyPageState extends State<StrategyPage> {
     return Align(
       alignment: Alignment.centerLeft,
       child: InkWell(
-          key: const ValueKey<String>('strategy-section-back'),
-          onTap: () => widget.traceOnly && Navigator.of(context).canPop()
-              ? Navigator.of(context).pop()
-              : _goTo('总览'),
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 44),
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(
-                vertical: AppSpacing.xs, horizontal: AppSpacing.xxs),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(Icons.chevron_left, size: 20, color: blue),
-                Text(
-                  context.tr(widget.traceOnly ? '工具' : '策略'),
-                  style: TextStyle(
-                    color: blue,
-                    fontSize: AppType.bodyStrong,
-                    fontWeight: FontWeight.w600,
-                  ),
+        key: const ValueKey<String>('strategy-section-back'),
+        onTap: () => widget.traceOnly && Navigator.of(context).canPop()
+            ? Navigator.of(context).pop()
+            : _goTo('总览'),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(
+              vertical: AppSpacing.xs, horizontal: AppSpacing.xxs),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.chevron_left, size: 20, color: blue),
+              Text(
+                context.tr(widget.traceOnly ? '工具' : '策略'),
+                style: TextStyle(
+                  color: blue,
+                  fontSize: AppType.bodyStrong,
+                  fontWeight: FontWeight.w600,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
+      ),
     );
   }
 
@@ -2071,28 +2055,6 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// Plain-shell block header (no card-style provider): same
-  /// 一头 shape — title left, fold capsule right.
-  Widget _plainBlockHeader(
-    String title, {
-    required bool collapsed,
-    required ValueChanged<bool> onCollapsed,
-    required Key foldKey,
-  }) {
-    return Row(
-      children: <Widget>[
-        Expanded(child: _cardHeader(title)),
-        TextButton(
-          key: foldKey,
-          onPressed: () => onCollapsed(!collapsed),
-          child: Text(collapsed
-              ? context.pick('展开', 'Expand')
-              : context.pick('收起', 'Collapse')),
-        ),
-      ],
-    );
-  }
-
   Future<void> _showTemplates() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -2123,12 +2085,11 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// 当前场景区块卡（卡片规矩最终版：一壳一头、三问四字段、
-  /// 一钮、不重复）。折叠摘要左列 = 场景名（+已修改徽标）
-  /// 一行、启用条数/兜底副行，右端小胶囊「切换场景」同行；
-  /// 展开看说明、四等分处置统计、⋯ 菜单（复制为新模板/
-  /// 重命名/导出/导入/恢复内置原版），底部 QUIC 状态在左、
-  /// 「切换场景」在右（展开区无同一操作，保留主操作按钮）。
+  /// 当前场景区块卡（标准模板：左信息右功能区）。左边
+  /// 场景名（+已修改徽标）/ 启用条数 / 兜底三字段摘要；
+  /// 功能区调色板+展开、主操作「切换场景」、⋯ 菜单
+  /// （复制为新模板/重命名/导出/导入/恢复内置原版）；
+  /// 展开内容整宽在下：说明、四等分处置统计、QUIC 开关。
   /// 内置场景直接改并持久化，不自动复制；改过标「已修改」。
   Widget _sceneCard() {
     final List<FlowPolicy> enabled =
@@ -2157,81 +2118,63 @@ class _StrategyPageState extends State<StrategyPage> {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.strategy, 'strategy.scene');
 
-    // 主操作小胶囊：折叠摘要右端与展开底部右端共用同一
-    // 样式/动作（展开区无同一操作，按规矩例外保留）。
-    Widget switchCapsule(Key key) => FilledButton.tonal(
-          key: key,
-          onPressed: _showTemplates,
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 44),
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.xs),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            textStyle: const TextStyle(
-                fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
-          ),
-          child: Text(context.tr('切换场景')),
-        );
-    final Widget summary = LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        // 同行不堆叠；极窄/大字号时胶囊可收缩换行不溢出。
-        final bool tight = constraints.maxWidth < 300 ||
-            MediaQuery.textScalerOf(context).scale(1) > 1.6;
-        final Widget capsule =
-            switchCapsule(const ValueKey<String>('strategy-scene-switch'));
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+    // 主操作小胶囊：功能区主操作，只出现一次。
+    final Widget switchCapsule = FilledButton.tonal(
+      key: const ValueKey<String>('strategy-scene-switch'),
+      onPressed: _showTemplates,
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s14, vertical: AppSpacing.xs),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: const TextStyle(
+            fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
+      ),
+      child: Text(context.tr('切换场景')),
+    );
+    // 左边摘要：场景名+已修改 / 启用条数 / 兜底，名称不截断。
+    final Widget summary = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.xs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    Text(
-                      _profile.name,
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    if (modified)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                        decoration: BoxDecoration(
-                          color:
-                              context.palette.warning.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                        ),
-                        child: Text(
-                          context.pick('已修改', 'Modified'),
-                          style: TextStyle(
-                              color: context.palette.warning,
-                              fontSize: AppType.label,
-                              fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  context.pick(
-                    '启用 ${enabled.length}/${_profile.policies.length} 条 · 兜底$fallback',
-                    '${enabled.length}/${_profile.policies.length} enabled · Fallback: $fallback',
-                  ),
-                  style: AppText.of(context).bodySmall(),
-                ),
-                ],
-              ),
+            Text(
+              _profile.name,
+              softWrap: true,
+              style: AppText.of(context)
+                  .body()
+                  .copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(width: AppSpacing.sm),
-            if (tight) Flexible(child: capsule) else capsule,
+            if (modified)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+                decoration: BoxDecoration(
+                  color: context.palette.warning.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  context.pick('已修改', 'Modified'),
+                  style: TextStyle(
+                      color: context.palette.warning,
+                      fontSize: AppType.label,
+                      fontWeight: FontWeight.w700),
+                ),
+              ),
           ],
-        );
-      },
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        Text(
+          context.pick(
+            '启用 ${enabled.length}/${_profile.policies.length} 条 · 兜底$fallback',
+            '${enabled.length}/${_profile.policies.length} enabled · Fallback: $fallback',
+          ),
+          style: AppText.of(context).bodySmall(),
+        ),
+      ],
     );
 
     // 四等分统计：标签在上、数值在下，兜底去向池名完整
@@ -2254,86 +2197,63 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         );
 
+    // ⋯ 进功能区 moreAction，不进卡头、不藏展开区。
+    final Widget sceneMenu = SkyMoreActionsButton<String>(
+      key: const ValueKey<String>('strategy-scene-menu'),
+      tooltip: context.pick('场景操作', 'Scene actions'),
+      onSelected: (String picked) {
+        switch (picked) {
+          case 'copy':
+            _copyCurrentAndEdit();
+          case 'rename':
+            _renameUserScene(_engine.activeUserScene!);
+          case 'export':
+            _exportTemplate(_profile);
+          case 'import':
+            _importTemplate();
+          case 'restore':
+            if (builtin != null) _previewTemplate(builtin);
+          case 'update':
+            _updateActiveScene();
+        }
+      },
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          key: const ValueKey<String>('strategy-scene-copy'),
+          value: 'copy',
+          child: Text(context.pick('复制为新模板', 'Copy as new template')),
+        ),
+        if (sceneDirty)
+          PopupMenuItem<String>(
+            value: 'update',
+            child: Text(context.pick('更新此模板', 'Update this template')),
+          ),
+        if (isUserScene)
+          PopupMenuItem<String>(
+            value: 'rename',
+            child: Text(context.pick('重命名', 'Rename')),
+          ),
+        PopupMenuItem<String>(
+          value: 'export',
+          child: Text(context.pick('导出', 'Export')),
+        ),
+        PopupMenuItem<String>(
+          value: 'import',
+          child: Text(context.pick('导入', 'Import')),
+        ),
+        if (builtinModified)
+          PopupMenuItem<String>(
+            key: const ValueKey<String>('strategy-scene-restore'),
+            value: 'restore',
+            child: Text(context.pick('恢复内置原版', 'Restore built-in')),
+          ),
+      ],
+    );
+
     final Widget expandedBody = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Expanded(
-              child: Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.xs,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  Text(
-                    _profile.name,
-                    style: AppText.of(context).body().copyWith(
-                        fontSize: AppType.section, fontWeight: FontWeight.w800),
-                  ),
-                  if (modified)
-                    Text(context.pick('已修改', 'Modified'),
-                        style: TextStyle(
-                            color: context.palette.warning,
-                            fontWeight: FontWeight.w700)),
-                ],
-              ),
-            ),
-            SkyMoreActionsButton<String>(
-              key: const ValueKey<String>('strategy-scene-menu'),
-              tooltip: context.pick('场景操作', 'Scene actions'),
-              onSelected: (String picked) {
-                switch (picked) {
-                  case 'copy':
-                    _copyCurrentAndEdit();
-                  case 'rename':
-                    _renameUserScene(_engine.activeUserScene!);
-                  case 'export':
-                    _exportTemplate(_profile);
-                  case 'import':
-                    _importTemplate();
-                  case 'restore':
-                    if (builtin != null) _previewTemplate(builtin);
-                  case 'update':
-                    _updateActiveScene();
-                }
-              },
-              itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                PopupMenuItem<String>(
-                  key: const ValueKey<String>('strategy-scene-copy'),
-                  value: 'copy',
-                  child: Text(context.pick('复制为新模板', 'Copy as new template')),
-                ),
-                if (sceneDirty)
-                  PopupMenuItem<String>(
-                    value: 'update',
-                    child: Text(context.pick('更新此模板', 'Update this template')),
-                  ),
-                if (isUserScene)
-                  PopupMenuItem<String>(
-                    value: 'rename',
-                    child: Text(context.pick('重命名', 'Rename')),
-                  ),
-                PopupMenuItem<String>(
-                  value: 'export',
-                  child: Text(context.pick('导出', 'Export')),
-                ),
-                PopupMenuItem<String>(
-                  value: 'import',
-                  child: Text(context.pick('导入', 'Import')),
-                ),
-                if (builtinModified)
-                  PopupMenuItem<String>(
-                    key: const ValueKey<String>('strategy-scene-restore'),
-                    value: 'restore',
-                    child: Text(context.pick('恢复内置原版', 'Restore built-in')),
-                  ),
-              ],
-            ),
-          ],
-        ),
         if (_profile.description.isNotEmpty) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
           Text(_profile.description,
               style: AppText.of(context).bodySmall().copyWith(height: 1.35)),
         ],
@@ -2356,90 +2276,72 @@ class _StrategyPageState extends State<StrategyPage> {
           style: AppText.of(context).bodySmall(),
         ),
         const SizedBox(height: AppSpacing.sm),
-        // 底部一行：QUIC 状态在左，「切换场景」按钮在右；
-        // 极窄/大字号时胶囊可收缩换行不溢出。
-        LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final bool tight = constraints.maxWidth < 300 ||
-                MediaQuery.textScalerOf(context).scale(1) > 1.6;
-            final Widget capsule = switchCapsule(
-                const ValueKey<String>('strategy-scene-switch-expanded'));
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Expanded(
-                  child: Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        context.pick('QUIC 拦截', 'QUIC block'),
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      skyIosSwitch(
-                        context,
-                        value: _profile.blockQuic,
-                        onChanged: (bool v) =>
-                            _engine.applyProfile(_profile.copyWith(blockQuic: v)),
-                      ),
-                      Text(
-                        _profile.blockQuic
-                            ? context.pick('已开启', 'On')
-                            : context.pick('已关闭', 'Off'),
-                        key: const ValueKey<String>('strategy-quic-status'),
-                        style: AppText.of(context).bodySmall(),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                if (tight) Flexible(child: capsule) else capsule,
-              ],
-            );
-          },
+        // QUIC 开关行（展开内容里的设置项，主操作已在功能区）。
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Text(
+              context.pick('QUIC 拦截', 'QUIC block'),
+              style: AppText.of(context)
+                  .body()
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
+            skyIosSwitch(
+              context,
+              value: _profile.blockQuic,
+              onChanged: (bool v) =>
+                  _engine.applyProfile(_profile.copyWith(blockQuic: v)),
+            ),
+            Text(
+              _profile.blockQuic
+                  ? context.pick('已开启', 'On')
+                  : context.pick('已关闭', 'Off'),
+              key: const ValueKey<String>('strategy-quic-status'),
+              style: AppText.of(context).bodySmall(),
+            ),
+          ],
         ),
       ],
     );
 
-    if (style == null) {
-      return _plainCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _plainBlockHeader(
-              context.pick('当前场景', 'Current scene'),
-              collapsed: _sceneCollapsed,
-              onCollapsed: _setSceneCollapsed,
-              foldKey: const ValueKey<String>('strategy-scene-fold'),
+    final Widget template = SkyCardTemplate(
+      title: context.pick('当前场景', 'Current scene'),
+      foldKey: const ValueKey<String>('strategy-scene-fold'),
+      summaryWidget: summary,
+      palette: style == null
+          ? null
+          : CardStyleEntryButton(
+              slotId: 'strategy.scene',
+              slotLabel: context.pick('策略场景卡', 'Strategy Scene Card'),
+              scope: CardStyleScope.strategy,
+              compact: true,
             ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_sceneCollapsed) summary else expandedBody,
-          ],
-        ),
+      expanded: !_sceneCollapsed,
+      onExpansionChanged: (bool e) => _setSceneCollapsed(!e),
+      primaryAction: switchCapsule,
+      moreAction: sceneMenu,
+      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: expandedBody,
+    );
+    if (style == null) {
+      return KeyedSubtree(
+        key: const ValueKey<String>('strategy-scene-strip'),
+        child: _plainCard(child: template),
       );
     }
     return SkyCard(
       key: const ValueKey<String>('strategy-scene-strip'),
       style: style,
-      title: context.pick('当前场景', 'Current scene'),
-      trailing: CardStyleEntryButton(
-        slotId: 'strategy.scene',
-        slotLabel: context.pick('策略场景卡', 'Strategy Scene Card'),
-        scope: CardStyleScope.strategy,
-        compact: true,
-      ),
-      collapsible: true,
-      expanded: !_sceneCollapsed,
-      onExpansionChanged: (bool e) => _setSceneCollapsed(!e),
-      foldKey: const ValueKey<String>('strategy-scene-fold'),
-      collapsedSummary: summary,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-      child: expandedBody,
+      child: template,
     );
   }
 
@@ -2504,19 +2406,22 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
     final ResolvedCardStyle? flowStyle =
         _cardStyle(CardStyleScope.strategy, 'strategy.flow');
-    // 折叠摘要一行：连接状态 · TUN · 规则表条数 · 规则集套数。
-    final Widget flowSummary = Text(
-      _engine.connected
-          ? context.pick(
-              '已连接 · TUN 接管 · 规则表 $enabledPolicies/${_profile.policies.length} 条 · 规则集 $enabledRules/${_profile.ruleSets.length} 套',
-              'Connected · TUN · Rules $enabledPolicies/${_profile.policies.length} · Rule sets $enabledRules/${_profile.ruleSets.length}')
-          : context.pick(
-              '未连接 · TUN 待命 · 规则表 $enabledPolicies/${_profile.policies.length} 条 · 规则集 $enabledRules/${_profile.ruleSets.length} 套',
-              'Disconnected · TUN standby · Rules $enabledPolicies/${_profile.policies.length} · Rule sets $enabledRules/${_profile.ruleSets.length}'),
-      style: AppText.of(context)
-          .bodySmall()
-          .copyWith(fontWeight: FontWeight.w700),
-    );
+    // 左边摘要三字段：连接状态（只说一次，TUN 在展开阶段行）
+    // · 规则表条数 · 规则集套数。
+    final List<Widget> flowSummary = <Widget>[
+      Text(
+        _engine.connected
+            ? context.pick('已连接', 'Connected')
+            : context.pick('未连接', 'Disconnected'),
+        style: AppText.of(context)
+            .bodySmall()
+            .copyWith(fontWeight: FontWeight.w700),
+      ),
+      Text(context.pick('规则表 $enabledPolicies/${_profile.policies.length} 条',
+          'Rules $enabledPolicies/${_profile.policies.length}')),
+      Text(context.pick('规则集 $enabledRules/${_profile.ruleSets.length} 套',
+          'Rule sets $enabledRules/${_profile.ruleSets.length}')),
+    ];
     final Widget flowContent = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -2578,42 +2483,41 @@ class _StrategyPageState extends State<StrategyPage> {
         ),
       ],
     );
-    if (flowStyle == null) {
-      return _plainCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            _plainBlockHeader(
-              context.tr('流量走向'),
-              collapsed: _flowCollapsed,
-              onCollapsed: _setFlowCollapsed,
-              foldKey: const ValueKey<String>('strategy-flow-fold'),
+    final Widget template = SkyCardTemplate(
+      hideSummaryWhenExpanded: true,
+      title: context.tr('流量走向'),
+      foldKey: const ValueKey<String>('strategy-flow-fold'),
+      summary: flowSummary,
+      palette: flowStyle == null
+          ? null
+          : CardStyleEntryButton(
+              slotId: 'strategy.flow',
+              slotLabel: context.pick('策略流量走向卡', 'Strategy Flow Card'),
+              scope: CardStyleScope.strategy,
+              compact: true,
             ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_flowCollapsed) flowSummary else flowContent,
-          ],
-        ),
+      expanded: !_flowCollapsed,
+      onExpansionChanged: (bool e) => _setFlowCollapsed(!e),
+      gap: flowStyle?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: flowContent,
+    );
+    if (flowStyle == null) {
+      return KeyedSubtree(
+        key: const ValueKey<String>('strategy-flow-card'),
+        child: _plainCard(child: template),
       );
     }
     return SkyCard(
       key: const ValueKey<String>('strategy-flow-card'),
       style: flowStyle,
-      title: context.tr('流量走向'),
-      trailing: CardStyleEntryButton(
-        slotId: 'strategy.flow',
-        slotLabel: context.pick('策略流量走向卡', 'Strategy Flow Card'),
-        scope: CardStyleScope.strategy,
-        compact: true,
-      ),
-      collapsible: true,
-      expanded: !_flowCollapsed,
-      onExpansionChanged: (bool e) => _setFlowCollapsed(!e),
-      foldKey: const ValueKey<String>('strategy-flow-fold'),
-      collapsedSummary: flowSummary,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-      child: flowContent,
+      child: template,
     );
   }
 
@@ -2894,7 +2798,6 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _policyCard(FlowPolicy policy, int index, int total,
       {bool draggable = true}) {
     final bool catchAll = _isCatchAll(policy);
-    final String behaviour = _behaviourLabelOf(policy);
     // 折叠一行走向（名称 → 出口，默认出口标明）；展开后
     // 处置 / 匹配（条件实际值）/ 出口（池名 + 默认·专属·共用
     // 口径）/ 当前（引擎同一解析的当前节点）整宽字段全折行，
@@ -2932,13 +2835,13 @@ class _StrategyPageState extends State<StrategyPage> {
       FlowActionType.block || FlowActionType.reject => AppColors.catRed,
       FlowActionType.dns => AppColors.catAmber,
     };
-    // Fixed attribute row under the name, folded or
-    // expanded: 兜底 → 处置 → 属性 → 模式. Badges carry the
-    // attributes, so route/field text never repeats them.
+    // Summary badges under the name: 兜底 → 处置 → 属性
+    // (<=3, plus the route line = four summary fields max;
+    // pool mode lives on the pool card / expanded fields).
     final List<CardBadge> badges = <CardBadge>[
       if (catchAll || isDefaultExit)
         CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
-      CardBadge(behaviour, behaviourColor),
+      CardBadge(_behaviourLabelOf(policy), behaviourColor),
       if (policy.action.type == FlowActionType.route) ...<CardBadge>[
         if (effectivePin)
           CardBadge(context.pick('单一', 'Single'), AppColors.catAmber)
@@ -2951,31 +2854,19 @@ class _StrategyPageState extends State<StrategyPage> {
                       '共用 · ${_profile.policiesUsingPool(exitPool.id).length}条',
                       'Shared · ${_profile.policiesUsingPool(exitPool.id).length}'),
                   AppColors.neutral),
-        if (effectivePin)
-          CardBadge(context.pick('手动', 'Manual'), AppColors.neutral)
-        else if (exitPool != null)
-          CardBadge(
-            exitPool.isChain
-                ? '代理链'
-                : poolModeBadgeLabel(context, exitPool.selectorType),
-            exitPool.isChain
-                ? AppColors.accentViolet
-                : poolModeColor(context, exitPool.selectorType),
-          ),
       ],
     ];
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.rules, 'policy.${policy.id}');
     final bool expanded = _expandedPolicies.contains(policy.id);
-    // Collapsed: exactly one line of 走向 — 名称 → 出口 (the
-    // default exit is labelled inside the exit text), both
-    // sides ellipsizing instead of wrapping the card taller.
-    // Expanded: the name wraps in full in the header, then
-    // the 处置 / 匹配 / 出口 / 当前 fields span the card's
-    // full width below the header — never squeezed beside
-    // the switch / drag handle — wrapping in full, with a
-    // ⋯ menu (编辑规则 inside it). Conditions live inside that
-    // editor; there is no separate 编辑条件 entry.
+    // Standard template: left name (never truncated, no
+    // sequence number) + badges/route summary, right
+    // function column palette+expand -> enable switch ->
+    // drag handle (directly under the switch) -> ⋯ menu
+    // (编辑规则 inside it). Expanded 匹配 / 出口 / 当前
+    // fields span the full width below; the enable state
+    // is said once, by the switch. Conditions live inside
+    // the editor; there is no separate 编辑条件 entry.
     Widget fieldRow(String label, String value) => Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.xs),
           child: Row(
@@ -3005,120 +2896,114 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
         );
-    // Narrow cards (320px): the one-line route must not
-    // squeeze the rule name to a stub beside switch + drag,
-    // so the index drops, controls compact and the name
-    // takes the larger flex share.
-    final Widget header = LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final bool narrow = constraints.maxWidth < 320;
-        return Row(
-          children: <Widget>[
-            Container(
-              width: 4,
-              height: 40,
-              decoration: BoxDecoration(
-                color: policy.enabled
-                    ? behaviourColor
-                    : behaviourColor.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(AppRadius.xxs),
-              ),
-            ),
-            SizedBox(width: narrow ? AppSpacing.sm : AppSpacing.md),
-            if (!narrow)
-              ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 22),
-                child: Text(
-                  '${index + 1}',
-                  style: TextStyle(
-                    color: context.palette.textMuted,
-                    fontSize: AppType.bodyCompact,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures()
+    final Widget cardBody = Material(
+      color: AppColors.transparent,
+      child: InkWell(
+        key: ValueKey<String>('policy-toggle-${policy.id}'),
+        onTap: () => setState(() => expanded
+            ? _expandedPolicies.remove(policy.id)
+            : _expandedPolicies.add(policy.id)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
+          // Narrow cards (320px): controls compact so the
+          // name keeps the larger share; no sequence number
+          // at any width.
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool narrow = constraints.maxWidth < 320;
+              return SkyCardTemplate(
+                title: policy.name,
+                foldKey: ValueKey<String>('policy-fold-${policy.id}'),
+                leading: Container(
+                  width: 4,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: policy.enabled
+                        ? behaviourColor
+                        : behaviourColor.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(AppRadius.xxs),
+                  ),
+                ),
+                titleWidget: Opacity(
+                  opacity: policy.enabled ? 1 : 0.45,
+                  child: Text(
+                    policy.name,
+                    softWrap: true,
+                    overflow: TextOverflow.visible,
+                    style: AppText.of(context).body().copyWith(
+                        fontSize: AppType.title, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                summaryWidget: Opacity(
+                  opacity: policy.enabled ? 1 : 0.45,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      if (badges.isNotEmpty) AttributeBadgeRow(badges: badges),
+                      if (!expanded) ...<Widget>[
+                        if (badges.isNotEmpty)
+                          const SizedBox(height: AppSpacing.xs),
+                        // Folded route wraps in full — never an
+                        // ellipsis hiding the exit.
+                        Text(
+                          key: ValueKey<String>('policy-route-${policy.id}'),
+                          '→ $exitLabel$frontLabel',
+                          softWrap: true,
+                          overflow: TextOverflow.visible,
+                          style: AppText.of(context)
+                              .bodySmall(context.palette.textSecondary)
+                              .copyWith(fontSize: AppType.labelLarge),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-              ),
-            Expanded(
-              child: Opacity(
-                opacity: policy.enabled ? 1 : 0.45,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      policy.name,
-                      softWrap: true,
-                      overflow: TextOverflow.visible,
-                      style: AppText.of(context).body().copyWith(
-                          fontSize: AppType.title, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    AttributeBadgeRow(badges: badges),
-                    if (!expanded) ...<Widget>[
-                      const SizedBox(height: AppSpacing.xs),
-                      // Folded route wraps in full — never an
-                      // ellipsis hiding the exit.
-                      Text(
-                        key: ValueKey<String>('policy-route-${policy.id}'),
-                        '→ $exitLabel$frontLabel',
-                        softWrap: true,
-                        overflow: TextOverflow.visible,
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textSecondary)
-                            .copyWith(fontSize: AppType.labelLarge),
-                      ),
-                    ],
-                  ],
+                palette: CardStyleEntryButton(
+                  slotId: 'policy.${policy.id}',
+                  slotLabel: policy.name,
+                  scope: CardStyleScope.rules,
+                  compact: true,
                 ),
-              ),
-            ),
-            // 卡头最终版：调色板 + 展开/收起胶囊右，折叠
-            // 展开都在；开关/把手列保留在摘要右端。
-            CardStyleEntryButton(
-              slotId: 'policy.${policy.id}',
-              slotLabel: policy.name,
-              scope: CardStyleScope.rules,
-              compact: true,
-            ),
-            ProxyFoldCapsule(
-              key: ValueKey<String>('policy-fold-${policy.id}'),
-              expanded: expanded,
-              onTap: () => setState(() => expanded
-                  ? _expandedPolicies.remove(policy.id)
-                  : _expandedPolicies.add(policy.id)),
-            ),
-            // 启用开关与拖拽把手同一列：开关在上、把手在
-            // 开关正下方同列对齐（兜底锁 / 搜索禁用把手
-            // 同样占这一列）。把手样式与拖拽方式不变
-            // （ReorderableDragStartListener 即拖即走，
-            // 不加长按拖拽）。
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                KeyedSubtree(
+                expanded: expanded,
+                onExpansionChanged: (bool e) => setState(() => e
+                    ? _expandedPolicies.add(policy.id)
+                    : _expandedPolicies.remove(policy.id)),
+                statusControl: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
-                  child: skyIosSwitch(
-                    context,
-                    compact: narrow,
-                    value: policy.enabled,
-                    onChanged: (bool v) {
-                      final bool moved =
-                          _engine.setPolicyEnabled(policy.id, v);
-                      if (v && moved) {
-                        showSkySnackBar(
-                          context,
-                          context.pick(
-                            '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
-                            'Enabled and moved ahead of the broad '
-                                'category rules so it is not shadowed',
-                          ),
-                        );
-                      }
-                    },
+                  // Same column width as the drag handle below
+                  // so switch/handle centres align in the rail.
+                  child: SizedBox(
+                    width: narrow ? 40 : 44,
+                    child: Center(
+                      child: skyIosSwitch(
+                        context,
+                        compact: narrow,
+                        value: policy.enabled,
+                        onChanged: (bool v) {
+                          final bool moved =
+                              _engine.setPolicyEnabled(policy.id, v);
+                          if (v && moved) {
+                            showSkySnackBar(
+                              context,
+                              context.pick(
+                                '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
+                                'Enabled and moved ahead of the broad '
+                                    'category rules so it is not shadowed',
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
                   ),
                 ),
-                KeyedSubtree(
+                // Drag handle directly under the switch, same
+                // column (catch-all lock / search-disabled
+                // handle take the same slot). Handle style and
+                // drag mode unchanged (immediate
+                // ReorderableDragStartListener, no long-press).
+                dragHandle: KeyedSubtree(
                   key: ValueKey<String>('policy-drag-${policy.id}'),
                   child: catchAll
                       ? SizedBox(
@@ -3132,8 +3017,8 @@ class _StrategyPageState extends State<StrategyPage> {
                         )
                       : !draggable
                           ? IconButton(
-                              tooltip: context.pick('搜索时不可拖拽',
-                                  'Dragging is off while searching'),
+                              tooltip: context.pick(
+                                  '搜索时不可拖拽', 'Dragging is off while searching'),
                               constraints: const BoxConstraints(
                                   minWidth: 44, minHeight: 44),
                               onPressed: () => showSkySnackBar(
@@ -3161,52 +3046,51 @@ class _StrategyPageState extends State<StrategyPage> {
                               ),
                             ),
                 ),
-              ],
-            ),
-          ],
-        );
-      },
-    );
-    final Widget cardBody = Material(
-      color: AppColors.transparent,
-      child: InkWell(
-        key: ValueKey<String>('policy-toggle-${policy.id}'),
-        onTap: () => setState(() => expanded
-            ? _expandedPolicies.remove(policy.id)
-            : _expandedPolicies.add(policy.id)),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              header,
-              if (expanded)
-                Padding(
-                  // Full card width: the outer right padding is
-                  // sm, so sm more aligns fields with the left
-                  // lg inset instead of the header controls.
-                  padding: const EdgeInsets.only(
-                      top: AppSpacing.sm, right: AppSpacing.sm),
+                moreAction: KeyedSubtree(
+                  key: ValueKey<String>('policy-actions-row-${policy.id}'),
+                  child: SkyMoreActionsButton<String>(
+                    key: ValueKey<String>('policy-actions-${policy.id}'),
+                    tooltip: context.pick('规则操作', 'Rule actions'),
+                    onSelected: (String picked) {
+                      if (picked == 'edit') _editPolicy(policy);
+                    },
+                    itemBuilder: (BuildContext context) =>
+                        <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        key: ValueKey<String>('policy-edit-${policy.id}'),
+                        value: 'edit',
+                        child: Row(
+                          children: <Widget>[
+                            Icon(Icons.edit_outlined,
+                                size: 18, color: context.palette.textSecondary),
+                            const SizedBox(width: AppSpacing.sm),
+                            Text(context.pick('编辑规则', 'Edit rule')),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+                child: Padding(
+                  // Full card width below the template head:
+                  // the outer right padding is sm, so sm more
+                  // aligns fields with the left lg inset.
+                  padding: const EdgeInsets.only(right: AppSpacing.sm),
                   child: Column(
                     key: ValueKey<String>('policy-fields-${policy.id}'),
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       Text(context.tr('信息'),
-                          style: AppText.of(context).caption().copyWith(
-                              fontWeight: FontWeight.w700)),
+                          style: AppText.of(context)
+                              .caption()
+                              .copyWith(fontWeight: FontWeight.w700)),
                       Opacity(
                         opacity: policy.enabled ? 1 : 0.45,
                         child: style == null
                             ? Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
-                                  fieldRow(
-                                    context.pick('状态', 'Status'),
-                                    policy.enabled
-                                        ? context.pick('已启用', 'Enabled')
-                                        : context.pick('已关闭', 'Disabled'),
-                                  ),
                                   fieldRow(
                                     context.pick('匹配', 'Match'),
                                     '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
@@ -3224,8 +3108,8 @@ class _StrategyPageState extends State<StrategyPage> {
                               )
                             // 信息样式：匹配/出口是走向字段，
                             // 当前是节点字段；简洁/徽标只留走向，
-                            // 详细全显，自定义按勾选。字段区
-                            // 同样整宽，不再被表头控件挤压。
+                            // 详细全显，自定义按勾选。状态只由
+                            // 功能区开关说一次，不进字段区。
                             : CardInfoView(
                                 style: style,
                                 items: <CardInfoItem>[
@@ -3246,63 +3130,14 @@ class _StrategyPageState extends State<StrategyPage> {
                                     label: context.pick('当前', 'Current'),
                                     value: currentLabel,
                                   ),
-                                  CardInfoItem(
-                                    field: CardInfoField.status,
-                                    label: context.pick('状态', 'Status'),
-                                    value: policy.enabled
-                                        ? context.pick('已启用', 'Enabled')
-                                        : context.pick('已关闭', 'Disabled'),
-                                  ),
                                 ],
                               ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      // 展开操作段只留 ⋯ 圆钮（全站共用
-                      // SkyMoreActionsButton）：原底部全部
-                      // 操作（编辑规则）收进菜单，不丢失。
-                      Row(
-                        key: ValueKey<String>(
-                            'policy-actions-row-${policy.id}'),
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: <Widget>[
-                          Text(context.tr('操作'),
-                              style: AppText.of(context)
-                                  .caption()
-                                  .copyWith(fontWeight: FontWeight.w700)),
-                          SkyMoreActionsButton<String>(
-                            key: ValueKey<String>(
-                                'policy-actions-${policy.id}'),
-                            tooltip:
-                                context.pick('规则操作', 'Rule actions'),
-                            onSelected: (String picked) {
-                              if (picked == 'edit') _editPolicy(policy);
-                            },
-                            itemBuilder: (BuildContext context) =>
-                                <PopupMenuEntry<String>>[
-                              PopupMenuItem<String>(
-                                key: ValueKey<String>(
-                                    'policy-edit-${policy.id}'),
-                                value: 'edit',
-                                child: Row(
-                                  children: <Widget>[
-                                    Icon(Icons.edit_outlined,
-                                        size: 18,
-                                        color:
-                                            context.palette.textSecondary),
-                                    const SizedBox(width: AppSpacing.sm),
-                                    Text(context.pick(
-                                        '编辑规则', 'Edit rule')),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
                       ),
                     ],
                   ),
                 ),
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -3324,6 +3159,8 @@ class _StrategyPageState extends State<StrategyPage> {
       child: SkyCard(
         style: style,
         contentPadding: EdgeInsets.zero,
+        // See scene card: keep SkyCard off AnimatedSize.
+        collapsedSummary: const SizedBox.shrink(),
         child: cardBody,
       ),
     );
@@ -6269,8 +6106,7 @@ class _StrategyPageState extends State<StrategyPage> {
             d.kind == PolicyDiagnosisKind.hit ||
             d.kind == PolicyDiagnosisKind.sharedHit)
         .length;
-    return context.pick(
-        '命中 $hit/${diags.length}', 'Hits $hit/${diags.length}');
+    return context.pick('命中 $hit/${diags.length}', 'Hits $hit/${diags.length}');
   }
 
   String _hitSummaryLabel() {

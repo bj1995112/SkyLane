@@ -15,7 +15,6 @@ import 'exit_node_tile.dart';
 import 'locate_current.dart';
 import 'card_style_picker.dart';
 import 'node_detail_sheet.dart';
-import 'proxy_card_standard.dart' show ProxyFoldCapsule;
 
 /// Unsupported-node wording: [ExitNode.isUnsupported] covers both
 /// xhttp transports and Tailscale endpoints, but they are different
@@ -319,14 +318,18 @@ Future<void> showNodeFavoriteScopeMenu(
 /// The one rich node row for every node-picking entrance （代理 →
 /// 全部 / 未分组 / 分组展开， 策略 → 出口池 / 规则手动指定， 首页
 /// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
-/// 编辑多选， 池编辑成员勾选， 全局搜索定位）: flag badge, bold
-/// full-wrapping name, favorite scope chip, protocol + latency
-/// capsule, favorite star inside the card at the row tail,
-/// violet highlight
-/// when selected. Entrances that need extra controls （池编辑的
-/// 成员勾选框 / 手动单选， 代理链的跳序） pass them through
-/// [leadingControl] / [trailingControl] / [orderIndex] instead of
-/// forking the row.
+/// 编辑多选， 池编辑成员勾选， 全局搜索定位）, rendered through
+/// the one [SkyCardTemplate] （定版 2027-01-01): left the flag
+/// badge, bold full-wrapping name and at most four summary
+/// fields (favorite scope / hop / other-pool chips, protocol,
+/// latency capsule); right rail in fixed order — palette +
+/// expand, favorite star as the status control (with the
+/// selected check), then the ⋯ more entry (no ⓘ anywhere).
+/// Expanding never moves the rail; region / source / tag
+/// details run full width underneath. Entrances that need
+/// extra controls （池编辑的成员勾选框 / 手动单选， 代理链的
+/// 跳序） pass them through [leadingControl] /
+/// [trailingControl] / [orderIndex] instead of forking the row.
 class NodePickerRow extends StatefulWidget {
   const NodePickerRow({
     super.key,
@@ -351,12 +354,14 @@ class NodePickerRow extends StatefulWidget {
   final FavoriteScope? favoriteScope;
   final VoidCallback? onFavoriteTap;
 
-  /// ⋯ / long-press menu (proxy page); hidden when null.
+  /// ⋯ menu (proxy page), in the rail's more slot; also
+  /// the long-press action. Hidden when null and no
+  /// [onDetailTap] either.
   final VoidCallback? onNodeMenu;
 
-  /// Detail entry via long-press (and the ⋯ menu where one
-  /// exists); no ⓘ button on the row tail. Tapping the row
-  /// itself always stays select-only.
+  /// Detail entry: the ⋯ more slot when there is no menu
+  /// (and long-press); no ⓘ button anywhere. Tapping the
+  /// row itself always stays select-only.
   final VoidCallback? onDetailTap;
 
   /// Upstream （链式） node name shown on the protocol line.
@@ -384,9 +389,10 @@ class NodePickerRow extends StatefulWidget {
 }
 
 class _NodePickerRowState extends State<NodePickerRow> {
-  /// Collapsed by default: name + protocol/latency route
-  /// summary; the chevron expands region/source/tag details.
-  /// Tapping the row itself still selects the node.
+  /// Collapsed by default: name + protocol/latency summary;
+  /// the rail's expand capsule opens region/source/tag
+  /// details full width below. Tapping the row itself still
+  /// selects the node.
   bool _expanded = false;
 
   @override
@@ -411,13 +417,114 @@ class _NodePickerRowState extends State<NodePickerRow> {
     );
     // Card style: global < 代理 scope < this node's slot.
     // Appearance paints the row shell; the info style gates
-    // 协议 / 延迟 / 地区 / 状态 chips (name always shows).
+    // 协议 / 延迟 / 地区 / 状态 chips (name always shows);
+    // the left/right gap follows the style's railGap.
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
             scope: CardStyleScope.proxy, slotId: 'node.${node.id}')
         : null;
     bool shows(CardInfoField field) =>
         style == null || style.fields.contains(field);
+
+    // Summary field one: status chips （收藏作用域 / 跳序 /
+    // 其他池当前 / 信息·不支持）.
+    final List<Widget> chips = <Widget>[
+      if (!node.isInfo &&
+          favoriteScope != null &&
+          favoriteScope != FavoriteScope.none)
+        TagChip(
+          label: nodeFavoriteScopeLabel(favoriteScope),
+          color: favoriteScope == FavoriteScope.poolOnly
+              ? AppColors.accentViolet
+              : context.palette.warning,
+        ),
+      if (orderIndex != null)
+        TagChip(
+          label: context.pick(
+            '第 $orderIndex 跳',
+            'Hop $orderIndex',
+          ),
+          color: AppColors.accentViolet,
+        ),
+      for (final String poolName in otherPoolNames)
+        TagChip(
+          label: context.pick(
+            '$poolName 当前',
+            '$poolName current',
+          ),
+          color: AppColors.accentBlue,
+        ),
+      if (node.isInfo || node.isUnsupported)
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s6,
+            vertical: AppSpacing.s1,
+          ),
+          decoration: BoxDecoration(
+            color: context.palette.warning.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(
+              color: context.palette.warning.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Text(
+            context.tr(node.isInfo ? '信息' : unsupportedNodeChipLabel(node)),
+            style: TextStyle(
+              color: context.palette.warning,
+              fontSize: AppType.label,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+    ];
+    final bool showProtocolText = node.isInfo ||
+        node.isUnsupported ||
+        (style == null || style.infoStyle == CardInfoStyle.detailed) &&
+            shows(CardInfoField.protocol);
+    final bool showLatencyCapsule =
+        (node.isInfo || node.latencyLabel.isNotEmpty) &&
+            (style == null ||
+                style.infoStyle == CardInfoStyle.detailed ||
+                node.isInfo ||
+                node.isUnsupported) &&
+            shows(CardInfoField.latency);
+    // 信息版式跟随：简洁=一行文字，徽标=字段芯片，自定义=
+    // 两列小格；详细保留上面的地区徽标+协议文字+延迟胶囊
+    // 标准版式。徽标与详细字段相同但版式真不同。
+    final bool showInfoView = style != null &&
+        !node.isInfo &&
+        !node.isUnsupported &&
+        style.infoStyle != CardInfoStyle.detailed;
+
+    // Rail status slot: selected check + entrance control
+    // （手动单选） + favorite star, in that order; nothing
+    // when none apply.
+    final List<Widget> statusControls = <Widget>[
+      if (selected && node.isSelectableExit)
+        const Icon(
+          Icons.check_circle,
+          size: 20,
+          color: AppColors.accentViolet,
+        ),
+      if (trailingControl != null) trailingControl,
+      if (!node.isInfo && !node.isUnsupported && favoriteScope != null)
+        _favoriteStarButton(context, favoriteScope, onFavoriteTap),
+    ];
+    // ⋯ more slot: the node menu where one exists (it
+    // carries 查看详情）, otherwise the detail sheet
+    // itself — the ⓘ replacement. Info nodes go straight
+    // to their detail, as long-press always did.
+    final VoidCallback? moreTap =
+        node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap);
+    final String detailLine = <String>[
+      if (node.regionName.isNotEmpty)
+        node.city.isEmpty
+            ? node.regionName
+            : '${node.regionName} · ${node.city}',
+      if (node.sourceName.isNotEmpty) node.sourceName,
+      if (node.tags.isNotEmpty) node.tags.join(' · '),
+    ].join(' · ');
+
     final Widget row = Semantics(
       button: node.isSelectableExit,
       selected: selected && node.isSelectableExit,
@@ -464,261 +571,137 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         : context.palette.border,
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    if (leadingControl != null) leadingControl,
-                    if (shows(CardInfoField.region) &&
-                        style?.infoStyle != CardInfoStyle.custom)
-                      RegionBadge(
-                          code: node.regionCode, size: AppSpacing.iconTile)
-                    else
-                      const SizedBox(width: AppSpacing.iconTile),
-                    const SizedBox(width: AppSpacing.s6),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            displayName,
-                            style: AppText.of(context).body().copyWith(
-                                  fontSize: AppType.title,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                          const SizedBox(height: AppSpacing.xxs),
-                          Wrap(
-                            spacing: AppSpacing.s6,
-                            runSpacing: AppSpacing.xs,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: <Widget>[
-                              if (!node.isInfo &&
-                                  favoriteScope != null &&
-                                  favoriteScope != FavoriteScope.none)
-                                TagChip(
-                                  label: nodeFavoriteScopeLabel(favoriteScope),
-                                  color: favoriteScope == FavoriteScope.poolOnly
-                                      ? AppColors.accentViolet
-                                      : context.palette.warning,
-                                ),
-                              if (orderIndex != null)
-                                TagChip(
-                                  label: context.pick(
-                                    '第 $orderIndex 跳',
-                                    'Hop $orderIndex',
-                                  ),
-                                  color: AppColors.accentViolet,
-                                ),
-                              for (final String poolName in otherPoolNames)
-                                TagChip(
-                                  label: context.pick(
-                                    '$poolName 当前',
-                                    '$poolName current',
-                                  ),
-                                  color: AppColors.accentBlue,
-                                ),
-                              if (node.isInfo || node.isUnsupported)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: AppSpacing.s6,
-                                    vertical: AppSpacing.s1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: context.palette.warning
-                                        .withValues(alpha: 0.14),
-                                    borderRadius:
-                                        BorderRadius.circular(AppRadius.pill),
-                                    border: Border.all(
-                                      color: context.palette.warning
-                                          .withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    context.tr(node.isInfo
-                                        ? '信息'
-                                        : unsupportedNodeChipLabel(node)),
-                                    style: TextStyle(
-                                      color: context.palette.warning,
-                                      fontSize: AppType.label,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              if (node.isInfo ||
-                                  node.isUnsupported ||
-                                  (style == null ||
-                                          style.infoStyle ==
-                                              CardInfoStyle.detailed) &&
-                                      shows(CardInfoField.protocol))
-                                Text(
-                                  node.isInfo
-                                      ? context.tr('订阅信息 · 不是可用出口')
-                                      : node.isUnsupported
-                                          ? context.tr(
-                                              unsupportedNodeDetailLabel(node))
-                                          : '${node.protocol}'
-                                              '${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}'
-                                              '${detourName == null ? '' : ' · 经 $detourName 中转'}',
-                                  style: AppText.of(context)
-                                      .bodySmall()
-                                      .copyWith(fontSize: AppType.bodyCompact),
-                                ),
-                              if ((node.isInfo ||
-                                      node.latencyLabel.isNotEmpty) &&
-                                  (style == null ||
-                                      style.infoStyle ==
-                                          CardInfoStyle.detailed ||
-                                      node.isInfo ||
-                                      node.isUnsupported) &&
-                                  shows(CardInfoField.latency))
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: AppSpacing.s9,
-                                      vertical: AppSpacing.xs),
-                                  decoration: BoxDecoration(
-                                    color: context.palette.surfaceMuted,
-                                    borderRadius:
-                                        BorderRadius.circular(AppRadius.pill),
-                                  ),
-                                  child: Text(
-                                    node.isInfo
-                                        ? context.tr('信息')
-                                        : node.latencyLabel,
-                                    style: AppText.of(context).mono(
-                                      size: 11.5,
-                                      color: node.isInfo || node.latencyMs <= 0
-                                          ? context.palette.textMuted
-                                          : context.palette.textPrimary,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          // 信息版式跟随：简洁=一行文字，徽标=字段
-                          // 芯片，自定义=两列小格；详细保留上面的
-                          // 地区徽标+协议文字+延迟胶囊标准版式。
-                          // 徽标与详细字段相同但版式真不同。
-                          if (style != null &&
-                              !node.isInfo &&
-                              !node.isUnsupported &&
-                              style.infoStyle != CardInfoStyle.detailed) ...[
-                            const SizedBox(height: AppSpacing.xs),
-                            CardInfoView(style: style, items: <CardInfoItem>[
-                              CardInfoItem(
-                                field: CardInfoField.protocol,
-                                value:
-                                    '${node.protocol}${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}${detourName == null ? '' : ' · 经 $detourName 中转'}',
-                              ),
-                              if (node.latencyLabel.isNotEmpty)
-                                CardInfoItem(
-                                  field: CardInfoField.latency,
-                                  value: node.latencyLabel,
-                                ),
-                              if (style.infoStyle == CardInfoStyle.custom)
-                                CardInfoItem(
-                                  field: CardInfoField.region,
-                                  value: node.regionCode.isEmpty
-                                      ? '--'
-                                      : node.regionCode,
-                                ),
-                            ]),
-                          ],
-                        ],
+            child: SkyCardTemplate(
+              title: displayName,
+              titleWidget: Text(
+                displayName,
+                softWrap: true,
+                overflow: TextOverflow.visible,
+                style: AppText.of(context).body().copyWith(
+                      fontSize: AppType.title,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              leading: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (leadingControl != null) leadingControl,
+                  if (shows(CardInfoField.region) &&
+                      style?.infoStyle != CardInfoStyle.custom)
+                    RegionBadge(
+                        code: node.regionCode, size: AppSpacing.iconTile)
+                  else
+                    const SizedBox(width: AppSpacing.iconTile),
+                ],
+              ),
+              summary: <Widget>[
+                if (chips.isNotEmpty)
+                  Wrap(
+                    spacing: AppSpacing.s6,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: chips,
+                  ),
+                if (showProtocolText)
+                  Text(
+                    node.isInfo
+                        ? context.tr('订阅信息 · 不是可用出口')
+                        : node.isUnsupported
+                            ? context.tr(unsupportedNodeDetailLabel(node))
+                            : '${node.protocol}'
+                                '${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}'
+                                '${detourName == null ? '' : ' · 经 $detourName 中转'}',
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                if (showLatencyCapsule)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: context.palette.surfaceMuted,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      node.isInfo ? context.tr('信息') : node.latencyLabel,
+                      style: AppText.of(context).mono(
+                        size: 11.5,
+                        color: node.isInfo || node.latencyMs <= 0
+                            ? context.palette.textMuted
+                            : context.palette.textPrimary,
+                        weight: FontWeight.w600,
                       ),
                     ),
-                    // Trailing controls stay compact (28dp wide,
-                    // full 44dp tall) with tight gaps: at 360dp the
-                    // check + ⓘ + ⋯ squeezed the two-line node name
-                    // to 140dp. constraints alone do not shrink an
-                    // M3 IconButton (its style minimumSize wins), so
-                    // the style minimum is set explicitly; 28dp
-                    // buttons + 6/2dp gaps give the name column
-                    // back >150dp while ⓘ / ⋯ keep full-height
-                    // touch targets.
-                    const SizedBox(width: AppSpacing.xxs),
-                    if (selected && node.isSelectableExit)
-                      const Padding(
-                        padding: EdgeInsets.only(right: AppSpacing.xxs),
-                        child: Icon(
-                          Icons.check_circle,
-                          size: 20,
-                          color: AppColors.accentViolet,
-                        ),
+                  ),
+                if (showInfoView)
+                  CardInfoView(style: style, items: <CardInfoItem>[
+                    CardInfoItem(
+                      field: CardInfoField.protocol,
+                      value:
+                          '${node.protocol}${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}${detourName == null ? '' : ' · 经 $detourName 中转'}',
+                    ),
+                    if (node.latencyLabel.isNotEmpty)
+                      CardInfoItem(
+                        field: CardInfoField.latency,
+                        value: node.latencyLabel,
                       ),
-                    if (trailingControl != null) trailingControl,
-                    if (!node.isInfo &&
-                        !node.isUnsupported &&
-                        favoriteScope != null)
-                      _favoriteStarButton(context, favoriteScope,
-                          onFavoriteTap),
-                    // 卡头最终版：调色板 + 展开/收起胶囊右；
-                    // ⋯ 不进卡头/摘要行，进展开操作段。
-                    CardStyleEntryButton(
+                    if (style.infoStyle == CardInfoStyle.custom)
+                      CardInfoItem(
+                        field: CardInfoField.region,
+                        value: node.regionCode.isEmpty ? '--' : node.regionCode,
+                      ),
+                  ]),
+              ],
+              palette: style == null
+                  ? null
+                  : CardStyleEntryButton(
                       slotId: 'node.${node.id}',
                       slotLabel: displayName,
                       scope: CardStyleScope.proxy,
                       compact: true,
                     ),
-                    ProxyFoldCapsule(
-                      key: ValueKey<String>('node-expand-${node.id}'),
-                      expanded: _expanded,
-                      onTap: () => setState(() => _expanded = !_expanded),
+              expanded: _expanded,
+              onExpansionChanged: (bool value) =>
+                  setState(() => _expanded = value),
+              statusControl: statusControls.isEmpty
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: statusControls,
                     ),
-                  ],
-                ),
-                if (_expanded) ...<Widget>[
-                  const SizedBox(height: AppSpacing.sm),
-                  // 展开信息/内容/操作三段（最终版）：摘要字段
-                  // 保留，内容段放地区/来源/标签，操作段只留 ⋯。
-                  Text(context.tr('信息'),
-                      style: AppText.of(context).caption().copyWith(
-                          fontWeight: FontWeight.w700)),
-                  Text(
-                    '${node.protocol} · ${node.latencyLabel.isEmpty ? context.tr('未测速') : node.latencyLabel}',
-                    style: AppText.of(context)
-                        .bodySmall()
-                        .copyWith(fontSize: AppType.bodyCompact),
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
+              moreAction: moreTap == null
+                  ? null
+                  : SkyMoreActionsButton<void>(
+                      key: ValueKey<String>('node-menu-${node.id}'),
+                      tooltip: context.tr(onNodeMenu != null && !node.isInfo
+                          ? '节点操作'
+                          : '查看节点详情'),
+                      onPressed: moreTap,
+                    ),
+              gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+              // 展开内容整宽在下：地区/来源/标签（摘要已说的
+              // 协议/延迟/收藏不重复，⋯ 在功能区不重复）。
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
                   Text(context.tr('内容'),
-                      style: AppText.of(context).caption().copyWith(
-                          fontWeight: FontWeight.w700)),
+                      style: AppText.of(context)
+                          .caption()
+                          .copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: AppSpacing.xs),
                   Text(
-                    <String>[
-                      if (node.regionName.isNotEmpty)
-                        node.city.isEmpty
-                            ? node.regionName
-                            : '${node.regionName} · ${node.city}',
-                      if (node.sourceName.isNotEmpty) node.sourceName,
-                      if (node.tags.isNotEmpty) node.tags.join(' · '),
-                    ].join(' · '),
+                    detailLine.isEmpty
+                        ? context.pick('暂无地区/来源信息', 'No region/source info')
+                        : detailLine,
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
                   ),
-                  if (!node.isInfo && onNodeMenu != null) ...<Widget>[
-                    const SizedBox(height: AppSpacing.xs),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: <Widget>[
-                        Text(context.tr('操作'),
-                            style: AppText.of(context).caption().copyWith(
-                                fontWeight: FontWeight.w700)),
-                        SkyMoreActionsButton<void>(
-                          key: ValueKey<String>('node-menu-${node.id}'),
-                          tooltip: context.tr('节点操作'),
-                          onPressed: onNodeMenu,
-                        ),
-                      ],
-                    ),
-                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -737,11 +720,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
     return styledRow;
   }
 
-  /// Favorite star inside the card at the row tail (no floating
+  /// Favorite star in the rail's status slot (no floating
   /// overlay to clip or cover the previous card): gold = 全局
   /// 收藏， violet = 仅本池收藏， gold with violet dot = both,
   /// outline = none. Compact 28dp wide, 44dp tall like the
-  /// other row-tail controls.
+  /// other rail controls.
   Widget _favoriteStarButton(
     BuildContext context,
     FavoriteScope favoriteScope,
@@ -806,9 +789,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
 
 /// DIRECT / REJECT specification row, shared by every picker
 /// that offers those sentinel exits （首页池 / 规则指定， 代理池
-/// 展开面板， 策略规则编辑， 池编辑）: radio + label + detail +
-/// 已指定， violet highlight when picked. One component so the
-/// sentinel rows never drift from the node rows beside them.
+/// 展开面板， 策略规则编辑， 池编辑）: the same
+/// [SkyCardTemplate] as the node rows beside it — label +
+/// detail on the left, radio (+ 已指定） as the rail status
+/// control, violet highlight when picked. One component so
+/// the sentinel rows never drift from the node rows.
 class SpecialNodePickerRow extends StatelessWidget {
   const SpecialNodePickerRow({
     super.key,
@@ -853,33 +838,38 @@ class SpecialNodePickerRow extends StatelessWidget {
                     : context.palette.border,
               ),
             ),
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  picked
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
-                  size: 20,
-                  color:
-                      picked ? AppColors.accentBlue : context.palette.textMuted,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(label,
-                          style: AppText.of(context)
-                              .body()
-                              .copyWith(fontWeight: FontWeight.w600)),
-                      Text(detail, style: AppText.of(context).bodySmall()),
-                    ],
-                  ),
-                ),
-                if (picked)
-                  Text(context.tr('已指定'), style: AppText.of(context).caption()),
+            child: SkyCardTemplate(
+              title: label,
+              titleWidget: Text(
+                label,
+                softWrap: true,
+                overflow: TextOverflow.visible,
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              summary: <Widget>[
+                Text(detail, style: AppText.of(context).bodySmall()),
               ],
+              statusControl: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    picked
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 20,
+                    color: picked
+                        ? AppColors.accentBlue
+                        : context.palette.textMuted,
+                  ),
+                  if (picked) ...<Widget>[
+                    const SizedBox(width: AppSpacing.xs),
+                    Text(context.tr('已指定'),
+                        style: AppText.of(context).caption()),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -1154,7 +1144,7 @@ class NodePickerList extends StatefulWidget {
   /// chain hop order; default derives from the selected node.
   final String? bannerSubtitle;
 
-  /// ⓘ detail override per row. Default (null): when [controller]
+  /// ⋯ detail override per row. Default (null): when [controller]
   /// is present every row opens the shared node detail sheet
   /// (detail + manual edit / copy-as-manual), so every entrance
   /// built on this list gets 查看节点详情 without extra wiring;
@@ -1183,7 +1173,7 @@ class _NodePickerListState extends State<NodePickerList> {
   /// Rough row extent (row + spacing) used only to land near a
   /// deep selected row before the exact refinement pass measures
   /// the built row.
-  static const double _rowExtentEstimate = 78;
+  static const double _rowExtentEstimate = 95; // standard-template row
 
   String _query = '';
   int _cap = _pageSize;
@@ -1385,7 +1375,9 @@ class _NodePickerListState extends State<NodePickerList> {
         value.clamp(0, position.maxScrollExtent).toDouble();
     Future<void> moveTo(double target) async {
       final double clamped = clampOffset(target);
-      if (instant || context.reduceMotion) {
+      if (instant ||
+          context.reduceMotion ||
+          (clamped - _scrollController.offset).abs() > widget.maxHeight) {
         _scrollController.jumpTo(clamped);
       } else {
         await _scrollController.animateTo(
@@ -1400,8 +1392,21 @@ class _NodePickerListState extends State<NodePickerList> {
       await moveTo(index * _rowExtentEstimate - widget.maxHeight * 0.33);
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
+      // Estimate can miss by more than the cache extent on
+      // tall template rows: step through the list until the
+      // row builds (down first, then back up), then refine.
+      for (int step = 0;
+          step < 40 && _rowKey(nodeId).currentContext == null;
+          step++) {
+        final double next = _scrollController.offset +
+            (step < 20 ? widget.maxHeight * 0.8 : -widget.maxHeight * 0.8);
+        if (next < 0 && step >= 20) break;
+        await moveTo(next);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+      }
     }
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0; attempt < 6; attempt++) {
       final BuildContext? rowContext = _rowKey(nodeId).currentContext;
       final BuildContext? listContext = _listKey.currentContext;
       if (rowContext == null || listContext == null) return;

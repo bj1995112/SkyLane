@@ -18,7 +18,7 @@ import '../widgets/card_system.dart';
 import '../widgets/status_dot.dart';
 
 /// 洞察 — 一张区块卡：谁在走哪条路（目的地 / 按应用 / 连接）。
-/// 套全站卡片规矩最终版（一壳一头三问四字段一钮不重复）：
+/// 套卡片标准模板（左信息右功能区）：
 /// 默认折叠只留真实摘要，展开完整内容原样。
 /// 结论条、会话去向、流量历史已删（首页与策略页有替代），
 /// 只保留订阅额度警告小字。行左侧色条标去向：紫代理、
@@ -639,14 +639,13 @@ class _InsightsPageState extends State<InsightsPage> {
   // The one card: destinations / apps / connections, counted
   // segments, shared search + sort, colour-coded route rows.
   // ------------------------------------------------------------------
-  /// 洞察「现在」区块卡（卡片规矩最终版：一壳一头、三问四字段、
-  /// 一钮、不重复）。同壳标题左、调色板+折叠胶囊右，副标题
-  /// 不与摘要重复；默认折叠，摘要只答状态/对象/能做什么，
-  /// 四个真实字段（状态 · 目的地 · 按应用 · 活跃连接），
-  /// 右端唯一主操作是折叠胶囊本身；展开后完整内容原样
-  /// （占比条 / 页签 / 筛选 / 搜索排序 / 条目行，同套本规矩）。折叠状态持久化；外观跟随全局、洞察范围与
-  /// 现在卡单卡覆盖走现有卡外观编辑。外部跳转（首页/策略）
-  /// 落地即展开，不让跳转扑空。
+  /// 洞察「现在」区块卡（标准模板：左信息右功能区）。
+  /// 左边四个真实字段摘要（状态只说一次 · 目的地 · 按应用
+  /// · 活跃连接），功能区调色板+展开，无主操作；默认折叠，
+  /// 展开后完整内容整宽在下原样（占比条 / 页签 / 筛选 /
+  /// 搜索排序 / 条目行）。折叠状态持久化；外观跟随全局、
+  /// 洞察范围与现在卡单卡覆盖走现有卡外观编辑。外部跳转
+  /// （首页/策略）落地即展开，不让跳转扑空。
   bool get _nowCollapsed =>
       widget.controller?.insightsNowCollapsed ?? _localNowCollapsed;
   bool _localNowCollapsed = true;
@@ -777,9 +776,32 @@ class _InsightsPageState extends State<InsightsPage> {
         },
       ],
     );
-    if (!context.hasCardStyleProvider) {
-      // Plain shell (isolated embeds/tests): same 一头 shape —
-      // title left, fold capsule right.
+    final ResolvedCardStyle? style = context.hasCardStyleProvider
+        ? context.resolvedCardStyle(
+            scope: CardStyleScope.insights,
+            slotId: 'insights.now',
+          )
+        : null;
+    final Widget template = SkyCardTemplate(
+      hideSummaryWhenExpanded: true,
+      title: context.pick('现在', 'Now'),
+      foldKey: const ValueKey<String>('insights-now-fold'),
+      summaryWidget: summary,
+      palette: style == null
+          ? null
+          : CardStyleEntryButton(
+              slotId: 'insights.now',
+              slotLabel: context.pick('洞察现在卡', 'Insights Now Card'),
+              scope: CardStyleScope.insights,
+              compact: true,
+            ),
+      expanded: !_nowCollapsed,
+      onExpansionChanged: (bool e) => _setNowCollapsed(!e),
+      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: body,
+    );
+    if (style == null) {
+      // Plain shell (isolated embeds/tests): same template.
       return Container(
         key: const ValueKey<String>('insights-now-card'),
         width: double.infinity,
@@ -789,57 +811,20 @@ class _InsightsPageState extends State<InsightsPage> {
           borderRadius: BorderRadius.circular(AppRadius.card),
           border: Border.all(color: context.palette.border),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    context.pick('现在', 'Now'),
-                    style: AppText.of(context).sectionTitle().copyWith(
-                        fontSize: AppType.subtitle,
-                        fontWeight: FontWeight.w700),
-                  ),
-                ),
-                TextButton(
-                  key: const ValueKey<String>('insights-now-fold'),
-                  style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-                  onPressed: () => _setNowCollapsed(!_nowCollapsed),
-                  child: Text(_nowCollapsed
-                      ? context.pick('展开', 'Expand')
-                      : context.pick('收起', 'Collapse')),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_nowCollapsed) summary else body,
-          ],
-        ),
+        child: template,
       );
     }
     return SkyCard(
       key: const ValueKey<String>('insights-now-card'),
-      style: context.resolvedCardStyle(
-        scope: CardStyleScope.insights,
-        slotId: 'insights.now',
-      ),
-      title: context.pick('现在', 'Now'),
-      trailing: CardStyleEntryButton(
-        slotId: 'insights.now',
-        slotLabel: context.pick('洞察现在卡', 'Insights Now Card'),
-        scope: CardStyleScope.insights,
-        compact: true,
-      ),
-      collapsible: true,
-      expanded: !_nowCollapsed,
-      onExpansionChanged: (bool e) => _setNowCollapsed(!e),
-      foldKey: const ValueKey<String>('insights-now-fold'),
-      collapsedSummary: summary,
+      style: style,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-      child: body,
+      child: template,
     );
   }
 

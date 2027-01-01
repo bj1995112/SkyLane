@@ -1,5 +1,5 @@
 /// 工具页三布局（A 分组列表默认 / B 等宽三页签 / C 入口
-/// 宫格）+ 洞察页区块卡（卡片规矩最终版：一壳一头三问四字段
+/// 宫格）+ 洞察页卡（标准模板左信息右功能区
 /// 一钮不重复，默认折叠真实摘要，折叠持久化，外观跟随
 /// 全局可单卡覆盖）+ toolsLayout / 洞察主题一键推荐登记。
 library;
@@ -182,8 +182,7 @@ void main() {
     for (final double h in tabHeights) {
       expect(h, closeTo(tabHeights.first, 0.5));
     }
-    expect(
-        find.byKey(const ValueKey<String>('tools-group-shell-diag')),
+    expect(find.byKey(const ValueKey<String>('tools-group-shell-diag')),
         findsOneWidget);
     expect(find.text('链路追踪'), findsOneWidget);
     expect(find.text('自动化'), findsNothing);
@@ -288,14 +287,15 @@ void main() {
     expect(find.byKey(const ValueKey<String>('insights-now-fold')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('insights-now-summary')),
-        findsOneWidget);
+        findsWidgets);
     expect(find.text('目的地 1'), findsOneWidget);
     expect(find.text('按应用 1'), findsOneWidget);
     expect(find.text('活跃连接 1'), findsOneWidget);
     expect(find.text('api.example.com'), findsNothing);
     expect(find.textContaining('搜索域名'), findsNothing);
 
-    // Expand: full original content, summary gone, persisted.
+    // Expand: full original content below, summary stays in
+    // the left info column (standard template), persisted.
     await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(controller.insightsNowCollapsed, isFalse);

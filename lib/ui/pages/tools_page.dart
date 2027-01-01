@@ -203,13 +203,14 @@ class _ToolsPageState extends State<ToolsPage> {
           title: '诊断与测速',
           shortTitle: '诊断',
           summary: context.pick(
-            '链路追踪 · 泄漏 · 解锁 · 全面诊断 · 测速，点开查看',
-            'Trace · leak · unlock · diagnosis · speed',
+            '9 项 · 链路追踪 · 泄漏检测 · 测速',
+            '9 tools · Trace · Leak · Speed',
           ),
           icon: Icons.monitor_heart_outlined,
           color: AppColors.catCyan,
           count: 9,
-          child: _rowsColumn(<Widget>[
+          child: _rowsColumn(
+            <Widget>[
               SkyRow(
                 icon: Icons.route_outlined,
                 color: AppColors.catCyan,
@@ -326,13 +327,14 @@ class _ToolsPageState extends State<ToolsPage> {
           title: '连接与系统',
           shortTitle: '系统',
           summary: context.pick(
-            '自动化规则 · 内核与内存状态，点开查看',
+            '自动化规则 · 内核与内存状态',
             'Automation · core and memory status',
           ),
           icon: Icons.memory_outlined,
           color: AppColors.catViolet,
           count: 2,
-          child: _rowsColumn(<Widget>[
+          child: _rowsColumn(
+            <Widget>[
               SkyRow(
                 icon: Icons.auto_mode_outlined,
                 color: AppColors.catViolet,
@@ -368,8 +370,8 @@ class _ToolsPageState extends State<ToolsPage> {
           title: '应用与数据',
           shortTitle: '数据',
           summary: context.pick(
-            '检查更新 · 设置 · 语言 · 外观 · 账号与云备份，点开查看',
-            'Updates · settings · language · appearance · backup',
+            '检查更新 · 设置 · 语言 · 外观',
+            'Updates · settings · language · appearance',
           ),
           icon: Icons.settings_outlined,
           color: AppColors.catOrange,
@@ -380,7 +382,8 @@ class _ToolsPageState extends State<ToolsPage> {
                   SkyThemeId.custom
               ? 6
               : 5,
-          child: _rowsColumn(<Widget>[
+          child: _rowsColumn(
+            <Widget>[
               _updateRow(),
               SkyRow(
                 icon: Icons.settings_outlined,
@@ -454,7 +457,6 @@ class _ToolsPageState extends State<ToolsPage> {
         ),
       ];
 
-
   /// Rows inside a group shell: same SkyRow set everywhere,
   /// divider-separated, no second card nested inside SkyCard.
   Widget _rowsColumn(List<Widget> children) {
@@ -483,19 +485,31 @@ class _ToolsPageState extends State<ToolsPage> {
     });
   }
 
-  /// Group shell: shared SkyCard following the global card
-  /// appearance (palette 外观 edits that scope, text colours
-  /// follow the template). Grouped layout folds per group
-  /// (persisted); tabs/grid show the current group expanded
-  /// in the same shell.
+  /// Group shell: standard template inside the shared
+  /// SkyCard appearance (page palette 外观 edits that
+  /// scope, text colours follow the template). Left title +
+  /// summary (<=4 fields), rail expand only — no per-group
+  /// palette. Grouped layout folds per group (persisted);
+  /// tabs/grid show the current group expanded in the same
+  /// shell (expanded null: no fold control, content full
+  /// width below).
   Widget _groupShell(_ToolsGroup group, {required bool collapsible}) {
     final bool expanded =
         !collapsible || _settings.toolsExpandedGroups.contains(group.key);
-    final Widget summary = Text(
-      group.summary,
-      style: AppText.of(context).bodySmall(),
+    final ResolvedCardStyle? style = context.hasCardStyleProvider
+        ? context.resolvedCardStyle(scope: CardStyleScope.global)
+        : null;
+    final Widget template = SkyCardTemplate(
+      hideSummaryWhenExpanded: true,
+      title: context.tr(group.title),
+      foldKey: ValueKey<String>('tools-group-${group.key}'),
+      summary: <Widget>[Text(group.summary)],
+      expanded: collapsible ? expanded : null,
+      onExpansionChanged: collapsible ? (_) => _toggleGroup(group.key) : null,
+      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: group.child,
     );
-    if (!context.hasCardStyleProvider) {
+    if (style == null) {
       return Container(
         key: ValueKey<String>('tools-group-shell-${group.key}'),
         width: double.infinity,
@@ -505,46 +519,21 @@ class _ToolsPageState extends State<ToolsPage> {
           borderRadius: BorderRadius.circular(AppRadius.card),
           border: Border.all(color: context.palette.border),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(context.tr(group.title),
-                      style: AppText.of(context).sectionTitle()),
-                ),
-                if (collapsible)
-                  TextButton(
-                    key: ValueKey<String>('tools-group-${group.key}'),
-                    onPressed: () => _toggleGroup(group.key),
-                    child: Text(expanded ? '收起' : '展开'),
-                  ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            summary,
-            if (expanded) group.child,
-          ],
-        ),
+        child: template,
       );
     }
     return SkyCard(
       key: ValueKey<String>('tools-group-shell-${group.key}'),
-      style: context.resolvedCardStyle(scope: CardStyleScope.global),
-      title: context.tr(group.title),
-      subtitle: group.summary,
-      collapsible: collapsible,
-      expanded: expanded,
-      onExpansionChanged:
-          collapsible ? (_) => _toggleGroup(group.key) : null,
-      foldKey: ValueKey<String>('tools-group-${group.key}'),
-      collapsedSummary: summary,
+      style: style,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.xs, vertical: AppSpacing.xs),
-      child: group.child,
+      child: template,
     );
   }
 
@@ -749,57 +738,57 @@ class _ToolsPageState extends State<ToolsPage> {
       children: <Widget>[
         IntrinsicHeight(
           child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            for (final _ToolsGroup group in groups)
-              Expanded(
-                child: Material(
-                  color: group.key == current.key
-                      ? context.palette.primarySolid.withValues(alpha: 0.12)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(AppRadius.lg),
-                  child: InkWell(
-                    key: ValueKey<String>('tools-tab-${group.key}'),
-                    onTap: () => _selectGroup(group.key),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (final _ToolsGroup group in groups)
+                Expanded(
+                  child: Material(
+                    color: group.key == current.key
+                        ? context.palette.primarySolid.withValues(alpha: 0.12)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(AppRadius.lg),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 56),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
-                      alignment: Alignment.center,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            context.tr(group.shortTitle),
-                            maxLines: 1,
-                            softWrap: false,
-                            textAlign: TextAlign.center,
-                            style: AppText.of(context).bodySmall().copyWith(
-                                  fontWeight: group.key == current.key
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                  color: group.key == current.key
-                                      ? context.palette.primarySolid
-                                      : null,
-                                ),
-                          ),
-                          const SizedBox(height: AppSpacing.xxs),
-                          Text(
-                            context.pick(
-                                '${group.count} 个入口', '${group.count} entries'),
-                            maxLines: 1,
-                            softWrap: false,
-                            textAlign: TextAlign.center,
-                            style: AppText.of(context).caption(),
-                          ),
-                        ],
+                    child: InkWell(
+                      key: ValueKey<String>('tools-tab-${group.key}'),
+                      onTap: () => _selectGroup(group.key),
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 56),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
+                        alignment: Alignment.center,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              context.tr(group.shortTitle),
+                              maxLines: 1,
+                              softWrap: false,
+                              textAlign: TextAlign.center,
+                              style: AppText.of(context).bodySmall().copyWith(
+                                    fontWeight: group.key == current.key
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                    color: group.key == current.key
+                                        ? context.palette.primarySolid
+                                        : null,
+                                  ),
+                            ),
+                            const SizedBox(height: AppSpacing.xxs),
+                            Text(
+                              context.pick('${group.count} 个入口',
+                                  '${group.count} entries'),
+                              maxLines: 1,
+                              softWrap: false,
+                              textAlign: TextAlign.center,
+                              style: AppText.of(context).caption(),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
           ),
         ),
         const SizedBox(height: AppSpacing.md),

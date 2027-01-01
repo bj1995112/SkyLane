@@ -2274,6 +2274,11 @@ class _SettingsContentState extends State<_SettingsContent>
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
+          // 左右间距（railGap，8–32）登记：推荐默认 14，随
+          // 卡片样式整包回出厂一并重置，撤销快照是整份
+          // cardStyleConfig（见 _applyRecommended 显示与省电）。
+          item('卡片左右间距', _railGapSummary(s.cardStyleConfig),
+              _railGapSummary(CardStyleConfig.factory)),
           // 策略页两布局与策略主题范围（场景条/流量走向区块）：
           // 推荐页签 + 策略主题跟随全局。场景条折叠状态
           // 本身不是样式，恢复推荐不动它；规则表仍用规则范围。
@@ -4661,6 +4666,31 @@ class _SettingsContentState extends State<_SettingsContent>
 
   /// 卡片样式摘要：全局外观 · 信息样式，另有范围/单卡覆盖时
   /// 一并报数，差异预览与行值共用同一口径。
+  /// 左右间距（railGap）摘要：任一层（全局/范围/单卡）写了
+  /// 非默认 14 的值即报出数值与处数；推荐值是 14（默认），
+  /// 随卡片样式回出厂重置。差异预览与偏离标记认这里。
+  String _railGapSummary(CardStyleConfig config) {
+    final List<double> deviating = <double>[
+      for (final CardStylePatch patch in <CardStylePatch>[
+        config.global,
+        ...config.scopes.values,
+        ...config.slots.values,
+      ])
+        if (patch.custom?.railGap != null &&
+            patch.custom!.railGap != CardCustomStyle.defaultRailGap)
+          patch.custom!.railGap!,
+    ];
+    if (deviating.isEmpty) {
+      return context.pick('14（默认）', '14 (default)');
+    }
+    final List<String> values =
+        deviating.map((double v) => '${v.round()}').toSet().toList()..sort();
+    return context.pick(
+      '${values.join(' / ')}（${deviating.length} 处）',
+      '${values.join(' / ')} (${deviating.length} places)',
+    );
+  }
+
   String _cardStyleSummary(CardStyleConfig config) {
     final ResolvedCardStyle global = config.resolve();
     final int overrides = config.scopes.length + config.slots.length;
@@ -4777,7 +4807,7 @@ class _SettingsContentState extends State<_SettingsContent>
             '单张卡点卡上的样式按钮选「主题」单独改，'
             '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
             '信息样式决定卡上显示哪些字段；点保存后生效，'
-            '自适应高度默认开，关则固定高度；恢复推荐回到奶油渐变 · 详细 · 自适应（我的样式不删）。',
+            '自适应高度默认开，关则固定高度，左右间距默认 14；恢复推荐回到奶油渐变 · 详细 · 自适应 · 左右间距 14（我的样式不删）。',
         panel: false,
         children: <Widget>[
           CardStylePicker(

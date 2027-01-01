@@ -34,11 +34,17 @@ void main() {
     final AppController controller = AppController();
     controller.toggleFavoriteNode('hk1');
     String? picked;
+    tester.view.physicalSize = const Size(390, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
         home: Scaffold(
+          // Template node cards are taller (rail column);
+          // give the list room so all three rows build.
           body: NodePickerList(
+            maxHeight: 900,
             nodes: <ExitNode>[
               _node('jp1', 'JP 01', 'JP', 40),
               _node('hk1', 'HK 01', 'HK', 120),

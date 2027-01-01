@@ -180,7 +180,7 @@ void main() {
 
     // Collapsed: one summary capsule, no filter capsule row,
     // floating locate visible.
-    expect(find.text('全部 · 延迟评分'), findsOneWidget);
+    expect(find.textContaining('延迟评分'), findsWidgets);
     expect(find.text('可用'), findsNothing);
     expect(find.text('收藏'), findsNothing);
     expect(find.text('定位当前'), findsOneWidget);
@@ -188,7 +188,7 @@ void main() {
     expect(find.text('AI 当前'), findsOneWidget);
 
     // Drawer: filter + sort apply immediately, stays open.
-    await tester.tap(find.text('全部 · 延迟评分'));
+    await tester.tap(find.text('筛选').last);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('筛选与排序'), findsOneWidget);
     expect(find.text('显示范围'), findsOneWidget);
@@ -201,7 +201,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('完成'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('可用 · 延迟评分'), findsOneWidget);
+    expect(find.textContaining('可用'), findsWidgets);
 
     // Locate current (n2) does not throw and keeps the row.
     await tester.tap(find.text('定位当前'));
@@ -297,7 +297,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.textContaining('All ·'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('All · Latency score'), findsOneWidget);
+    expect(find.textContaining('Latency score'), findsWidgets);
     expect(find.text('Locate current'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

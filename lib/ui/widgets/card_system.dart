@@ -9,6 +9,7 @@ import '../../app/l10n.dart';
 import 'card_style.dart';
 
 export 'card_style.dart';
+export 'sky_card_template.dart';
 
 /// Card system: built-in templates, visual resolution and the
 /// [SkyCard] renderer. The data model (global default, scope and
@@ -238,6 +239,7 @@ abstract final class CardTemplates {
       borderEffectIntensity: 0.7,
       adaptiveHeight: true,
       fixedHeight: 168,
+      railGap: CardCustomStyle.defaultRailGap,
     );
   }
 
@@ -374,6 +376,7 @@ class CardVisualSpec {
     required this.isDark,
     required this.adaptiveHeight,
     required this.fixedHeight,
+    required this.railGap,
   });
 
   /// Solid fill under (or instead of) [gradient], opacity applied.
@@ -505,6 +508,11 @@ class CardVisualSpec {
   /// card is exactly [fixedHeight] tall, content scrolls.
   final bool adaptiveHeight;
   final double fixedHeight;
+
+  /// 左右间距 (8–32, default 14): gap between the left
+  /// information column and the right function rail of
+  /// `SkyCardTemplate`, template-filled and clamped.
+  final double railGap;
 
   /// Gap between information rows, density-scaled.
   double get rowGap => AppSpacing.sm * density.factor;
@@ -1214,6 +1222,8 @@ class CardVisualSpec {
       isDark: isDark,
       adaptiveHeight: c.adaptiveHeight ?? true,
       fixedHeight: c.fixedHeight ?? 168,
+      railGap: (c.railGap ?? CardCustomStyle.defaultRailGap)
+          .clamp(CardCustomStyle.minRailGap, CardCustomStyle.maxRailGap),
     );
   }
 }

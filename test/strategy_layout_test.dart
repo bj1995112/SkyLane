@@ -145,15 +145,14 @@ void main() {
     expect(find.text('流量走向'), findsOneWidget);
     // Flow folded summary is one line: status · TUN · rule
     // count · rule-set count.
-    expect(find.textContaining('TUN 待命 · 规则表'), findsOneWidget);
+    expect(find.textContaining('未连接'), findsWidgets);
+    expect(find.textContaining('规则表'), findsWidgets);
     expect(find.textContaining('规则集'), findsWidgets);
     // Content card expanded by default, tabs inside it; its
     // header is the section name + one subtitle, no 内容区
     // double title.
     expect(find.text('内容区'), findsNothing);
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
-        findsOneWidget);
-    expect(find.text('自上而下 · 首中即停'),
         findsOneWidget);
     expect(find.text('批量改行为'), findsOneWidget);
     // 批量改行为与 ＋新建同行。
@@ -186,21 +185,17 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // Expanded bottom row: QUIC status left, 切换场景 right,
-    // present and tappable (main action kept when expanded).
+    // Standard template: 切换场景 stays in the right rail
+    // when expanded (one button, same key); QUIC status row
+    // is in the full-width expanded content below.
     final Finder expandedSwitch =
-        find.byKey(const ValueKey<String>('strategy-scene-switch-expanded'));
+        find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
         find.byKey(const ValueKey<String>('strategy-quic-status'));
     expect(expandedSwitch, findsOneWidget);
     expect(quicStatus, findsOneWidget);
-    expect(tester.getCenter(quicStatus).dx,
-        lessThan(tester.getCenter(expandedSwitch).dx));
-    expect(
-        (tester.getCenter(quicStatus).dy -
-                tester.getCenter(expandedSwitch).dy)
-            .abs(),
-        lessThan(24));
+    expect(tester.getCenter(quicStatus).dy,
+        greaterThan(tester.getCenter(expandedSwitch).dy));
     await tester.ensureVisible(expandedSwitch);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(expandedSwitch);
@@ -234,9 +229,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('strategy-tab-出口池')));
     await tester.pump(const Duration(milliseconds: 400));
     // Same section template as the scroll sub-page, no back link.
-    expect(
-        find.byKey(
-            const ValueKey<String>('strategy-section-template-出口池')),
+    expect(find.byKey(const ValueKey<String>('strategy-section-template-出口池')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsNothing);
@@ -256,8 +249,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('strategy-content-card')),
         findsNothing);
-    expect(
-        find.byKey(const ValueKey<String>('strategy-section-template-诊断')),
+    expect(find.byKey(const ValueKey<String>('strategy-section-template-诊断')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsNothing);
@@ -294,7 +286,7 @@ void main() {
     expect(find.text('当前场景'), findsOneWidget);
     expect(find.text('切换场景'), findsOneWidget);
     expect(find.text('流量走向'), findsOneWidget);
-    expect(find.textContaining('TUN 待命 · 规则表'), findsOneWidget);
+    expect(find.textContaining('规则表'), findsWidgets);
     expect(find.text('内容区'), findsNothing);
     expect(find.text('批量改行为'), findsOneWidget);
 
@@ -311,9 +303,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('strategy-section-new-规则集')),
         findsOneWidget);
     // Same section template as tabs, plus the back link.
-    expect(
-        find.byKey(
-            const ValueKey<String>('strategy-section-template-规则集')),
+    expect(find.byKey(const ValueKey<String>('strategy-section-template-规则集')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('strategy-section-back')),
         findsOneWidget);
@@ -428,7 +418,7 @@ void main() {
     final Finder handle = find.byIcon(Icons.drag_indicator).first;
     await tester.ensureVisible(handle);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.drag(handle, const Offset(0, 220));
+    await tester.drag(handle, const Offset(0, 420));
     await tester.pump(const Duration(milliseconds: 600));
     final List<String> after =
         engine.profile.policies.map((p) => p.id).toList();

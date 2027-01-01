@@ -498,7 +498,14 @@ class CardCustomStyle {
     this.borderEffectIntensity,
     this.adaptiveHeight,
     this.fixedHeight,
+    this.railGap,
   });
+
+  /// 左右间距 （左边信息 ↔ 右边功能区） range and default
+  /// (定版 2027-01-01): slider-adjustable 8–32, default 14.
+  static const double minRailGap = 8;
+  static const double maxRailGap = 32;
+  static const double defaultRailGap = 14;
 
   /// Solid background. Setting this (without a gradient) replaces
   /// the template gradient; text colours are re-derived for
@@ -597,6 +604,13 @@ class CardCustomStyle {
   /// Fixed card height when [adaptiveHeight] is off, 96..360.
   final double? fixedHeight;
 
+  /// 左右间距： gap between the left information column and
+  /// the right function rail of the standard card template
+  /// (`SkyCardTemplate`), [minRailGap]..[maxRailGap],
+  /// default [defaultRailGap]. Unset follows the layer
+  /// below / template, like every other field here.
+  final double? railGap;
+
   bool get isEmpty =>
       backgroundColor == null &&
       backgroundOpacity == null &&
@@ -630,7 +644,8 @@ class CardCustomStyle {
       borderEffectSpeed == null &&
       borderEffectIntensity == null &&
       adaptiveHeight == null &&
-      fixedHeight == null;
+      fixedHeight == null &&
+      railGap == null;
 
   /// True when every field carries a value (a materialised
   /// template copy, as the custom editor works on).
@@ -669,7 +684,8 @@ class CardCustomStyle {
       borderEffectSpeed != null &&
       borderEffectIntensity != null &&
       adaptiveHeight != null &&
-      fixedHeight != null;
+      fixedHeight != null &&
+      railGap != null;
 
   /// This style laid over [base]: set fields win, null fields
   /// keep the base value.
@@ -708,6 +724,7 @@ class CardCustomStyle {
             borderEffectIntensity ?? base.borderEffectIntensity,
         adaptiveHeight: adaptiveHeight ?? base.adaptiveHeight,
         fixedHeight: fixedHeight ?? base.fixedHeight,
+        railGap: railGap ?? base.railGap,
       );
 
   /// Copy with fields replaced; pass null explicitly to clear a
@@ -746,6 +763,7 @@ class CardCustomStyle {
     Object? borderEffectIntensity = _unset,
     Object? adaptiveHeight = _unset,
     Object? fixedHeight = _unset,
+    Object? railGap = _unset,
   }) {
     return CardCustomStyle(
       backgroundColor: identical(backgroundColor, _unset)
@@ -841,6 +859,11 @@ class CardCustomStyle {
       fixedHeight: identical(fixedHeight, _unset)
           ? this.fixedHeight
           : fixedHeight as double?,
+      // num, not double: copyWith(railGap: 20) must not crash
+      // on an int literal.
+      railGap: identical(railGap, _unset)
+          ? this.railGap
+          : (railGap as num?)?.toDouble(),
     );
   }
 
@@ -880,6 +903,7 @@ class CardCustomStyle {
         borderEffectIntensity: _clampNum(borderEffectIntensity, 0, 1),
         adaptiveHeight: adaptiveHeight,
         fixedHeight: _clampNum(fixedHeight, 96, 360),
+        railGap: _clampNum(railGap, minRailGap, maxRailGap),
       );
 
   Map<String, dynamic> toJson() {
@@ -923,6 +947,7 @@ class CardCustomStyle {
         'borderEffectIntensity': s.borderEffectIntensity,
       if (s.adaptiveHeight != null) 'adaptiveHeight': s.adaptiveHeight,
       if (s.fixedHeight != null) 'fixedHeight': s.fixedHeight,
+      if (s.railGap != null) 'railGap': s.railGap,
     };
   }
 
@@ -963,6 +988,7 @@ class CardCustomStyle {
       borderEffectIntensity: _clampNum(json['borderEffectIntensity'], 0, 1),
       adaptiveHeight: flag('adaptiveHeight'),
       fixedHeight: _clampNum(json['fixedHeight'], 96, 360),
+      railGap: _clampNum(json['railGap'], minRailGap, maxRailGap),
     );
   }
 
@@ -1081,6 +1107,7 @@ class CardCustomStyle {
         fixedHeight: fixedHeight != null && fixedHeight != base.fixedHeight
             ? fixedHeight
             : null,
+        railGap: railGap != null && railGap != base.railGap ? railGap : null,
       );
 
   /// JSON keys of the fields set on this (sparse) style — what
@@ -1122,7 +1149,8 @@ class CardCustomStyle {
       other.borderEffectSpeed == borderEffectSpeed &&
       other.borderEffectIntensity == borderEffectIntensity &&
       other.adaptiveHeight == adaptiveHeight &&
-      other.fixedHeight == fixedHeight;
+      other.fixedHeight == fixedHeight &&
+      other.railGap == railGap;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1159,6 +1187,7 @@ class CardCustomStyle {
         borderEffectIntensity,
         adaptiveHeight,
         fixedHeight,
+        railGap,
       ]);
 }
 
@@ -1328,6 +1357,12 @@ class ResolvedCardStyle {
   /// clipped to what that kind of card renders.
   final CardKind kind;
 
+  /// Effective 左右间距 for the standard card template:
+  /// the layered [CardCustomStyle.railGap], or the 定版
+  /// default 14 when no layer set it. (The paint-ready copy
+  /// is `CardVisualSpec.railGap` in card_system.dart.)
+  double get railGap => custom.railGap ?? CardCustomStyle.defaultRailGap;
+
   /// The same style as it lands on a [kind] card: appearance and
   /// custom values unchanged, effective fields recomputed for
   /// that kind. The editor previews the global / proxy layers on
@@ -1394,8 +1429,7 @@ class CardStyleConfig {
   /// the legacy patch, so a saved look is never lost. The
   /// standard slot wins when both exist; migration is
   /// idempotent (its output has no legacy keys left).
-  static const Map<String, String> legacyProxySlotPrefixes =
-      <String, String>{
+  static const Map<String, String> legacyProxySlotPrefixes = <String, String>{
     'subscription.': 'proxy.subscription.',
     'pool.': 'proxy.pool.',
     'single.': 'proxy.single.',
@@ -1405,8 +1439,7 @@ class CardStyleConfig {
   /// is not a legacy proxy slot (already standard, a node
   /// slot, or any other card's slot).
   static String? standardSlotIdOf(String slotId) {
-    for (final MapEntry<String, String> e
-        in legacyProxySlotPrefixes.entries) {
+    for (final MapEntry<String, String> e in legacyProxySlotPrefixes.entries) {
       if (slotId.startsWith(e.key) && slotId.length > e.key.length) {
         return '${e.value}${slotId.substring(e.key.length)}';
       }
@@ -1416,8 +1449,7 @@ class CardStyleConfig {
 
   /// Legacy slot id behind a standard one, or null.
   static String? legacySlotIdOf(String slotId) {
-    for (final MapEntry<String, String> e
-        in legacyProxySlotPrefixes.entries) {
+    for (final MapEntry<String, String> e in legacyProxySlotPrefixes.entries) {
       if (slotId.startsWith(e.value) && slotId.length > e.value.length) {
         return '${e.key}${slotId.substring(e.value.length)}';
       }
@@ -1446,8 +1478,7 @@ class CardStyleConfig {
   /// This config with legacy proxy slots migrated; returns
   /// `this` when there is nothing to move.
   CardStyleConfig migrateLegacyProxyCardSlots() {
-    final Map<String, CardStylePatch> migrated =
-        migrateLegacyProxySlots(slots);
+    final Map<String, CardStylePatch> migrated = migrateLegacyProxySlots(slots);
     if (identical(migrated, slots)) return this;
     return CardStyleConfig(global: global, scopes: scopes, slots: migrated);
   }

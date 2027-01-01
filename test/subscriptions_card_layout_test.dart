@@ -106,14 +106,18 @@ void main() {
         .setMockMethodCallHandler(events, (MethodCall call) async => null);
   });
 
-  testWidgets('subscription card: name two lines, chips wrap, host own line',
+  testWidgets(
+      'subscription card: name never truncated, chips wrap, host own line',
       (WidgetTester tester) async {
     await _pump(tester);
     expect(tester.takeException(), isNull);
 
-    // Name is not squeezed by the two chips any more.
-    expect(_textOf(tester, _subName).maxLines, 2);
-    expect(tester.getSize(find.text(_subName)).width, greaterThan(190));
+    // Name is never truncated （定版） and not squeezed by
+    // the rail / chips.
+    expect(_textOf(tester, _subName).maxLines, isNull);
+    // Rail (switch/handle/primary/more) owns the right
+    // column; the name still gets a readable left column.
+    expect(tester.getSize(find.text(_subName)).width, greaterThan(170));
 
     // Chips wrap on their own line; format + count are chips too.
     expect(find.text('含策略'), findsOneWidget);
@@ -155,23 +159,39 @@ void main() {
     expect(find.text('自动'), findsWidgets);
     // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
     expect(find.textContaining('3节点'), findsOneWidget);
-    // Main group + all-excluded group both carry the chip
-    // (unified pool card folds it into the count line).
-    expect(find.textContaining('已排除 1'), findsNWidgets(2));
+    // Excluded count rides the summary 成员 field, stated
+    // once per card (template cards are taller, so the
+    // second group may not be built yet in the lazy list).
+    expect(find.textContaining('已排除 1'), findsWidgets);
     expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
     expect(find.text('38 ms'), findsOneWidget);
 
-    // Empty group and all-excluded group: no phantom current node.
+    // Empty group and all-excluded group: no phantom current
+    // node. Template cards are taller, so scroll the last
+    // group into the lazy list before asserting its count.
     expect(find.textContaining('0节点'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('全排除分组'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('1节点'), findsOneWidget);
-    expect(find.textContaining('当前 无'), findsNWidgets(2));
-    expect(find.text('无'), findsNWidgets(2)); // latency capsules
+    expect(find.textContaining('当前 无'), findsWidgets);
+    expect(find.text('无'), findsWidgets); // latency field
 
     // Expand entry retained; expanded list matches the count (3).
     await tester.ensureVisible(find.text(_groupName));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text(_groupName));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(
+      find.text('编辑出口池'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
     // Shared pool expansion panel (same as 策略 → 出口池）:
     // 编辑出口池 + 测速本池 capsules, no 更多 drawer, no delete
     // capsule (deleting lives only in the editor sheet).

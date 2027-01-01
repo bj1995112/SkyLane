@@ -5,28 +5,28 @@ import '../../app/l10n.dart';
 import 'card_style_picker.dart';
 import 'card_system.dart';
 
-/// 代理页标准卡（一壳、一头、三问四字段、一钮、不重复）:
+/// 代理页标准卡（定版 2027-01-01，一种模板）:
 ///
-/// The proxy page's three segments — 订阅 / 出口 / 全部节点 —
-/// share one card standard, the same shell rule the home
-/// block cards follow:
+/// The proxy page's segments — 订阅 / 出口池 / 单一 / 全部节点 —
+/// all render through the one [SkyCardTemplate]: information
+/// on the left (leading identity + full, never-truncated
+/// title + at most four summary fields, status stated once),
+/// the function rail on the right in its fixed order
+/// （调色板+展开 → 开关/星标 → 把手 → 主操作 → 移出与 ⋯),
+/// nothing occupying space it does not have. Expanding never
+/// moves the rail; the expanded 信息 / 内容 / 操作 sections
+/// ([ProxyCardSections]) run full width underneath. The
+/// primary action and the ⋯ entry live in the rail folded
+/// and expanded alike, so callers must not repeat them in
+/// the 操作 section.
 ///
-///  * one shell: [SkyCard] appearance from the card-style
-///    config (global < scope < per-card slot), plain surface
-///    only when no provider is mounted (isolated tests);
-///  * one head: title on the left (key names never ellipsize
-///    away), palette entry + optional extra control + fold
-///    capsule on the right, folded or expanded;
-///  * folded summary answers 状态 / 对象 / 能做什么 with at
-///    most four real fields ([ProxySummaryField]) and at
-///    most one primary action at its right end, which hides
-///    while expanded (the expanded 操作 section owns it);
-///  * expanded body is always three sections in one order
-///    with one title/spacing scheme ([ProxyCardSections]):
-///    信息 / 内容 / 操作. Member lists （出口池成员 / 全部节点）
-///    and the shared pool panel live in 内容 verbatim — entry
-///    node cards themselves keep their own rules, only the
-///    container is standardised.
+/// The card shell (appearance from the card-style config,
+/// global < scope < per-card slot; plain surface only when
+/// no provider is mounted, isolated tests) and the left/right
+/// [SkyCardTemplate.gap] (the resolved style's railGap,
+/// slider-adjustable in the palette panel) are resolved
+/// here, so every proxy card follows the same appearance
+/// and spacing rules.
 ///
 /// 存量迁移： per-card appearance slots used to be
 /// `subscription.<id>` / `pool.<id>` / `single.<id>`; the
@@ -47,20 +47,20 @@ enum ProxyCardKind {
 
   /// Card-style scope this kind resolves under.
   CardStyleScope get scope => switch (this) {
-    ProxyCardKind.subscription => CardStyleScope.subscription,
-    _ => CardStyleScope.proxy,
-  };
+        ProxyCardKind.subscription => CardStyleScope.subscription,
+        _ => CardStyleScope.proxy,
+      };
 }
 
 abstract final class ProxyCardStandard {
   /// Standard per-card appearance slot id. [id] is the source
   /// / pool / policy id; the all-nodes container is one card.
   static String slotId(ProxyCardKind kind, [String id = '']) => switch (kind) {
-    ProxyCardKind.subscription => 'proxy.subscription.$id',
-    ProxyCardKind.pool => 'proxy.pool.$id',
-    ProxyCardKind.single => 'proxy.single.$id',
-    ProxyCardKind.allNodes => 'proxy.allNodes',
-  };
+        ProxyCardKind.subscription => 'proxy.subscription.$id',
+        ProxyCardKind.pool => 'proxy.pool.$id',
+        ProxyCardKind.single => 'proxy.single.$id',
+        ProxyCardKind.allNodes => 'proxy.allNodes',
+      };
 
   /// Pre-standard slot id for [kind] (what persisted configs
   /// from older builds carry); null for the all-nodes
@@ -119,13 +119,14 @@ abstract final class ProxyCardStandard {
   static const double sectionGap = AppSpacing.md;
   static const double sectionTitleGap = AppSpacing.sm;
 
-  /// Folded-summary field cap （三问四字段）.
+  /// Folded-summary field cap （摘要最多四字段）.
   static const int maxSummaryFields = 4;
 }
 
-/// One real field of a folded summary. [label] names the
-/// field （状态 / 对象 / …); [child] renders it (chips, a
-/// count capsule, plain text…). [value] is the plain-text
+/// One real field of the left-hand summary (at most four,
+/// status stated once). [label] names the field （状态 /
+/// 对象 / …) and keys its widget; [child] renders it (chips,
+/// a count capsule, plain text…). [value] is the plain-text
 /// form used when no [child] is given.
 class ProxySummaryField {
   const ProxySummaryField({required this.label, this.value, this.child});
@@ -135,25 +136,94 @@ class ProxySummaryField {
   final Widget? child;
 }
 
-/// The one primary action at the folded summary's right end.
-/// Hidden while expanded; the 操作 section carries the same
-/// entry there, so it is never duplicated on screen.
+/// The one primary action, rendered in the template's
+/// function rail （主操作 slot) folded and expanded alike —
+/// the rail never moves on expand, so the 操作 section must
+/// not carry a second copy of it.
 class ProxyCardPrimaryAction {
   const ProxyCardPrimaryAction({
     required this.label,
     required this.icon,
     required this.onTap,
     this.enabled = true,
+    this.busy = false,
   });
 
   final String label;
   final IconData icon;
   final VoidCallback? onTap;
   final bool enabled;
+
+  /// Work in flight （更新中 / 测速中）: the button shows a
+  /// spinner instead of [icon]; pair with [enabled] false.
+  final bool busy;
 }
 
-/// Fold capsule shared by the standard head (and the
-/// all-nodes sliver shell): 展开 / 收起 + chevron, one look.
+/// Summary fields as template summary widgets: at most
+/// [ProxyCardStandard.maxSummaryFields], each keyed
+/// `$keyPrefix-<label>` so finders keep working. A field
+/// with a [ProxySummaryField.child] renders that child
+/// verbatim (its chip/capsule already names itself); a
+/// plain field renders label + value.
+List<Widget> proxySummaryFieldWidgets(
+  BuildContext context,
+  List<ProxySummaryField> fields, {
+  String keyPrefix = 'proxy-summary-field',
+}) {
+  return <Widget>[
+    for (final ProxySummaryField field
+        in fields.take(ProxyCardStandard.maxSummaryFields))
+      KeyedSubtree(
+        key: ValueKey<String>('$keyPrefix-${field.label}'),
+        child: field.child ??
+            Text.rich(
+              TextSpan(
+                children: <InlineSpan>[
+                  TextSpan(
+                    text: '${field.label} ',
+                    style: AppText.of(context).caption(),
+                  ),
+                  TextSpan(
+                    text: field.value ?? '',
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            ),
+      ),
+  ];
+}
+
+/// The primary-action button for the function rail. One
+/// look everywhere; keyed for finders.
+Widget proxyPrimaryActionButton(
+  BuildContext context,
+  ProxyCardPrimaryAction action,
+) {
+  return FilledButton.icon(
+    key: const ValueKey<String>('proxy-summary-primary-action'),
+    onPressed: action.enabled ? action.onTap : null,
+    icon: action.busy
+        ? const SizedBox(
+            width: 15,
+            height: 15,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : Icon(action.icon, size: 16),
+    label: Text(context.tr(action.label)),
+    style: FilledButton.styleFrom(
+      minimumSize: const Size(0, 36),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+    ),
+  );
+}
+
+/// Fold capsule （展开 / 收起 + chevron), one look. The
+/// template renders its own identical capsule; this stays
+/// for surfaces that fold without a template card
+/// （策略页 sections).
 class ProxyFoldCapsule extends StatelessWidget {
   const ProxyFoldCapsule({
     super.key,
@@ -218,10 +288,11 @@ class ProxyFoldCapsule extends StatelessWidget {
   }
 }
 
-/// The standard head, for shells that cannot be a [SkyCard]
-/// box (the all-nodes lazy sliver list): leading identity +
-/// title on the left, palette + extra + fold capsule right.
-/// Tapping the title toggles the fold.
+/// Template head for shells that cannot be one template
+/// card box (the all-nodes lazy sliver list): the same
+/// [SkyCardTemplate] left-information / right-rail layout,
+/// with the expanded sections following as slivers below.
+/// Thin wrapper — all layout rules live in the template.
 class ProxyStandardCardHeader extends StatelessWidget {
   const ProxyStandardCardHeader({
     super.key,
@@ -230,8 +301,16 @@ class ProxyStandardCardHeader extends StatelessWidget {
     required this.onToggle,
     this.leading,
     this.trailing,
-    this.titleMaxLines,
-    this.foldKey,
+    this.summaryFields = const <ProxySummaryField>[],
+    this.primaryAction,
+    this.statusControl,
+    this.dragHandle,
+    this.removeAction,
+    this.moreAction,
+    this.gap,
+    this.summaryFieldKeyPrefix = 'proxy-summary-field',
+    @Deprecated('名称不截断（定版）; ignored') this.titleMaxLines,
+    @Deprecated('展开胶囊由模板渲染; ignored') this.foldKey,
   });
 
   final String title;
@@ -239,91 +318,76 @@ class ProxyStandardCardHeader extends StatelessWidget {
   final VoidCallback onToggle;
   final Widget? leading;
 
-  /// Palette entry (and any extra control) before the fold
-  /// capsule; the capsule itself is always last (rightmost).
+  /// Palette entry for the rail's first slot; the template
+  /// adds the fold capsule beside it.
   final Widget? trailing;
+  final List<ProxySummaryField> summaryFields;
+  final ProxyCardPrimaryAction? primaryAction;
+  final Widget? statusControl;
+  final Widget? dragHandle;
+  final Widget? removeAction;
+  final Widget? moreAction;
+
+  /// Left/right gap; null keeps the template default.
+  final double? gap;
+  final String summaryFieldKeyPrefix;
   final int? titleMaxLines;
   final Key? foldKey;
 
   @override
   Widget build(BuildContext context) {
-    final Widget titleRow = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        if (leading != null) ...<Widget>[
-          leading!,
-          const SizedBox(width: AppSpacing.md),
-        ],
-        Expanded(
-          child: InkWell(
-            onTap: onToggle,
-            child: Text(
-              title,
-              maxLines: titleMaxLines,
-              softWrap: true,
-              overflow: titleMaxLines == null
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
-              style: AppText.of(context).sectionTitle().copyWith(
-                    fontSize: AppType.subtitle,
-                    fontWeight: FontWeight.w700,
-                  ),
-            ),
-          ),
-        ),
-      ],
-    );
-    final Widget controls = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        if (trailing != null) trailing!,
-        const SizedBox(width: AppSpacing.sm),
-        ProxyFoldCapsule(
-          key: foldKey,
-          expanded: expanded,
-          onTap: onToggle,
-        ),
-      ],
-    );
-    // Proxy titles are real names (long subscription / pool
-    // names), not short block labels: a long name on a
-    // phone-width card moves the palette + fold controls to
-    // their own right-aligned row under the title instead of
-    // squeezing the name into a stub. Short titles and wider
-    // cards keep one head row: title left, palette + fold
-    // capsule right.
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        if (constraints.maxWidth < 380 &&
-            (title.runes.length > 14 ||
-                MediaQuery.textScalerOf(context).scale(1) > 1.3)) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              titleRow,
-              const SizedBox(height: AppSpacing.xs),
-              Align(alignment: Alignment.centerRight, child: controls),
-            ],
-          );
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(child: titleRow),
-            controls,
-          ],
-        );
-      },
+    return SkyCardTemplate(
+      title: title,
+      titleWidget: _proxyTitleWidget(context, title, onToggle),
+      leading: leading,
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
+      palette: trailing,
+      expanded: expanded,
+      onExpansionChanged: (_) => onToggle(),
+      statusControl: statusControl,
+      dragHandle: dragHandle,
+      primaryAction: primaryAction == null
+          ? null
+          : proxyPrimaryActionButton(context, primaryAction!),
+      removeAction: removeAction,
+      moreAction: moreAction,
+      gap: gap ?? CardCustomStyle.defaultRailGap,
     );
   }
 }
 
-/// Folded summary: at most [ProxyCardStandard.maxSummaryFields]
-/// real fields plus at most one primary action at the right
-/// end. Fields stack in reading order; the action never
-/// squeezes them (it wraps below only when truly out of room
-/// is avoided by giving fields the flexible width).
+/// Card title for the template's left column: full name,
+/// never truncated, tapping it folds/unfolds like the
+/// capsule (the capsule stays the visible affordance).
+Widget _proxyTitleWidget(
+  BuildContext context,
+  String title,
+  VoidCallback onToggle,
+) {
+  return InkWell(
+    onTap: onToggle,
+    child: Text(
+      title,
+      softWrap: true,
+      overflow: TextOverflow.visible,
+      style: AppText.of(context).sectionTitle().copyWith(
+            fontSize: AppType.subtitle,
+            fontWeight: FontWeight.w700,
+          ),
+    ),
+  );
+}
+
+/// Retired folded-summary shell, now a thin wrapper: the
+/// summary fields (plus the primary / ⋯ entries when given)
+/// as one wrap of widgets. New code passes summary fields
+/// to [ProxyStandardCard] / [SkyCardTemplate] instead, where
+/// the primary action and ⋯ live in the function rail.
+@Deprecated('改用 ProxyStandardCard / SkyCardTemplate 的 summary')
 class ProxyCollapsedSummary extends StatelessWidget {
   const ProxyCollapsedSummary({
     super.key,
@@ -332,123 +396,31 @@ class ProxyCollapsedSummary extends StatelessWidget {
     this.moreAction,
     this.fieldKeyPrefix = 'proxy-summary-field',
   }) : assert(
-         fields.length <= ProxyCardStandard.maxSummaryFields,
-         'folded summary is capped at four real fields',
-       );
+          fields.length <= ProxyCardStandard.maxSummaryFields,
+          'summary is capped at four real fields',
+        );
 
   final List<ProxySummaryField> fields;
   final ProxyCardPrimaryAction? primaryAction;
-
-  /// ⋯ more entry: beside the primary action on the same
-  /// row (final rule widget-7562997501b4); alone at the
-  /// right end when there is no primary action. Once only.
   final Widget? moreAction;
   final String fieldKeyPrefix;
 
   @override
   Widget build(BuildContext context) {
-    final List<ProxySummaryField> shown = fields
-        .take(ProxyCardStandard.maxSummaryFields)
-        .toList();
-    // Fields wrap in reading order (short fields share a
-    // line, a long current-node name takes its own), so a
-    // folded card stays compact in a list.
-    final Widget fieldColumn = Wrap(
+    return Wrap(
       spacing: AppSpacing.md,
       runSpacing: AppSpacing.xs,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
-        for (int i = 0; i < shown.length; i++)
-          KeyedSubtree(
-            key: ValueKey<String>('$fieldKeyPrefix-${shown[i].label}'),
-            child:
-                shown[i].child ??
-                Text.rich(
-                  TextSpan(
-                    children: <InlineSpan>[
-                      TextSpan(
-                        text: '${shown[i].label} ',
-                        style: AppText.of(context).caption(),
-                      ),
-                      TextSpan(
-                        text: shown[i].value ?? '',
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                ),
-          ),
+        ...proxySummaryFieldWidgets(
+          context,
+          fields,
+          keyPrefix: fieldKeyPrefix,
+        ),
+        if (primaryAction != null)
+          proxyPrimaryActionButton(context, primaryAction!),
+        if (moreAction != null) moreAction!,
       ],
-    );
-    final ProxyCardPrimaryAction? action = primaryAction;
-    if (action == null) {
-      if (moreAction == null) return fieldColumn;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: <Widget>[
-          Expanded(child: fieldColumn),
-          const SizedBox(width: AppSpacing.sm),
-          moreAction!,
-        ],
-      );
-    }
-    final Widget button = FilledButton.icon(
-      key: const ValueKey<String>('proxy-summary-primary-action'),
-      onPressed: action.enabled ? action.onTap : null,
-      icon: Icon(action.icon, size: 16),
-      label: Text(context.tr(action.label)),
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 36),
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-      ),
-    );
-    // Same stacking rule as the standard head: on a narrow
-    // card at large text scale the action label alone can
-    // claim the whole row, squeezing the fields to nothing
-    // (and overflowing by the gap). The fields then take the
-    // full width and the one action drops to its own
-    // right-aligned row under them, still a single button.
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        if (constraints.maxWidth < 380 &&
-            MediaQuery.textScalerOf(context).scale(1) > 1.3) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              fieldColumn,
-              const SizedBox(height: AppSpacing.sm),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    button,
-                    if (moreAction != null) ...<Widget>[
-                      const SizedBox(width: AppSpacing.xs),
-                      moreAction!,
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          );
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            Expanded(child: fieldColumn),
-            const SizedBox(width: AppSpacing.sm),
-            button,
-            if (moreAction != null) ...<Widget>[
-              const SizedBox(width: AppSpacing.xs),
-              moreAction!,
-            ],
-          ],
-        );
-      },
     );
   }
 }
@@ -509,9 +481,12 @@ class ProxyCardSection extends StatelessWidget {
 }
 
 /// The expanded three-section body every proxy card shares:
-/// 信息 / 内容 / 操作， same titles, same gaps, same order.
-/// A section with nothing real to show still renders its
-/// title with [emptyText] rather than silently vanishing, so
+/// 信息 / 内容 / 操作， same titles, same gaps, same order,
+/// full width under the template head. The primary action
+/// and the ⋯ entry are not repeated here — they live in
+/// the function rail, folded and expanded alike. A section
+/// with nothing real to show still renders its title with
+/// an honest empty line rather than silently vanishing, so
 /// the structure reads identically on every card.
 class ProxyCardSections extends StatelessWidget {
   const ProxyCardSections({
@@ -519,17 +494,12 @@ class ProxyCardSections extends StatelessWidget {
     required this.info,
     required this.content,
     required this.actions,
-    this.moreAction,
     this.keyPrefix = 'proxy-card-section',
   });
 
   final Widget info;
   final Widget content;
   final Widget actions;
-
-  /// ⋯ beside the primary action in 操作 (secondary left,
-  /// primary + ⋯ right; alone right without a primary).
-  final Widget? moreAction;
   final String keyPrefix;
 
   @override
@@ -542,32 +512,23 @@ class ProxyCardSections extends StatelessWidget {
         const SizedBox(height: ProxyCardStandard.sectionGap),
         ProxyCardSection(section: 1, keyPrefix: keyPrefix, child: content),
         const SizedBox(height: ProxyCardStandard.sectionGap),
-        ProxyCardSection(
-          section: 2,
-          keyPrefix: keyPrefix,
-          child: moreAction == null
-              ? actions
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: <Widget>[
-                    Expanded(child: actions),
-                    const SizedBox(width: AppSpacing.xs),
-                    moreAction!,
-                  ],
-                ),
-        ),
+        ProxyCardSection(section: 2, keyPrefix: keyPrefix, child: actions),
       ],
     );
   }
 }
 
-/// One standard proxy card: shell + head + folded summary /
-/// expanded three sections. The palette entry for [slotId]
-/// sits in the head's trailing row (hidden without a
-/// card-style provider, like everywhere else); [headerExtra]
-/// is the ⋯ more entry, which never enters the head — it
-/// lives beside the primary action (widget-7562997501b4),
-/// never duplicated, never in the head.
+/// One standard proxy card: appearance shell + the one
+/// [SkyCardTemplate]. Left: [leading] identity, full
+/// [title], at most four [summaryFields]. Right rail, in
+/// fixed order: palette entry for [slotId] + fold capsule,
+/// [statusControl] （开关/星标）, [dragHandle], the
+/// [primaryAction], [removeAction] and [headerExtra] as
+/// the ⋯ more entry — each only when given, never
+/// occupying space otherwise, and unmoved by expanding.
+/// Expanded, the 信息 / 内容 / 操作 sections run full
+/// width underneath; they must not repeat the primary
+/// action or the ⋯ entry.
 class ProxyStandardCard extends StatelessWidget {
   const ProxyStandardCard({
     super.key,
@@ -584,12 +545,19 @@ class ProxyStandardCard extends StatelessWidget {
     this.primaryAction,
     this.leading,
     this.headerExtra,
-    this.summaryRightColumn = false,
-    this.titleMaxLines,
-    this.foldKey,
+    this.statusControl,
+    this.dragHandle,
+    this.removeAction,
+    this.gap,
     this.sectionKeyPrefix = 'proxy-card-section',
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
-  });
+    @Deprecated('⋯ 恒进功能区 moreAction; ignored') this.summaryRightColumn = false,
+    @Deprecated('名称不截断（定版）; ignored') this.titleMaxLines,
+    @Deprecated('展开胶囊由模板渲染; ignored') this.foldKey,
+  }) : assert(
+          summaryFields.length <= ProxyCardStandard.maxSummaryFields,
+          'summary is capped at four real fields',
+        );
 
   final ProxyCardKind kind;
   final String slotId;
@@ -603,80 +571,85 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget content;
   final Widget actions;
   final Widget? leading;
+
+  /// The ⋯ more entry (rail's last slot, beside
+  /// [removeAction]); the name is historical — it never
+  /// enters the head row any more.
   final Widget? headerExtra;
 
-  /// ⋯ 贴主操作右边同一行并排（取代旧竖排）：折叠在摘要
-  /// 主操作旁，展开在操作段主操作旁，只出现一次；卡头只
-  /// 留调色板+展开胶囊。
+  /// 开关或星标 (rail slot two), e.g. a subscription's
+  /// enable switch. Status is stated here once — summary
+  /// fields and sections must not repeat it.
+  final Widget? statusControl;
+
+  /// 拖拽把手 (rail slot three), e.g. a reorder listener.
+  final Widget? dragHandle;
+
+  /// 移出 entry (rail slot five, beside the ⋯).
+  final Widget? removeAction;
+
+  /// Left/right gap override; null follows the resolved
+  /// card style's railGap (palette-panel slider), or the
+  /// template default without a card-style provider.
+  final double? gap;
+  final String sectionKeyPrefix;
+  final String summaryFieldKeyPrefix;
   final bool summaryRightColumn;
   final int? titleMaxLines;
   final Key? foldKey;
-  final String sectionKeyPrefix;
-  final String summaryFieldKeyPrefix;
 
   @override
   Widget build(BuildContext context) {
-    final Widget palette = CardStyleEntryButton(
-      slotId: slotId,
-      slotLabel: slotLabel,
-      scope: kind.scope,
-      compact: true,
+    final bool hasProvider = context.hasCardStyleProvider;
+    final ResolvedCardStyle? style = hasProvider
+        ? context.resolvedCardStyle(scope: kind.scope, slotId: slotId)
+        : null;
+    final Widget inner = SkyCardTemplate(
+      title: title,
+      titleWidget: _proxyTitleWidget(context, title, onToggle),
+      leading: leading,
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
+      // No provider (isolated tests): no palette entry, and
+      // the slot occupies nothing.
+      palette: hasProvider
+          ? CardStyleEntryButton(
+              slotId: slotId,
+              slotLabel: slotLabel,
+              scope: kind.scope,
+              compact: true,
+            )
+          : null,
+      expanded: expanded,
+      onExpansionChanged: (_) => onToggle(),
+      statusControl: statusControl,
+      dragHandle: dragHandle,
+      primaryAction: primaryAction == null
+          ? null
+          : proxyPrimaryActionButton(context, primaryAction!),
+      removeAction: removeAction,
+      moreAction: headerExtra,
+      gap: gap ?? style?.railGap ?? CardCustomStyle.defaultRailGap,
+      child: ProxyCardSections(
+        info: info,
+        content: content,
+        actions: actions,
+        keyPrefix: sectionKeyPrefix,
+      ),
     );
-    // Narrow + large text: the right column would squeeze
-    // the summary fields into overflow; fall back to the
-    // summary-row primary action (which stacks at 2x).
-    // ⋯ never enters the head (final card rule): trailing is
-    // palette only; the more entry sits beside the primary
-    // action, folded and expanded, once only.
-    final Widget trailing = palette;
-    final Widget? more = summaryRightColumn ? headerExtra : null;
-    final Widget summary = ProxyCollapsedSummary(
-      fields: summaryFields,
-      primaryAction: primaryAction,
-      moreAction: more,
-      fieldKeyPrefix: summaryFieldKeyPrefix,
-    );
-    final Widget body = ProxyCardSections(
-      info: info,
-      content: content,
-      actions: actions,
-      moreAction: more,
-      keyPrefix: sectionKeyPrefix,
-    );
-    // One head in both modes: the standard header (title
-    // left, palette + fold capsule right, stacking
-    // under a long name on phone widths) over the folded
-    // summary or the expanded sections — so the primary
-    // action and the 操作 entry for the same function are
-    // never on screen together.
-    final Widget mainColumn = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        ProxyStandardCardHeader(
-          title: title,
-          expanded: expanded,
-          onToggle: onToggle,
-          leading: leading,
-          trailing: trailing,
-          titleMaxLines: titleMaxLines,
-          foldKey: foldKey,
-        ),
-        SizedBox(height: expanded ? AppSpacing.md : AppSpacing.sm),
-        if (expanded) body else summary,
-      ],
-    );
-    final Widget inner = mainColumn;
-    if (context.hasCardStyleProvider) {
+    if (style != null) {
       return SkyCard(
-        style: context.resolvedCardStyle(scope: kind.scope, slotId: slotId),
+        style: style,
         ignoreFixedHeight: true,
         contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
         child: inner,
       );
     }
     // No provider (isolated tests): same structure on the
-    // plain surface, palette hidden by its own rule.
+    // plain surface.
     return Container(
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
       decoration: BoxDecoration(

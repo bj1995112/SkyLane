@@ -65,6 +65,36 @@ class AttributeBadgeRow extends StatelessWidget {
   }
 }
 
+/// Attribute badges for a pool/single card's expanded
+/// 信息 section under the standard template: the summary
+/// already states mode / current node / members / latency
+/// (and stays visible expanded), so 信息 carries only the
+/// attributes the summary does not repeat — 兜底 / 未被使用 /
+/// 专属·共用条数 / 单一. The mode badge is dropped here
+/// because the summary's 模式 field already says it once.
+/// An honest empty line replaces a silently blank section.
+class PoolCardAttributeBadges extends StatelessWidget {
+  const PoolCardAttributeBadges({super.key, required this.fields});
+
+  final PoolCardFields fields;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<CardBadge> badges = <CardBadge>[
+      for (final CardBadge badge in fields.badges)
+        if (badge.label != fields.modeLabel) badge,
+    ];
+    if (badges.isEmpty) {
+      return Text(
+        context.pick('无额外属性，模式与当前节点见上方摘要。',
+            'No extra attributes; mode and current node are in the summary above.'),
+        style: AppText.of(context).caption(),
+      );
+    }
+    return AttributeBadgeRow(badges: badges);
+  }
+}
+
 /// Whether [pool] is one rule's exclusive pool （专属池） rather
 /// than a template pool （预置 / 手动建的模板池）.
 bool poolIsRuleExclusivePool(core.ExitPool pool) =>

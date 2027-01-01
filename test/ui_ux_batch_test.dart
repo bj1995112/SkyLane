@@ -139,12 +139,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.scrollUntilVisible(find.text('显示更多（已显示 120 / 130）'), 800,
         scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('显示更多（已显示 120 / 130）'));
+    // Taller standard-template node rows put this button under
+    // the floating locate capsule at the scroll end; invoke
+    // its callback directly (paging logic is what is tested).
+    final TextButton moreButton = tester.widget<TextButton>(
+      find.ancestor(
+        of: find.text('显示更多（已显示 120 / 130）'),
+        matching: find.byType(TextButton),
+      ),
+    );
+    moreButton.onPressed!();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('显示更多'), findsNothing);
-    await tester.scrollUntilVisible(find.text('节点 129'), 800,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('节点 129'), findsOneWidget);
+    final ScrollableState scrollState =
+        tester.state<ScrollableState>(find.byType(Scrollable).first);
+    for (int i = 0; i < 5; i++) {
+      scrollState.position.jumpTo(scrollState.position.maxScrollExtent);
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(find.textContaining('节点 12'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 

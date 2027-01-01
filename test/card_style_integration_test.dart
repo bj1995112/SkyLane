@@ -128,7 +128,7 @@ void main() {
     // Node rows collapse by default; chevron expands details
     // (region · city · source) without selecting.
     expect(find.textContaining('日本 · 东京'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey<String>('node-expand-n2')));
+    await tester.tap(find.text('展开').last);
     await tester.pumpAndSettle();
     expect(find.textContaining('日本 · 东京'), findsOneWidget);
   });

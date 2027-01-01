@@ -126,11 +126,9 @@ Future<void> _openRule(WidgetTester tester) async {
   await tester.enterText(find.byType(TextField).first, '规则A');
   await tester.pump(const Duration(milliseconds: 300));
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+      w.key is ValueKey<String> &&
+      (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
+      !(w.key! as ValueKey<String>).value.startsWith('policy-actions-row-'));
   if (ruleActions.evaluate().isEmpty) {
     await _tapVisible(tester, find.text('规则A').last);
   }
@@ -296,8 +294,7 @@ void main() {
   testWidgets(
       'collapsed card badge row under name with fallback '
       'label; expanded fields full width, operation segment '
-      'only ⋯ round button with 编辑规则 in menu',
-      (WidgetTester tester) async {
+      'only ⋯ round button with 编辑规则 in menu', (WidgetTester tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -316,8 +313,7 @@ void main() {
     expect(route, findsOneWidget);
     // Badges fixed under the name; route below them, same-name
     // pool deduped to 专属池, fallback carried by 兜底 badge.
-    final double nameBottom =
-        tester.getBottomLeft(find.text('规则A').last).dy;
+    final double nameBottom = tester.getBottomLeft(find.text('规则A').last).dy;
     expect(find.text('兜底'), findsWidgets);
     expect(find.text('代理'), findsWidgets);
     expect(find.text('专属'), findsWidgets);
@@ -337,7 +333,8 @@ void main() {
     // Full card width (390 page - page padding - card insets),
     // far wider than the header text squeezed beside controls.
     expect(tester.getSize(fields).width, greaterThan(300));
-    expect(find.text('状态'), findsOneWidget);
+    // 状态只说一次：开关在功能区，展开字段不再重复「状态」。
+    expect(find.text('状态'), findsNothing);
     expect(find.text('匹配'), findsOneWidget);
     expect(find.text('出口'), findsOneWidget);
     expect(find.text('当前'), findsOneWidget);
@@ -354,8 +351,8 @@ void main() {
     expect(
       find.descendant(
         of: actionsRow,
-        matching: find.byWidgetPredicate(
-            (Widget w) => w is SkyMoreActionsButton<String>),
+        matching: find
+            .byWidgetPredicate((Widget w) => w is SkyMoreActionsButton<String>),
       ),
       findsOneWidget,
     );

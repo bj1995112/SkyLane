@@ -631,8 +631,6 @@ class _NetworkCardState extends State<NetworkCard> {
                   ? _poolSelector(context, selected)
                   : const SizedBox.shrink(),
             ),
-            const SizedBox(width: AppSpacing.sm),
-            refresh,
           ],
         ),
         SizedBox(height: gap),
@@ -669,63 +667,58 @@ class _NetworkCardState extends State<NetworkCard> {
       if (selected != null) selected.name,
     ].join(' · ');
     if (widget.style != null) {
+      // Standard template: left info (title + summary), right
+      // rail palette+expand then refresh primary action;
+      // expanded body full width below, rail unmoved.
       return SkyCard(
         key: const ValueKey<String>('home-network-card'),
         style: widget.style!,
-        title: context.pick('网络出口', 'Network exit'),
-        trailing: widget.styleButton,
-        collapsible: true,
-        expanded: !widget.collapsed,
-        onExpansionChanged: widget.onExpansionChanged,
-        foldKey: const ValueKey<String>('home-network-fold'),
         ignoreFixedHeight: true,
-        keepHeaderControlsInline: true,
-        collapsedSummary: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            Expanded(
-                child: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
-                    ? HomeCardSummaryTiles(
-                        key: const ValueKey<String>(
-                            'home-network-collapsed-tiles'),
-                        items: <(String, String)>[
-                          (
-                            context.pick('地区', 'Region'),
-                            exit != null && exit.hasGeo
-                                ? exit.locationLabelFor(
-                                    chinese: !context.l10n.isEnglish)
-                                : context.pick('待测', 'Pending'),
-                          ),
-                          (
-                            'IPv4',
-                            v4.ip.isEmpty
-                                ? context.pick('待测', 'Pending')
-                                : v4.ip,
-                          ),
-                          (
-                            context.pick('纯净度', 'Purity'),
-                            _report?.score?.toString() ??
-                                context.pick('待测', 'Pending'),
-                          ),
-                          (
-                            context.pick('所选出口', 'Selected exit'),
-                            selected?.name ??
-                                context.pick('实际路线', 'Actual route'),
-                          ),
-                        ],
-                      )
-                    : Text(
-                        summary.isEmpty
-                            ? context.pick('出口待测', 'Exit pending')
-                            : summary,
-                        style: AppText.of(context).bodySmall(),
-                      )),
-            const SizedBox(width: AppSpacing.sm),
-            refresh,
-          ],
-        ),
+        collapsedSummary: const SizedBox.shrink(),
         contentPadding: homeCardContentPadding(widget.expandedStyle),
-        child: body,
+        child: SkyCardTemplate(
+          hideSummaryWhenExpanded: true,
+          title: context.pick('网络出口', 'Network exit'),
+          foldKey: const ValueKey<String>('home-network-fold'),
+          gap: widget.style!.railGap,
+          palette: widget.styleButton,
+          expanded: !widget.collapsed,
+          onExpansionChanged: widget.onExpansionChanged,
+          primaryAction: refresh,
+          summaryWidget: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
+              ? HomeCardSummaryTiles(
+                  key: const ValueKey<String>('home-network-collapsed-tiles'),
+                  items: <(String, String)>[
+                    (
+                      context.pick('地区', 'Region'),
+                      exit != null && exit.hasGeo
+                          ? exit.locationLabelFor(
+                              chinese: !context.l10n.isEnglish)
+                          : context.pick('待测', 'Pending'),
+                    ),
+                    (
+                      'IPv4',
+                      v4.ip.isEmpty ? context.pick('待测', 'Pending') : v4.ip,
+                    ),
+                    (
+                      context.pick('纯净度', 'Purity'),
+                      _report?.score?.toString() ??
+                          context.pick('待测', 'Pending'),
+                    ),
+                    (
+                      context.pick('所选出口', 'Selected exit'),
+                      selected?.name ?? context.pick('实际路线', 'Actual route'),
+                    ),
+                  ],
+                )
+              : Text(
+                  summary.isEmpty
+                      ? context.pick('出口待测', 'Exit pending')
+                      : summary,
+                  style: AppText.of(context).bodySmall(),
+                ),
+          child: body,
+        ),
       );
     }
     // No style (isolated tests): built-in cream-lavender shell,
@@ -756,32 +749,23 @@ class _NetworkCardState extends State<NetworkCard> {
         ],
       ),
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 3,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: palette.primarySolid,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(
-                  context.pick('网络出口', 'Network exit'),
-                  style: AppText.of(context).sectionTitle().copyWith(
-                      fontSize: AppType.subtitle, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ],
+      child: SkyCardTemplate(
+        hideSummaryWhenExpanded: true,
+        title: context.pick('网络出口', 'Network exit'),
+        leading: Container(
+          width: 3,
+          height: 18,
+          decoration: BoxDecoration(
+            color: palette.primarySolid,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
           ),
-          const SizedBox(height: AppSpacing.sm),
-          body,
+        ),
+        summary: <Widget>[
+          Text(
+              summary.isEmpty ? context.pick('出口待测', 'Exit pending') : summary),
         ],
+        primaryAction: refresh,
+        child: body,
       ),
     );
   }

@@ -768,6 +768,40 @@ class _CardStylePickerState extends State<CardStylePicker> {
               child: _previewCard(context, style, preview),
             ),
           ),
+          // 左右间距 has no rail in the sample cards above, so
+          // while the 文字与间距 group is open the sticky
+          // preview carries a standard-template strip whose
+          // gap follows the draft slider tick by tick.
+          if (_openGroups.contains('text')) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              '${context.pick('左右间距预览', 'Rail Gap Preview')} · '
+              '${style.railGap.round()}',
+              style: AppText.of(context).caption(),
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: context.palette.surfaceMuted.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: context.palette.border),
+              ),
+              child: SkyCardTemplate(
+                key: const ValueKey<String>('card-rail-gap-preview'),
+                title: context.pick('左边信息', 'Left Info'),
+                summary: <Widget>[
+                  Text(context.pick('摘要字段', 'Summary Field')),
+                ],
+                palette: Icon(Icons.palette_outlined,
+                    size: 18, color: context.palette.textMuted),
+                expanded: false,
+                onExpansionChanged: (_) {},
+                gap: style.railGap,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1634,6 +1668,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
           'subtitleColor',
           'fontScale',
           'density',
+          'railGap',
         },
         <Widget>[
           _colorRow(
@@ -1673,7 +1708,31 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 edit((CardCustomStyle s) => s.copyWith(density: d)),
             'card-density',
           ),
-          _hint(context, '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距，预览与真卡一致。'),
+          _slider(
+              context,
+              '左右间距',
+              'Rail Gap',
+              c.railGap ?? CardCustomStyle.defaultRailGap,
+              CardCustomStyle.minRailGap,
+              CardCustomStyle.maxRailGap,
+              (double v) =>
+                  editSlider((CardCustomStyle s) => s.copyWith(railGap: v)),
+              format: (double v) => v.round().toString(),
+              keyName: 'card-rail-gap'),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const ValueKey<String>('card-rail-gap-reset'),
+              onPressed: (c.railGap ?? CardCustomStyle.defaultRailGap) ==
+                      CardCustomStyle.defaultRailGap
+                  ? null
+                  : () => edit((CardCustomStyle s) =>
+                      s.copyWith(railGap: CardCustomStyle.defaultRailGap)),
+              child: Text(context.pick('恢复默认 14', 'Reset to 14')),
+            ),
+          ),
+          _hint(context,
+              '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距；左右间距是左边信息与右边功能区之间的距离（8–32，默认 14），拖动时上方预览实时变化。'),
         ],
       ),
       (
@@ -1844,7 +1903,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
 
   Widget _slider(BuildContext context, String zh, String en, double value,
       double min, double max, ValueChanged<double> onChanged,
-      {required String Function(double) format}) {
+      {required String Function(double) format, String? keyName}) {
     final double clamped = value.clamp(min, max);
     return Row(
       children: <Widget>[
@@ -1855,6 +1914,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
         ),
         Expanded(
           child: Slider(
+            key: keyName == null ? null : ValueKey<String>(keyName),
             value: clamped,
             min: min,
             max: max,

@@ -604,7 +604,20 @@ class _DashboardPageState extends State<DashboardPage>
   /// widget when nothing it displays has changed — so a traffic
   /// event rebuilds the traffic/session cards, not the exit
   /// card's manual node list.
-  Widget _isolatedCard(BuildContext context, String id) {
+  Widget _isolatedCard(BuildContext context, String id,
+      {Widget? dragHandle, Widget? removeAction}) {
+    if (dragHandle != null || removeAction != null) {
+      // Edit mode: rail controls carry the live reorder
+      // index, so never serve the memoised card.
+      return RepaintBoundary(
+        child: ListenableBuilder(
+          listenable: _cardTick,
+          builder: (BuildContext context, Widget? child) => _cardById(
+              context, id,
+              dragHandle: dragHandle, removeAction: removeAction),
+        ),
+      );
+    }
     return _MemoScope(
       // A cached card's tap closures capture the BuildContext it
       // was built with; when this item leaves the tree (scrolled
@@ -993,76 +1006,114 @@ class _DashboardPageState extends State<DashboardPage>
           ),
       ];
 
-  Widget _connectionCard(BuildContext context) {
+  Widget _connectionCard(BuildContext context,
+      {Widget? dragHandle, Widget? removeAction}) {
     final HomeCardCollapsedStyle collapsedStyle =
         widget.controller.homeCardCollapsedStyle(HomeCards.connection);
     final HomeCardExpandedStyle expandedStyle =
         widget.controller.homeCardExpandedStyle(HomeCards.connection);
     final ExitNode? node = widget.selectedExit;
     final int? latency = node == null ? null : _latencyMs[node.id];
+    final ResolvedCardStyle style = context.resolvedCardStyle(
+        scope: CardStyleScope.home,
+        slotId: HomeCards.slotId(HomeCards.connection));
     return SkyCard(
       key: const ValueKey<String>('home-connection-card'),
-      style: context.resolvedCardStyle(
-          scope: CardStyleScope.home,
-          slotId: HomeCards.slotId(HomeCards.connection)),
-      title: context.tr('连接状态'),
-      trailing: _homeStyleButton(
-        context,
-        cardId: HomeCards.connection,
-        label: context.tr('连接状态'),
-        collapsedOptions: <HomeCardStyleOption>[
-          for (final HomeCardCollapsedStyle style
-              in const <HomeCardCollapsedStyle>[
-            HomeCardCollapsedStyle.connectionE,
-            HomeCardCollapsedStyle.connectionF,
-            HomeCardCollapsedStyle.connectionG,
-          ])
-            HomeCardStyleOption(
-              id: style.name,
-              label: homeCardCollapsedStyleLabel(context, style),
-            ),
-        ],
-        collapsedId: collapsedStyle.name,
-        onCollapsedSelected: (String id) => widget.controller
-            .setHomeCardCollapsedStyle(
-                HomeCards.connection, HomeCardCollapsedStyle.fromName(id)),
-        setCollapsed: widget.controller.setHomeConnectionCollapsed,
-      ),
-      collapsible: true,
-      expanded: !widget.controller.homeConnectionCollapsed,
-      onExpansionChanged: (bool expanded) =>
-          widget.controller.setHomeConnectionCollapsed(!expanded),
-      foldKey: const ValueKey<String>('home-connection-fold'),
-      collapsedSummary:
-          _connectionCollapsedSummary(context, collapsedStyle, node, latency),
+      style: style,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: homeCardContentPadding(expandedStyle),
-      child: Column(
-        children: <Widget>[
-          _powerSection(context),
-          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-          _modeSegment(context),
-        ],
+      child: SkyCardTemplate(
+        hideSummaryWhenExpanded: true,
+        title: context.tr('连接状态'),
+        foldKey: const ValueKey<String>('home-connection-fold'),
+        summaryWidget:
+            _connectionSummary(context, collapsedStyle, node, latency),
+        palette: _homeStyleButton(
+          context,
+          cardId: HomeCards.connection,
+          label: context.tr('连接状态'),
+          collapsedOptions: <HomeCardStyleOption>[
+            for (final HomeCardCollapsedStyle style
+                in const <HomeCardCollapsedStyle>[
+              HomeCardCollapsedStyle.connectionE,
+              HomeCardCollapsedStyle.connectionF,
+              HomeCardCollapsedStyle.connectionG,
+            ])
+              HomeCardStyleOption(
+                id: style.name,
+                label: homeCardCollapsedStyleLabel(context, style),
+              ),
+          ],
+          collapsedId: collapsedStyle.name,
+          onCollapsedSelected: (String id) => widget.controller
+              .setHomeCardCollapsedStyle(
+                  HomeCards.connection, HomeCardCollapsedStyle.fromName(id)),
+          setCollapsed: widget.controller.setHomeConnectionCollapsed,
+        ),
+        expanded: !widget.controller.homeConnectionCollapsed,
+        onExpansionChanged: (bool expanded) =>
+            widget.controller.setHomeConnectionCollapsed(!expanded),
+        dragHandle: dragHandle,
+        // Edit mode (drag/remove in the rail) hides the
+        // connect toggle so reordering can never connect.
+        // Expanded, the orb owns connect/disconnect; the rail
+        // capsule only shows folded (one entry, said once).
+        primaryAction:
+            dragHandle == null && widget.controller.homeConnectionCollapsed
+                ? _connectionPrimaryAction(context)
+                : null,
+        removeAction: removeAction,
+        gap: style.railGap,
+        child: Column(
+          children: <Widget>[
+            _powerSection(context),
+            SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+            _modeSegment(context),
+          ],
+        ),
       ),
     );
   }
 
-  /// Connection card folded summary (E 状态主行 default /
+  /// The connection card's one primary action capsule
+  /// （连接/断开/取消/重试） for the template rail.
+  Widget _connectionPrimaryAction(BuildContext context) {
+    final KernelState state = engine.kernelState;
+    final bool busy =
+        state == KernelState.starting || state == KernelState.stopping;
+    final String actionLabel = switch (state) {
+      KernelState.running => context.pick('断开', 'Disconnect'),
+      KernelState.starting => context.pick('取消', 'Cancel'),
+      KernelState.stopping => context.pick('断开中', 'Disconnecting'),
+      KernelState.error => context.pick('重试', 'Retry'),
+      _ => context.pick('连接', 'Connect'),
+    };
+    return FilledButton.tonal(
+      key: const ValueKey<String>('home-connection-toggle-capsule'),
+      onPressed: busy && state == KernelState.stopping
+          ? null
+          : () => widget.onToggleConnection(),
+      child: Text(actionLabel),
+    );
+  }
+
+  /// Connection card left summary (E 状态主行 default /
   /// F 节点主行 / G 延迟仪表）: state / mode / current node /
-  /// latency, node name wrapping in full, and the one primary
-  /// action capsule （连接/断开） at the summary's right end.
-  /// Expanded, the big ring is the toggle and this summary
-  /// (with its button) is hidden — no duplicate entry.
-  Widget _connectionCollapsedSummary(
+  /// latency (four fields, state said once), node name
+  /// wrapping in full. The connect capsule is the rail's
+  /// primary action, not part of the summary.
+  Widget _connectionSummary(
     BuildContext context,
     HomeCardCollapsedStyle style,
     ExitNode? node,
     int? latency,
   ) {
     final KernelState state = engine.kernelState;
-    final bool busy =
-        state == KernelState.starting || state == KernelState.stopping;
     final String latencyText = latency == null
         ? context.pick('延迟未知', 'Latency unknown')
         : '$latency ms';
@@ -1194,34 +1245,24 @@ class _DashboardPageState extends State<DashboardPage>
           ],
         ),
     };
-    final String actionLabel = switch (state) {
-      KernelState.running => context.pick('断开', 'Disconnect'),
-      KernelState.starting => context.pick('取消', 'Cancel'),
-      KernelState.stopping => context.pick('断开中', 'Disconnecting'),
-      KernelState.error => context.pick('重试', 'Retry'),
-      _ => context.pick('连接', 'Connect'),
-    };
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        Expanded(child: main),
-        const SizedBox(width: AppSpacing.sm),
-        FilledButton.tonal(
-          key: const ValueKey<String>('home-connection-toggle-capsule'),
-          onPressed: busy && state == KernelState.stopping
-              ? null
-              : () => widget.onToggleConnection(),
-          child: Text(actionLabel),
-        ),
-      ],
-    );
+    return main;
   }
 
-  Widget _cardById(BuildContext context, String id) => switch (id) {
-        HomeCards.connection => _connectionCard(context),
-        HomeCards.trafficSession => _trafficSessionCard(context),
-        HomeCards.exit => _exitStackCard(context),
-        HomeCards.otherRoutes => _otherRoutesCard(context),
+  /// [dragHandle]/[removeAction] are the edit-mode rail
+  /// controls; the network card's shell lives in
+  /// network_card.dart (no rail params yet), so it keeps
+  /// the edit row above the card.
+  Widget _cardById(BuildContext context, String id,
+          {Widget? dragHandle, Widget? removeAction}) =>
+      switch (id) {
+        HomeCards.connection => _connectionCard(context,
+            dragHandle: dragHandle, removeAction: removeAction),
+        HomeCards.trafficSession => _trafficSessionCard(context,
+            dragHandle: dragHandle, removeAction: removeAction),
+        HomeCards.exit => _exitStackCard(context,
+            dragHandle: dragHandle, removeAction: removeAction),
+        HomeCards.otherRoutes => _otherRoutesCard(context,
+            dragHandle: dragHandle, removeAction: removeAction),
         HomeCards.network => _networkCard(context),
         _ => const SizedBox.shrink(),
       };
@@ -1399,36 +1440,18 @@ class _DashboardPageState extends State<DashboardPage>
 
   Widget _emptyHome(BuildContext context) {
     return SectionCard(
-      child: Column(
-        children: <Widget>[
-          Icon(
-            Icons.dashboard_customize_outlined,
-            size: 30,
-            color: context.palette.textMuted,
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            '首页卡片已全部移除',
-            style: AppText.of(context)
-                .body(context.palette.textPrimary)
-                .copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            '点下方按钮或右上角编辑按钮，从卡片库添加回来。',
-            style: AppText.of(context).bodySmall(),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(0, 44),
-            ),
-            onPressed: () => _showCardLibrary(context, const <String>[]),
-            icon: const Icon(Icons.add, size: 18),
-            label: Text(context.tr('添加卡片')),
-          ),
-        ],
+      title: context.pick('首页卡片已全部移除', 'All home cards removed'),
+      subtitle: context.pick(
+          '点添加卡片或右上角编辑按钮，从卡片库添加回来。', 'Add cards back from the card library.'),
+      trailing: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 44),
+        ),
+        onPressed: () => _showCardLibrary(context, const <String>[]),
+        icon: const Icon(Icons.add, size: 18),
+        label: Text(context.tr('添加卡片')),
       ),
+      child: const SizedBox.shrink(),
     );
   }
 
@@ -1496,12 +1519,56 @@ class _DashboardPageState extends State<DashboardPage>
           Padding(
             key: ValueKey<String>('home-card-${cards[i]}'),
             padding: const EdgeInsets.only(bottom: AppSpacing.cardGap),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    ReorderableDragStartListener(
+            // Drag handle + remove ride the card template's
+            // function column (handle above remove); only the
+            // network card, whose shell has no rail params
+            // yet, keeps the edit row above an inert card.
+            child: cards[i] == HomeCards.network
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          ReorderableDragStartListener(
+                            index: i + 1,
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Icon(
+                                Icons.drag_handle,
+                                size: 20,
+                                color: context.palette.textMuted,
+                              ),
+                            ),
+                          ),
+                          Icon(_cardMeta[cards[i]]!.$1, size: 17),
+                          const SizedBox(width: AppSpacing.s6),
+                          Expanded(
+                            child: Text(
+                              context.tr(_cardMeta[cards[i]]!.$2),
+                              style: AppText.of(context)
+                                  .body(context.palette.textPrimary)
+                                  .copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '移除${_cardMeta[cards[i]]!.$2}卡片',
+                            constraints: const BoxConstraints(
+                                minWidth: 44, minHeight: 44),
+                            icon: const Icon(Icons.close, size: 19),
+                            onPressed: () => widget.controller.setHomeCards(
+                              cards.where((String c) => c != cards[i]).toList(),
+                            ),
+                          ),
+                        ],
+                      ),
+                      IgnorePointer(child: _isolatedCard(context, cards[i])),
+                    ],
+                  )
+                : _isolatedCard(
+                    context,
+                    cards[i],
+                    dragHandle: ReorderableDragStartListener(
                       index: i + 1,
                       child: SizedBox(
                         width: 44,
@@ -1513,17 +1580,7 @@ class _DashboardPageState extends State<DashboardPage>
                         ),
                       ),
                     ),
-                    Icon(_cardMeta[cards[i]]!.$1, size: 17),
-                    const SizedBox(width: AppSpacing.s6),
-                    Expanded(
-                      child: Text(
-                        context.tr(_cardMeta[cards[i]]!.$2),
-                        style: AppText.of(context)
-                            .body(context.palette.textPrimary)
-                            .copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    IconButton(
+                    removeAction: IconButton(
                       tooltip: '移除${_cardMeta[cards[i]]!.$2}卡片',
                       constraints:
                           const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -1532,11 +1589,7 @@ class _DashboardPageState extends State<DashboardPage>
                         cards.where((String c) => c != cards[i]).toList(),
                       ),
                     ),
-                  ],
-                ),
-                IgnorePointer(child: _isolatedCard(context, cards[i])),
-              ],
-            ),
+                  ),
           ),
         Column(
           key: const ValueKey<String>('home-edit-footer'),
@@ -2232,7 +2285,8 @@ class _DashboardPageState extends State<DashboardPage>
   // 实时进出 section (app connections in -> outbound buckets out,
   // replacing the old last-7-days bars in this position).
   // ------------------------------------------------------------------
-  Widget _trafficSessionCard(BuildContext context) {
+  Widget _trafficSessionCard(BuildContext context,
+      {Widget? dragHandle, Widget? removeAction}) {
     final TrafficStats? traffic = engine.lastTraffic;
     final List<TrafficPoint> history = engine.trafficHistory;
     final InsightsSnapshot snap = engine.insights;
@@ -2260,75 +2314,93 @@ class _DashboardPageState extends State<DashboardPage>
         : (snap.hasData
             ? context.pick('未连接 · 上次会话数据', 'Disconnected · last session data')
             : context.pick('未连接 · 无实时数据', 'Disconnected · no live data'));
+    final ResolvedCardStyle cardStyle = context.resolvedCardStyle(
+        scope: CardStyleScope.home,
+        slotId: HomeCards.slotId(HomeCards.trafficSession));
     return SkyCard(
       key: const ValueKey<String>('home-traffic-card'),
-      style: context.resolvedCardStyle(
-          scope: CardStyleScope.home,
-          slotId: HomeCards.slotId(HomeCards.trafficSession)),
-      title: context.tr('流量与会话'),
-      subtitle: subtitle,
-      trailing: _homeStyleButton(
-        context,
-        cardId: HomeCards.trafficSession,
-        label: context.tr('流量与会话'),
-        collapsedOptions: <HomeCardStyleOption>[
-          for (final HomeTrafficCollapsedStyle option
-              in HomeTrafficCollapsedStyle.values)
-            HomeCardStyleOption(
-              id: option.name,
-              label: homeTrafficCollapsedStyleLabel(context, option),
-            ),
-        ],
-        collapsedId: style.name,
-        onCollapsedSelected: (String id) => widget.controller
-            .setHomeTrafficCollapsedStyle(
-                HomeTrafficCollapsedStyle.fromName(id)),
-        setCollapsed: widget.controller.setHomeTrafficCollapsed,
-      ),
-      collapsible: true,
-      expanded: !collapsed,
-      onExpansionChanged: (bool expanded) =>
-          widget.controller.setHomeTrafficCollapsed(!expanded),
-      foldKey: const ValueKey<String>('home-traffic-collapse-toggle'),
-      collapsedSummary: _trafficCollapsedBody(
-        context,
-        style: style,
-        history: history,
-        snap: snap,
-        rates: rates,
-        flow: flow,
-        sessionTotal: sessionTotal,
-        downloadBps: downloadBps,
-        uploadBps: uploadBps,
-      ),
+      style: cardStyle,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: homeCardContentPadding(expandedStyle),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _riverPanel(
-            context,
-            history: history,
-            rates: rates,
-            downloadBps: downloadBps,
-            uploadBps: uploadBps,
-          ),
-          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-          _trafficStatGrid(
-            context,
-            snap: snap,
-            rates: rates,
-            flow: flow,
-            sessionTotal: sessionTotal,
-          ),
-          SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-          _liveFlowSection(
-            context,
-            flow,
-            totalBps: downloadBps + uploadBps,
-          ),
-        ],
+      child: SkyCardTemplate(
+        hideSummaryWhenExpanded: true,
+        title: context.tr('流量与会话'),
+        foldKey: const ValueKey<String>('home-traffic-collapse-toggle'),
+        // Left summary: status line (said once) + the chosen
+        // compact style body, same live data as expanded.
+        summaryWidget: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(subtitle, style: AppText.of(context).bodySmall()),
+            const SizedBox(height: AppSpacing.sm),
+            _trafficCollapsedBody(
+              context,
+              style: style,
+              history: history,
+              snap: snap,
+              rates: rates,
+              flow: flow,
+              sessionTotal: sessionTotal,
+              downloadBps: downloadBps,
+              uploadBps: uploadBps,
+            ),
+          ],
+        ),
+        palette: _homeStyleButton(
+          context,
+          cardId: HomeCards.trafficSession,
+          label: context.tr('流量与会话'),
+          collapsedOptions: <HomeCardStyleOption>[
+            for (final HomeTrafficCollapsedStyle option
+                in HomeTrafficCollapsedStyle.values)
+              HomeCardStyleOption(
+                id: option.name,
+                label: homeTrafficCollapsedStyleLabel(context, option),
+              ),
+          ],
+          collapsedId: style.name,
+          onCollapsedSelected: (String id) => widget.controller
+              .setHomeTrafficCollapsedStyle(
+                  HomeTrafficCollapsedStyle.fromName(id)),
+          setCollapsed: widget.controller.setHomeTrafficCollapsed,
+        ),
+        expanded: !collapsed,
+        onExpansionChanged: (bool expanded) =>
+            widget.controller.setHomeTrafficCollapsed(!expanded),
+        dragHandle: dragHandle,
+        removeAction: removeAction,
+        gap: cardStyle.railGap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _riverPanel(
+              context,
+              history: history,
+              rates: rates,
+              downloadBps: downloadBps,
+              uploadBps: uploadBps,
+            ),
+            SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+            _trafficStatGrid(
+              context,
+              snap: snap,
+              rates: rates,
+              flow: flow,
+              sessionTotal: sessionTotal,
+            ),
+            SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+            _liveFlowSection(
+              context,
+              flow,
+              totalBps: downloadBps + uploadBps,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -3781,7 +3853,8 @@ class _DashboardPageState extends State<DashboardPage>
     return (node: current.node, basis: basis);
   }
 
-  Widget _exitStackCard(BuildContext context) {
+  Widget _exitStackCard(BuildContext context,
+      {Widget? dragHandle, Widget? removeAction}) {
     final List<ExitPool> pools = engine.profile.pools;
     final ExitPool? pool = _primaryPool;
     final List<ProxyNode> members =
@@ -3803,112 +3876,100 @@ class _DashboardPageState extends State<DashboardPage>
         SkyCard(
           key: const ValueKey<String>('home-exit-card'),
           style: style,
-          title: context.tr('默认出口'),
-          trailing: _homeStyleButton(
-            context,
-            cardId: HomeCards.exit,
-            label: context.tr('默认出口'),
-            collapsedOptions: _genericCollapsedOptions(context),
-            collapsedId: collapsedStyle.name,
-            onCollapsedSelected: (String id) => widget.controller
-                .setHomeCardCollapsedStyle(
-                    HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
-            setCollapsed: widget.controller.setHomeExitCollapsed,
-          ),
-          collapsible: true,
-          expanded: !widget.controller.homeExitCollapsed,
-          onExpansionChanged: (bool expanded) =>
-              widget.controller.setHomeExitCollapsed(!expanded),
-          foldKey: const ValueKey<String>('home-exit-fold'),
           ignoreFixedHeight: true,
-          keepHeaderControlsInline: true,
-          collapsedSummary: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(
-                child: collapsedStyle == HomeCardCollapsedStyle.tiles
-                    ? HomeCardSummaryTiles(
-                        key:
-                            const ValueKey<String>('home-exit-collapsed-tiles'),
-                        items: <(String, String)>[
-                          (
-                            context.pick('出口池', 'Exit pool'),
-                            pool?.name ??
-                                context.pick('暂无默认出口', 'No default exit'),
-                          ),
-                          (
-                            context.pick('当前节点', 'Current node'),
-                            current.node?.name ??
-                                context.pick('无当前节点', 'No current node'),
-                          ),
-                          (
-                            context.pick('模式', 'Mode'),
-                            pool == null
-                                ? '—'
-                                : pool.isChain
-                                    ? context.pick('代理链', 'Chain')
-                                    : context
-                                        .tr(_selectorLabel(pool.selectorType)),
-                          ),
-                          (
-                            context.pick('成员', 'Members'),
-                            '${members.length}',
-                          ),
-                        ],
-                      )
-                    : Text(
-                        pool == null
-                            ? context.pick('暂无默认出口', 'No default exit')
-                            : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
-                        style: AppText.of(context).bodySmall(),
-                      ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              FilledButton.tonal(
-                key: const ValueKey<String>('home-exit-speed-capsule'),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                child: Text(context.tr(_probing ? '测速中…' : '测速')),
-              ),
-            ],
-          ),
+          // Template owns folding/summary; a non-null
+          // collapsedSummary keeps SkyCard off its
+          // AnimatedSize path (live summary content
+          // mutating during AnimatedSize layout throws).
+          collapsedSummary: const SizedBox.shrink(),
           contentPadding: homeCardContentPadding(expandedStyle),
-          child: (pool == null || widget.exits.isEmpty)
-              ? _emptyExit(context, expandable: pools.isNotEmpty)
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    _exitModeSegment(context, pool),
-                    SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-                    _currentExitInfo(
-                      context,
-                      pool,
-                      members,
-                      current.node,
-                      embedded: true,
-                    ),
-                    SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            context.pick('测全部节点，不只本池',
-                                'Tests all nodes, not just this pool'),
-                            style: AppText.of(context).caption(),
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        FilledButton.tonal(
-                          key: const ValueKey<String>('home-exit-speed-now'),
-                          onPressed: widget.exits.isEmpty
-                              ? null
-                              : () => _showSpeedTest(context),
-                          child: Text(context.tr(_probing ? '测速中…' : '立即测速')),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+          child: SkyCardTemplate(
+            hideSummaryWhenExpanded: true,
+            title: context.tr('默认出口'),
+            foldKey: const ValueKey<String>('home-exit-fold'),
+            summaryWidget: collapsedStyle == HomeCardCollapsedStyle.tiles
+                ? HomeCardSummaryTiles(
+                    key: const ValueKey<String>('home-exit-collapsed-tiles'),
+                    items: <(String, String)>[
+                      (
+                        context.pick('出口池', 'Exit pool'),
+                        pool?.name ?? context.pick('暂无默认出口', 'No default exit'),
+                      ),
+                      (
+                        context.pick('当前节点', 'Current node'),
+                        current.node?.name ??
+                            context.pick('无当前节点', 'No current node'),
+                      ),
+                      (
+                        context.pick('模式', 'Mode'),
+                        pool == null
+                            ? '—'
+                            : pool.isChain
+                                ? context.pick('代理链', 'Chain')
+                                : context.tr(_selectorLabel(pool.selectorType)),
+                      ),
+                      (
+                        context.pick('成员', 'Members'),
+                        '${members.length}',
+                      ),
+                    ],
+                  )
+                : Text(
+                    pool == null
+                        ? context.pick('暂无默认出口', 'No default exit')
+                        : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
+                    style: AppText.of(context).bodySmall(),
+                  ),
+            palette: _homeStyleButton(
+              context,
+              cardId: HomeCards.exit,
+              label: context.tr('默认出口'),
+              collapsedOptions: _genericCollapsedOptions(context),
+              collapsedId: collapsedStyle.name,
+              onCollapsedSelected: (String id) => widget.controller
+                  .setHomeCardCollapsedStyle(
+                      HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
+              setCollapsed: widget.controller.setHomeExitCollapsed,
+            ),
+            expanded: !widget.controller.homeExitCollapsed,
+            onExpansionChanged: (bool expanded) =>
+                widget.controller.setHomeExitCollapsed(!expanded),
+            dragHandle: dragHandle,
+            primaryAction: dragHandle == null
+                ? FilledButton.tonal(
+                    key: const ValueKey<String>('home-exit-speed-capsule'),
+                    onPressed: widget.exits.isEmpty
+                        ? null
+                        : () => _showSpeedTest(context),
+                    child: Text(context.tr(_probing ? '测速中…' : '测速')),
+                  )
+                : null,
+            removeAction: removeAction,
+            gap: style.railGap,
+            child: (pool == null || widget.exits.isEmpty)
+                ? _emptyExit(context, expandable: pools.isNotEmpty)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      _exitModeSegment(context, pool),
+                      SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+                      _currentExitInfo(
+                        context,
+                        pool,
+                        members,
+                        current.node,
+                        embedded: true,
+                      ),
+                      SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+                      // 测速主操作在功能区，这里只留口径说明。
+                      Text(
+                        context.pick('测速测全部节点，不只本池',
+                            'Speed test covers all nodes, not just this pool'),
+                        style: AppText.of(context).caption(),
+                      ),
+                    ],
+                  ),
+          ),
         ),
       ],
     );
@@ -4321,13 +4382,13 @@ class _DashboardPageState extends State<DashboardPage>
   /// stays. The default exit pool heads the card above and is
   /// not repeated here.
   /// Other routes as its own home card (below the default
-  /// exit card, above network; hidden while empty): same
-  /// shell/header as every home card — title left, palette +
-  /// fold capsule right — folded summary counts within four
-  /// fields with the one primary action （测速刷新） at its
-  /// right end. Expanded content is the existing full-width
-  /// pool / rule-pinned / direct rows, unchanged.
-  Widget _otherRoutesCard(BuildContext context) {
+  /// exit card, above network; hidden while empty): standard
+  /// template — left summary counts within four fields, rail
+  /// palette+expand then the one primary action （测速刷新）.
+  /// Expanded content is the existing full-width pool /
+  /// rule-pinned / direct rows, unchanged.
+  Widget _otherRoutesCard(BuildContext context,
+      {Widget? dragHandle, Widget? removeAction}) {
     final ExitPool? primary = _primaryPool;
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
@@ -4356,69 +4417,73 @@ class _DashboardPageState extends State<DashboardPage>
       if (pinned.isNotEmpty) '规则指定 ${pinned.length}',
       if (_directRouteInUse) '直连',
     ].take(4).join(' · ');
+    final ResolvedCardStyle cardStyle = context.resolvedCardStyle(
+        scope: CardStyleScope.home,
+        slotId: HomeCards.slotId(HomeCards.otherRoutes));
     return SkyCard(
       key: const ValueKey<String>('home-other-routes-card'),
-      style: context.resolvedCardStyle(
-          scope: CardStyleScope.home,
-          slotId: HomeCards.slotId(HomeCards.otherRoutes)),
-      title: context.pick(onlyPinned ? '规则指定路线' : '其他路线',
-          onlyPinned ? 'Rule-pinned routes' : 'Other routes'),
-      trailing: _homeStyleButton(
-        context,
-        cardId: HomeCards.otherRoutes,
-        label: context.pick('其他路线', 'Other routes'),
-        collapsedOptions: _genericCollapsedOptions(context),
-        collapsedId: collapsedStyle.name,
-        onCollapsedSelected: (String id) => widget.controller
-            .setHomeCardCollapsedStyle(
-                HomeCards.otherRoutes, HomeCardCollapsedStyle.fromName(id)),
-        setCollapsed: widget.controller.setHomeOtherRoutesCollapsed,
-      ),
-      collapsible: true,
-      expanded: !widget.controller.homeOtherRoutesCollapsed,
-      onExpansionChanged: (bool expanded) =>
-          widget.controller.setHomeOtherRoutesCollapsed(!expanded),
-      foldKey: const ValueKey<String>('home-other-routes-fold'),
+      style: cardStyle,
       ignoreFixedHeight: true,
-      keepHeaderControlsInline: true,
-      collapsedSummary: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-          Expanded(
-            child: collapsedStyle == HomeCardCollapsedStyle.tiles
-                ? HomeCardSummaryTiles(
-                    key: const ValueKey<String>(
-                        'home-other-routes-collapsed-tiles'),
-                    items: <(String, String)>[
-                      (context.pick('出口池', 'Pools'), '${others.length}'),
-                      (context.pick('专属', 'Dedicated'), '$dedicated'),
-                      (context.pick('共用', 'Shared'), '$shared'),
-                      (
-                        context.pick('规则指定', 'Pinned'),
-                        '${pinned.length}',
-                      ),
-                    ],
-                  )
-                : Text(summary, style: AppText.of(context).bodySmall()),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          FilledButton.tonal(
-            key: const ValueKey<String>('home-other-routes-speed-refresh'),
-            onPressed:
-                widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-            child: Text(context.pick('测速刷新', 'Speed refresh')),
-          ),
-        ],
-      ),
+      // Template owns folding/summary; a non-null
+      // collapsedSummary keeps SkyCard off its
+      // AnimatedSize path (live summary content
+      // mutating during AnimatedSize layout throws).
+      collapsedSummary: const SizedBox.shrink(),
       contentPadding: homeCardContentPadding(expandedStyle),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          for (final ExitPool pool in others) _routeRow(context, pool),
-          for (final FlowPolicy policy in pinned)
-            _ruleRouteRow(context, policy),
-          if (_directRouteInUse) _directRouteRow(context),
-        ],
+      child: SkyCardTemplate(
+        hideSummaryWhenExpanded: true,
+        title: context.pick(onlyPinned ? '规则指定路线' : '其他路线',
+            onlyPinned ? 'Rule-pinned routes' : 'Other routes'),
+        foldKey: const ValueKey<String>('home-other-routes-fold'),
+        summaryWidget: collapsedStyle == HomeCardCollapsedStyle.tiles
+            ? HomeCardSummaryTiles(
+                key:
+                    const ValueKey<String>('home-other-routes-collapsed-tiles'),
+                items: <(String, String)>[
+                  (context.pick('出口池', 'Pools'), '${others.length}'),
+                  (context.pick('专属', 'Dedicated'), '$dedicated'),
+                  (context.pick('共用', 'Shared'), '$shared'),
+                  (
+                    context.pick('规则指定', 'Pinned'),
+                    '${pinned.length}',
+                  ),
+                ],
+              )
+            : Text(summary, style: AppText.of(context).bodySmall()),
+        palette: _homeStyleButton(
+          context,
+          cardId: HomeCards.otherRoutes,
+          label: context.pick('其他路线', 'Other routes'),
+          collapsedOptions: _genericCollapsedOptions(context),
+          collapsedId: collapsedStyle.name,
+          onCollapsedSelected: (String id) => widget.controller
+              .setHomeCardCollapsedStyle(
+                  HomeCards.otherRoutes, HomeCardCollapsedStyle.fromName(id)),
+          setCollapsed: widget.controller.setHomeOtherRoutesCollapsed,
+        ),
+        expanded: !widget.controller.homeOtherRoutesCollapsed,
+        onExpansionChanged: (bool expanded) =>
+            widget.controller.setHomeOtherRoutesCollapsed(!expanded),
+        dragHandle: dragHandle,
+        primaryAction: dragHandle == null
+            ? FilledButton.tonal(
+                key: const ValueKey<String>('home-other-routes-speed-refresh'),
+                onPressed:
+                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+                child: Text(context.pick('测速刷新', 'Speed refresh')),
+              )
+            : null,
+        removeAction: removeAction,
+        gap: cardStyle.railGap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (final ExitPool pool in others) _routeRow(context, pool),
+            for (final FlowPolicy policy in pinned)
+              _ruleRouteRow(context, policy),
+            if (_directRouteInUse) _directRouteRow(context),
+          ],
+        ),
       ),
     );
   }

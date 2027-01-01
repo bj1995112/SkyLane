@@ -19,7 +19,7 @@ import 'selfbuilt_node_editor.dart';
 /// the proxy page's ⋯ menu — there was no way to see a node's
 /// server / port / transport / TLS, and no way to fix a manual
 /// node's server or credentials. The row therefore gains a
-/// dedicated ⓘ button (see NodePickerRow.onDetailTap) that opens
+/// dedicated ⋯ button (see NodePickerRow.onDetailTap) that opens
 /// this sheet without disturbing tap-to-select, and this sheet is
 /// also where editing lives:
 ///
@@ -718,7 +718,6 @@ core.ProxyNode copyNodeAsManual(
   return copy;
 }
 
-
 // ---------------------------------------------------------------------------
 // Self-built node save glue (C 路)
 //
@@ -826,8 +825,7 @@ core.ProxyNode uniquifySelfBuiltManualNode(
 /// [editingId] is set when editing an existing manual node: then
 /// 覆盖已有 is not offered (renaming onto another node must not
 /// delete either node) — only 另存为新节点 / 返回修改.
-Future<({core.ProxyNode? node, bool backToForm})>
-    resolveSelfBuiltManualSave(
+Future<({core.ProxyNode? node, bool backToForm})> resolveSelfBuiltManualSave(
   BuildContext context,
   AppController controller,
   core.ProxyNode candidate, {
@@ -1060,8 +1058,7 @@ Future<bool> _showManualEditForm(
     if (node.id == stored.id) {
       // A local alias would keep masking the name just edited;
       // drop only the alias, keep region/hidden/force-usable.
-      final core.NodeOverride? override =
-          controller.nodeOverrideOf(node.id);
+      final core.NodeOverride? override = controller.nodeOverrideOf(node.id);
       if (override != null &&
           override.alias != null &&
           override.alias!.trim().isNotEmpty) {
@@ -1226,7 +1223,7 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
         Text(
           context.pick(
             '「${_node.name}」的数据已经不在本地了（可能刚被删除或订阅已更新），'
-                '这里只能看到列表里的概要。回列表刷新后再点行尾的 ⓘ 查看。',
+                '这里只能看到列表里的概要。回列表刷新后再点行尾的 ⋯ 查看。',
             '"${_node.name}" is no longer stored locally (deleted, or the '
                 'subscription just updated). Only the list summary is left.',
           ),
@@ -1290,9 +1287,9 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
         const SizedBox(height: AppSpacing.sm),
         Text(
           context.pick(
-            '点节点行是选它做出口；详情在行尾的 ⓘ 里看。'
+            '点节点行是选它做出口；详情在行尾的 ⋯ 里看。'
                 '密码、UUID 等敏感信息只打码显示，不会明文出现。',
-            'Tapping a row selects the exit; details live behind the ⓘ '
+            'Tapping a row selects the exit; details live behind the ⋯ '
                 'at the end of the row. Secrets are always masked.',
           ),
           style: AppText.of(context).caption(),
@@ -1509,4 +1506,3 @@ class _SubscriptionEditBlockedSheet extends StatelessWidget {
     );
   }
 }
-

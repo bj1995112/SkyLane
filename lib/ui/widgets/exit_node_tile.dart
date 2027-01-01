@@ -4,6 +4,7 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import '../mock_data.dart';
 import 'common_widgets.dart';
+import 'sky_card_template.dart';
 import 'status_dot.dart';
 
 /// Region badge: flag emoji for a two-letter ISO region code in a
@@ -82,8 +83,13 @@ class RegionBadge extends StatelessWidget {
   }
 }
 
-/// One exit node row: region badge, name/source, protocol tag and the
-/// latency / jitter / loss / score readouts. Tappable for selection.
+/// One exit node row through the one [SkyCardTemplate]
+/// （定版 2027-01-01): left the region badge, full
+/// never-truncated name and at most four summary fields
+/// (region/city/source, tags, protocol + latency / jitter /
+/// loss, score); right rail the selected check as status
+/// control and the ⋯ detail entry (no ⓘ). Tappable for
+/// selection; long-press also opens the detail.
 class ExitNodeTile extends StatelessWidget {
   const ExitNodeTile({
     super.key,
@@ -98,7 +104,7 @@ class ExitNodeTile extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
 
-  /// ⓘ detail button (and long-press): opens the node detail
+  /// ⋯ detail entry (and long-press): opens the node detail
   /// sheet without selecting, same contract as NodePickerRow.
   /// Hidden when null.
   final VoidCallback? onDetailTap;
@@ -132,168 +138,117 @@ class ExitNodeTile extends StatelessWidget {
                     : context.palette.border,
               ),
             ),
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                final bool wide = constraints.maxWidth >= 560;
-                // Large text: metrics/score move to their own
-                // full-width row under the name instead of
-                // squeezing it (they no longer shrink to fit).
-                final bool stacked =
-                    MediaQuery.textScalerOf(context).scale(1) > 1.3;
-                final Widget nameColumn = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            node.name,
-                            style: AppText.of(context).body().copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+            child: SkyCardTemplate(
+              title: node.name,
+              titleWidget: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Flexible(
+                    child: Text(
+                      node.name,
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
+                      style: AppText.of(context).body().copyWith(
+                            fontWeight: FontWeight.w600,
                           ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        StatusDot(
-                          color: context.palette.scoreColor(node.score),
-                          size: 7,
-                        ),
-                      ],
                     ),
-                    const SizedBox(height: AppSpacing.xxs),
-                    // Region / city / source wraps in full: it
-                    // identifies the node, two lines could cut
-                    // the source name off.
-                    Text(
-                      node.city.isEmpty
-                          ? '${node.regionName} · ${node.sourceName}'
-                          : '${node.regionName} · ${node.city} · ${node.sourceName}',
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                    if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: AppSpacing.s5),
-                      Wrap(
-                        spacing: 5,
-                        runSpacing: 4,
-                        children: <Widget>[
-                          if (node.isInfo)
-                            TagChip(
-                              label: '信息',
-                              color: context.palette.warning,
-                            ),
-                          ...node.tags.map(
-                            (String tag) => TagChip(
-                              label: tag,
-                              color: tag == '疑似重复'
-                                  ? context.palette.warning
-                                  : AppColors.neutral,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                );
-                final Widget selectIcon = Icon(
-                  selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                  size: 20,
-                  color:
-                      selected ? AppColors.accent : context.palette.textMuted,
-                );
-                final Widget? detailButton = onDetailTap == null
-                    ? null
-                    : IconButton(
-                        key: ValueKey<String>('node-detail-${node.id}'),
-                        tooltip: context.pick('查看节点详情', 'Node details'),
-                        constraints:
-                            const BoxConstraints(minWidth: 44, minHeight: 44),
-                        padding: EdgeInsets.zero,
-                        icon: Icon(
-                          Icons.info_outline,
-                          size: 20,
-                          color: context.palette.textMuted,
-                        ),
-                        onPressed: onDetailTap,
-                      );
-                final List<Widget> metrics = <Widget>[
-                  _metric(
-                    context,
-                    '延迟',
-                    node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
-                    'ms',
-                    context.palette.latencyColor(node.latencyMs),
                   ),
-                  if (wide) ...<Widget>[
-                    _metric(
-                      context,
-                      '抖动',
-                      '${node.jitterMs}',
-                      'ms',
-                      context.palette.textSecondary,
+                  const SizedBox(width: AppSpacing.sm),
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.s6),
+                    child: StatusDot(
+                      color: context.palette.scoreColor(node.score),
+                      size: 7,
                     ),
-                    _metric(
-                      context,
-                      '丢包',
-                      node.lossPercent.toStringAsFixed(1),
-                      '%',
-                      context.palette.lossColor(node.lossPercent),
-                    ),
-                  ],
-                  if (showScore) _scoreBadge(context),
-                ];
-                if (stacked) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  ),
+                ],
+              ),
+              leading: RegionBadge(code: node.regionCode),
+              summary: <Widget>[
+                // Region / city / source wraps in full: it
+                // identifies the node, truncation could cut
+                // the source name off.
+                Text(
+                  node.city.isEmpty
+                      ? '${node.regionName} · ${node.sourceName}'
+                      : '${node.regionName} · ${node.city} · ${node.sourceName}',
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
+                ),
+                if (node.isInfo || node.tags.isNotEmpty)
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          RegionBadge(code: node.regionCode),
-                          const SizedBox(width: AppSpacing.md),
-                          Expanded(child: nameColumn),
-                          const SizedBox(width: AppSpacing.sm),
-                          selectIcon,
-                          if (detailButton != null) detailButton,
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Wrap(
-                        spacing: AppSpacing.lg,
-                        runSpacing: AppSpacing.sm,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          TagChip(label: node.protocol, mono: true),
-                          ...metrics,
-                        ],
+                      if (node.isInfo)
+                        TagChip(
+                          label: '信息',
+                          color: context.palette.warning,
+                        ),
+                      ...node.tags.map(
+                        (String tag) => TagChip(
+                          label: tag,
+                          color: tag == '疑似重复'
+                              ? context.palette.warning
+                              : AppColors.neutral,
+                        ),
                       ),
                     ],
-                  );
-                }
-                return Row(
-                  children: <Widget>[
-                    RegionBadge(code: node.regionCode),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(child: nameColumn),
-                    const SizedBox(width: AppSpacing.md),
-                    // Flexible so a long protocol tag ellipsizes
-                    // instead of squeezing the badge / metrics
-                    // off a 320px row.
-                    Flexible(
-                      child: TagChip(label: node.protocol, mono: true),
+                  ),
+                // Protocol + metrics: jitter / loss join only
+                // when the summary column is truly wide, so a
+                // phone-width card never squeezes the name.
+                LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    final bool wide = constraints.maxWidth >= 420;
+                    return Wrap(
+                      spacing: AppSpacing.lg,
+                      runSpacing: AppSpacing.sm,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        TagChip(label: node.protocol, mono: true),
+                        _metric(
+                          context,
+                          '延迟',
+                          node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
+                          'ms',
+                          context.palette.latencyColor(node.latencyMs),
+                        ),
+                        if (wide) ...<Widget>[
+                          _metric(
+                            context,
+                            '抖动',
+                            '${node.jitterMs}',
+                            'ms',
+                            context.palette.textSecondary,
+                          ),
+                          _metric(
+                            context,
+                            '丢包',
+                            node.lossPercent.toStringAsFixed(1),
+                            '%',
+                            context.palette.lossColor(node.lossPercent),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+                if (showScore) _scoreBadge(context),
+              ],
+              statusControl: Icon(
+                selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                size: 20,
+                color: selected ? AppColors.accent : context.palette.textMuted,
+              ),
+              moreAction: onDetailTap == null
+                  ? null
+                  : SkyMoreActionsButton<void>(
+                      key: ValueKey<String>('node-detail-${node.id}'),
+                      tooltip: context.pick('查看节点详情', 'Node details'),
+                      onPressed: onDetailTap,
                     ),
-                    for (final Widget metric in metrics) ...<Widget>[
-                      const SizedBox(width: AppSpacing.lg),
-                      metric,
-                    ],
-                    const SizedBox(width: AppSpacing.sm),
-                    selectIcon,
-                    if (detailButton != null) detailButton,
-                  ],
-                );
-              },
             ),
           ),
         ),
@@ -306,6 +261,8 @@ class ExitNodeTile extends StatelessWidget {
     // Min width, not a fixed 58px box with FittedBox shrink: a
     // long value (or 2x system text) grows the column at normal
     // size instead of scaling the digits back down unreadable.
+    // Value + unit wrap (unit drops below) when the template's
+    // left column is narrower than both at 2x, never overflow.
     return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 58),
       child: Column(
@@ -313,11 +270,9 @@ class ExitNodeTile extends StatelessWidget {
         children: <Widget>[
           Text(label, style: AppText.of(context).caption()),
           const SizedBox(height: AppSpacing.s1),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.end,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+          Wrap(
+            spacing: AppSpacing.xxs,
+            crossAxisAlignment: WrapCrossAlignment.end,
             children: <Widget>[
               Text(
                 value,
@@ -327,7 +282,6 @@ class ExitNodeTile extends StatelessWidget {
                   weight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(width: AppSpacing.xxs),
               Text(unit, style: AppText.of(context).caption()),
             ],
           ),
