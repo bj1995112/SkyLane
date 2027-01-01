@@ -684,21 +684,10 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         onPressed: onDetailTap,
                       ),
                     if (!node.isInfo && onNodeMenu != null)
-                      IconButton(
+                      SkyMoreActionsButton<void>(
+                        key: ValueKey<String>('node-menu-${node.id}'),
                         tooltip: context.tr('节点操作'),
-                        constraints:
-                            const BoxConstraints(minWidth: 28, minHeight: 44),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(28, 44),
-                          padding: EdgeInsets.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        padding: EdgeInsets.zero,
-                        icon: Icon(
-                          Icons.more_vert,
-                          size: 20,
-                          color: context.palette.textMuted,
-                        ),
+                        compact: true,
                         onPressed: onNodeMenu,
                       ),
                   ],

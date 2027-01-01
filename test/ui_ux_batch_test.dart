@@ -132,7 +132,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('全部 · 130'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byIcon(Icons.more_vert), findsWidgets);
+    expect(find.byIcon(Icons.more_horiz), findsWidgets);
     await tester.scrollUntilVisible(find.text('显示更多（已显示 60 / 130）'), 800,
         scrollable: find.byType(Scrollable).first);
     await tester.tap(find.text('显示更多（已显示 60 / 130）'));

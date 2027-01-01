@@ -541,8 +541,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('流媒体').last);
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.ensureVisible(find.text('编辑规则').last);
+      final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
+          w.key is ValueKey<String> &&
+          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
+          !(w.key! as ValueKey<String>)
+              .value
+              .startsWith('policy-actions-row-'));
+      await tester.ensureVisible(ruleActions.last);
       await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(ruleActions.last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
       await tester.tap(find.text('编辑规则').last);
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('规则详情'), findsOneWidget);

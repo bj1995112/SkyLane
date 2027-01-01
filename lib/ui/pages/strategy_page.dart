@@ -2272,10 +2272,9 @@ class _StrategyPageState extends State<StrategyPage> {
                 ],
               ),
             ),
-            PopupMenuButton<String>(
+            SkyMoreActionsButton<String>(
               key: const ValueKey<String>('strategy-scene-menu'),
               tooltip: context.pick('场景操作', 'Scene actions'),
-              icon: const Icon(Icons.more_horiz),
               onSelected: (String picked) {
                 switch (picked) {
                   case 'copy':
@@ -2968,7 +2967,7 @@ class _StrategyPageState extends State<StrategyPage> {
     // the 处置 / 匹配 / 出口 / 当前 fields span the card's
     // full width below the header — never squeezed beside
     // the switch / drag handle — wrapping in full, with a
-    // single 编辑规则 button. Conditions live inside that
+    // ⋯ menu (编辑规则 inside it). Conditions live inside that
     // editor; there is no separate 编辑条件 entry.
     Widget fieldRow(String label, String value) => Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.xs),
@@ -3079,63 +3078,81 @@ class _StrategyPageState extends State<StrategyPage> {
               size: 20,
               color: context.palette.textMuted,
             ),
-            skyIosSwitch(
-              context,
-              compact: narrow,
-              value: policy.enabled,
-              onChanged: (bool v) {
-                final bool moved = _engine.setPolicyEnabled(policy.id, v);
-                if (v && moved) {
-                  showSkySnackBar(
+            // 启用开关与拖拽把手同一列：开关在上、把手在
+            // 开关正下方同列对齐（兜底锁 / 搜索禁用把手
+            // 同样占这一列）。把手样式与拖拽方式不变
+            // （ReorderableDragStartListener 即拖即走，
+            // 不加长按拖拽）。
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                KeyedSubtree(
+                  key: ValueKey<String>('policy-switch-${policy.id}'),
+                  child: skyIosSwitch(
                     context,
-                    context.pick(
-                      '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
-                      'Enabled and moved ahead of the broad '
-                          'category rules so it is not shadowed',
-                    ),
-                  );
-                }
-              },
-            ),
-            if (catchAll)
-              SizedBox(
-                width: narrow ? 40 : 44,
-                height: 44,
-                child: Icon(
-                  Icons.lock_outline,
-                  size: 18,
-                  color: context.palette.textMuted,
-                ),
-              )
-            else if (!draggable)
-              IconButton(
-                tooltip:
-                    context.pick('搜索时不可拖拽', 'Dragging is off while searching'),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                onPressed: () => showSkySnackBar(
-                  context,
-                  context.pick('搜索时不可拖拽，清空搜索后恢复调序',
-                      'Clear the search to drag-reorder again'),
-                ),
-                icon: Icon(
-                  Icons.drag_indicator,
-                  size: 22,
-                  color: context.palette.textMuted.withValues(alpha: 0.35),
-                ),
-              )
-            else
-              ReorderableDragStartListener(
-                index: index,
-                child: SizedBox(
-                  width: narrow ? 40 : 44,
-                  height: 44,
-                  child: Icon(
-                    Icons.drag_indicator,
-                    size: 22,
-                    color: context.palette.textMuted,
+                    compact: narrow,
+                    value: policy.enabled,
+                    onChanged: (bool v) {
+                      final bool moved =
+                          _engine.setPolicyEnabled(policy.id, v);
+                      if (v && moved) {
+                        showSkySnackBar(
+                          context,
+                          context.pick(
+                            '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
+                            'Enabled and moved ahead of the broad '
+                                'category rules so it is not shadowed',
+                          ),
+                        );
+                      }
+                    },
                   ),
                 ),
-              ),
+                KeyedSubtree(
+                  key: ValueKey<String>('policy-drag-${policy.id}'),
+                  child: catchAll
+                      ? SizedBox(
+                          width: narrow ? 40 : 44,
+                          height: 44,
+                          child: Icon(
+                            Icons.lock_outline,
+                            size: 18,
+                            color: context.palette.textMuted,
+                          ),
+                        )
+                      : !draggable
+                          ? IconButton(
+                              tooltip: context.pick('搜索时不可拖拽',
+                                  'Dragging is off while searching'),
+                              constraints: const BoxConstraints(
+                                  minWidth: 44, minHeight: 44),
+                              onPressed: () => showSkySnackBar(
+                                context,
+                                context.pick('搜索时不可拖拽，清空搜索后恢复调序',
+                                    'Clear the search to drag-reorder again'),
+                              ),
+                              icon: Icon(
+                                Icons.drag_indicator,
+                                size: 22,
+                                color: context.palette.textMuted
+                                    .withValues(alpha: 0.35),
+                              ),
+                            )
+                          : ReorderableDragStartListener(
+                              index: index,
+                              child: SizedBox(
+                                width: narrow ? 40 : 44,
+                                height: 44,
+                                child: Icon(
+                                  Icons.drag_indicator,
+                                  size: 22,
+                                  color: context.palette.textMuted,
+                                ),
+                              ),
+                            ),
+                ),
+              ],
+            ),
           ],
         );
       },
@@ -3227,14 +3244,43 @@ class _StrategyPageState extends State<StrategyPage> {
                               ),
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      FilledButton.tonalIcon(
-                        key: ValueKey<String>('policy-edit-${policy.id}'),
-                        onPressed: () => _editPolicy(policy),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size.fromHeight(44),
-                        ),
-                        icon: const Icon(Icons.edit_outlined, size: 16),
-                        label: Text(context.pick('编辑规则', 'Edit rule')),
+                      // 展开操作段只留 ⋯ 圆钮（全站共用
+                      // SkyMoreActionsButton）：原底部全部
+                      // 操作（编辑规则）收进菜单，不丢失。
+                      Row(
+                        key: ValueKey<String>(
+                            'policy-actions-row-${policy.id}'),
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: <Widget>[
+                          SkyMoreActionsButton<String>(
+                            key: ValueKey<String>(
+                                'policy-actions-${policy.id}'),
+                            tooltip:
+                                context.pick('规则操作', 'Rule actions'),
+                            onSelected: (String picked) {
+                              if (picked == 'edit') _editPolicy(policy);
+                            },
+                            itemBuilder: (BuildContext context) =>
+                                <PopupMenuEntry<String>>[
+                              PopupMenuItem<String>(
+                                key: ValueKey<String>(
+                                    'policy-edit-${policy.id}'),
+                                value: 'edit',
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(Icons.edit_outlined,
+                                        size: 18,
+                                        color:
+                                            context.palette.textSecondary),
+                                    const SizedBox(width: AppSpacing.sm),
+                                    Text(context.pick(
+                                        '编辑规则', 'Edit rule')),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ],
                   ),

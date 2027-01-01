@@ -85,19 +85,30 @@ void main() {
     // Four CJK glyphs at body size need well over the ~32px the
     // old row (badge + two 48px arrow buttons) left for it.
     expect(tester.getSize(title).width, greaterThan(56));
-    // The expanded card has a single 编辑规则 button (no
-    // separate 编辑条件） keeping a 44px target; cards are
-    // collapsed to one line of 走向 by default.
+    // The expanded card's operation segment is only the ⋯
+    // round button (no separate 编辑条件 / 编辑规则 button);
+    // 编辑规则 lives in its menu with a 44px target.
     await tester.ensureVisible(title);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(title);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('编辑条件'), findsNothing);
-    final Finder edit = find.text('编辑规则');
-    expect(edit, findsWidgets);
-    final Finder editButton =
-        find.ancestor(of: edit.first, matching: find.byType(FilledButton));
-    expect(tester.getSize(editButton.first).height, greaterThanOrEqualTo(44));
+    expect(find.text('编辑规则'), findsNothing);
+    final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
+          w.key is ValueKey<String> &&
+          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
+          !(w.key! as ValueKey<String>)
+              .value
+              .startsWith('policy-actions-row-'));
+    expect(ruleActions, findsWidgets);
+    expect(tester.getSize(ruleActions.first).height,
+        greaterThanOrEqualTo(44));
+    await tester.ensureVisible(ruleActions.first);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(ruleActions.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('编辑规则'), findsOneWidget);
   });
 
   testWidgets('rule table at 320px + 2x text does not overflow',

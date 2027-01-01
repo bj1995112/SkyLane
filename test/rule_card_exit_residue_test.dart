@@ -1,7 +1,10 @@
 // Rule-card shape + exit-attribute residue cleanup:
 // - collapsed card is one line of 走向 （名称 → 出口， default
 //   exit labelled); expanded fields span the full card width
-//   with a single 编辑规则 button and no 编辑条件 entry;
+//   with the operation segment holding only the shared ⋯
+//   round button （编辑规则 in its menu, no 编辑条件 entry);
+//   the drag handle sits directly under the enable switch
+//   in the same column;
 // - changing the exit attribute in the editor （专属 → 共用 /
 //   固定单节点 / 直连） drops the old binding and auto-cleans
 //   the old dedicated pool, unless it is the default exit or
@@ -17,6 +20,7 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/pages/strategy_page.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
 
 ProxyNode _node(String id, String name, String region) => ProxyNode(
       id: id,
@@ -121,9 +125,16 @@ Future<void> _openRule(WidgetTester tester) async {
   }
   await tester.enterText(find.byType(TextField).first, '规则A');
   await tester.pump(const Duration(milliseconds: 300));
-  if (find.text('编辑规则').evaluate().isEmpty) {
+  final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
+          w.key is ValueKey<String> &&
+          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
+          !(w.key! as ValueKey<String>)
+              .value
+              .startsWith('policy-actions-row-'));
+  if (ruleActions.evaluate().isEmpty) {
     await _tapVisible(tester, find.text('规则A').last);
   }
+  await _tapVisible(tester, ruleActions.last);
   await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
@@ -284,7 +295,8 @@ void main() {
 
   testWidgets(
       'collapsed card badge row under name with fallback '
-      'label; expanded fields are full width, single edit button',
+      'label; expanded fields full width, operation segment '
+      'only ⋯ round button with 编辑规则 in menu',
       (WidgetTester tester) async {
     await _pump(
       tester,
@@ -332,14 +344,88 @@ void main() {
     expect(find.text('专属池'), findsWidgets);
     expect(find.text('兜底'), findsWidgets);
     expect(find.text('专属'), findsWidgets);
-    expect(find.text('编辑规则'), findsOneWidget);
     expect(find.text('编辑条件'), findsNothing);
-    final Finder editButton = find.byKey(
-      const ValueKey<String>('policy-edit-rule-a'),
+    // Operation segment: only the shared ⋯ round button,
+    // no direct operation buttons; 编辑规则 is in the menu.
+    expect(find.text('编辑规则'), findsNothing);
+    final Finder actionsRow =
+        find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
+    expect(actionsRow, findsOneWidget);
+    expect(
+      find.descendant(
+        of: actionsRow,
+        matching: find.byWidgetPredicate(
+            (Widget w) => w is SkyMoreActionsButton<String>),
+      ),
+      findsOneWidget,
     );
-    expect(tester.getSize(editButton).width,
-        closeTo(tester.getSize(fields).width, 1));
-    expect(tester.getSize(editButton).height, greaterThanOrEqualTo(44));
+    for (final Type t in <Type>[FilledButton, OutlinedButton, TextButton]) {
+      expect(
+        find.descendant(of: actionsRow, matching: find.byType(t)),
+        findsNothing,
+        reason: 'operation segment holds only the ⋯ button, no $t',
+      );
+    }
+    final Finder actions =
+        find.byKey(const ValueKey<String>('policy-actions-rule-a'));
+    expect(tester.getSize(actions).height, greaterThanOrEqualTo(44));
+    expect(tester.getSize(actions).width, greaterThanOrEqualTo(44));
+    await _tapVisible(tester, actions);
+    // Menu carries the original (only) bottom operation.
+    final Finder editItem =
+        find.byKey(const ValueKey<String>('policy-edit-rule-a'));
+    expect(editItem, findsOneWidget);
+    expect(find.text('编辑规则'), findsOneWidget);
+    await tester.tap(editItem);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('规则详情'), findsOneWidget);
+  });
+
+  testWidgets(
+      'drag handle directly under enable switch, same column, '
+      'immediate drag (no long-press listener)', (tester) async {
+    await _pump(
+      tester,
+      policies: <FlowPolicy>[_rule()],
+      pools: <ExitPool>[_proxy(), _shared(), _own()],
+      finalPoolId: 'own-a',
+    );
+    final Finder switchFinder =
+        find.byKey(const ValueKey<String>('policy-switch-rule-a'));
+    final Finder dragFinder =
+        find.byKey(const ValueKey<String>('policy-drag-rule-a'));
+    await tester.scrollUntilVisible(switchFinder, 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(switchFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(switchFinder, findsOneWidget);
+    expect(dragFinder, findsOneWidget);
+    // Same column: centres aligned, handle below the switch.
+    expect(tester.getCenter(dragFinder).dx,
+        closeTo(tester.getCenter(switchFinder).dx, 1));
+    expect(tester.getTopLeft(dragFinder).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(switchFinder).dy - 1));
+    // Original handle style + immediate drag listener only.
+    expect(
+      find.descendant(
+          of: dragFinder, matching: find.byIcon(Icons.drag_indicator)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dragFinder,
+        matching: find.byType(ReorderableDragStartListener),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dragFinder,
+        matching: find.byType(ReorderableDelayedDragStartListener),
+      ),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('editor 专属 → 共用 auto-cleans the old dedicated pool',

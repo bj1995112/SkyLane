@@ -567,6 +567,84 @@ class SkyPrimaryButton extends StatelessWidget {
   }
 }
 
+/// 全站共用 ⋯ 圆钮：展开操作段 / 卡头里收纳全部操作的
+/// 唯一入口样式——surfaceMuted 圆底 + border 描边 +
+/// more_horiz，44dp 触控。两种用法二选一：
+///  * 菜单式：传 [itemBuilder] + [onSelected]（PopupMenu）；
+///  * 回调式：传 [onPressed]（调用方自己开菜单/抽屉）。
+/// [compact] 只给行内空间被挤压的条目行（节点行）：触控
+/// 宽收窄到 28dp、高仍 44dp，圆钮样式不变。
+class SkyMoreActionsButton<T> extends StatelessWidget {
+  const SkyMoreActionsButton({
+    super.key,
+    required this.tooltip,
+    this.itemBuilder,
+    this.onSelected,
+    this.onPressed,
+    this.compact = false,
+  }) : assert(
+          (itemBuilder == null) != (onPressed == null),
+          'pass itemBuilder (menu) or onPressed (callback), not both',
+        );
+
+  final String tooltip;
+  final PopupMenuItemBuilder<T>? itemBuilder;
+  final PopupMenuItemSelected<T>? onSelected;
+  final VoidCallback? onPressed;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    final double width = compact ? 28 : 44;
+    final Widget circle = SizedBox(
+      width: width,
+      height: 44,
+      child: Center(
+        child: Container(
+          width: compact ? 28 : 36,
+          height: compact ? 28 : 36,
+          decoration: BoxDecoration(
+            color: palette.surfaceMuted,
+            shape: BoxShape.circle,
+            border: Border.all(color: palette.border),
+          ),
+          child: Icon(
+            Icons.more_horiz,
+            size: 20,
+            color: palette.textSecondary,
+          ),
+        ),
+      ),
+    );
+    if (itemBuilder != null) {
+      return PopupMenuButton<T>(
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints(minWidth: width, minHeight: 44),
+        onSelected: onSelected,
+        itemBuilder: itemBuilder!,
+        child: circle,
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Material(
+          color: AppColors.transparent,
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const CircleBorder(),
+            child: circle,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Shared empty state: centred icon disc, title, explanation and an
 /// optional primary action button ([actionLabel] + [onAction]) that
 /// guides the user to the fix (import, connect, create...).

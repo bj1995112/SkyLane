@@ -3275,12 +3275,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         foldKey: ValueKey<String>('source-expand-${source.id}'),
         sectionKeyPrefix: 'proxy-section-subscription-${source.id}',
         summaryFieldKeyPrefix: 'proxy-summary-subscription-${source.id}',
-        headerExtra: PopupMenuButton<String>(
+        headerExtra: SkyMoreActionsButton<String>(
+          key: ValueKey<String>('source-actions-${source.id}'),
           tooltip: '更多操作',
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-          icon: Icon(Icons.more_vert,
-              size: 20, color: context.palette.textSecondary),
           onSelected: (String action) => _sourceMenuAction(source, action),
           itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
             const PopupMenuItem<String>(value: 'moveTop', child: Text('置顶')),
