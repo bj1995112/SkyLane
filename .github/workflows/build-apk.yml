@@ -190,30 +190,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pub-
 
-      # Gradle 缓存拆两份：依赖/wrapper 按构建脚本哈希精确缓存；
-      # build cache（org.gradle.caching，见 gradle.properties）是
-      # 任务输出、随源码变化，必须用滚动 key（sha）+ restore-keys
-      # 前缀恢复上一份并在 job 结束保存新一份。旧写法把整个
-      # ~/.gradle/caches 按脚本哈希缓存，key 不变时永不更新，
-      # build cache 永远是第一次的旧货。
-      - name: Cache Gradle dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      # 官方 setup-gradle 增强缓存（enhanced，公开仓库免费）：
+      # 替代手写 actions/cache 两份（依赖+build cache）。
+      # 与 gradle-cache-action/sccache 等第三方二选一不叠加，
+      # 避免同一 Gradle User Home 双写打架。固定 SHA；
+      # continue-on-error：缓存层失败不挡出包，构建照常走
+      # 无缓存路径（失败回退保出包）。时长对比基线：
+      # #152（f8cda70）11m7s，见 Step Summary。
+      - name: Set up Gradle (official enhanced cache)
+        continue-on-error: true
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/transforms-*
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-deps-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-deps-
-
-      - name: Cache Gradle build cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: ${{ runner.os }}-gradle-buildcache-${{ env.GRADLE_VERSION }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-buildcache-${{ env.GRADLE_VERSION }}-
+          cache-provider: enhanced
+          gradle-version: wrapper
+          build-root-directory: android
 
       # wrapper 已随仓库提交，CI 不生成、不改写；缺失或版本与
       # GRADLE_VERSION 不一致直接失败，避免 CI 与本地各用一套。
