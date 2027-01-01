@@ -4878,7 +4878,7 @@ class EngineController extends ChangeNotifier {
   /// something else still references it — final exit, another
   /// rule's fallback / hop, a stashed scene binding).
   void deletePolicy(String policyId) {
-    _profile = removePolicyWithDedicatedPool(_profile, policyId);
+    final before = _profile; _profile = removePolicyWithDedicatedPool(_profile, policyId).prunePoolsBecameUnused(before);
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -5118,7 +5118,8 @@ class EngineController extends ChangeNotifier {
   /// pool instead of the deleted one. Closing a rule alone
   /// never deletes its pool — it stays, inactive, until the
   /// user deletes it here.
-  bool deletePool(String poolId) {
+  bool deleteUnusedPools() { final c = _profile.withoutUnusedPools(); if (c.pools.length == _profile.pools.length) return false; return _commitProfile(c); }
+bool deletePool(String poolId) {
     final ExitPool? livePool = _profile.poolById(poolId);
     final bool exists = livePool != null ||
         _profile.preservedBuiltinPools.containsKey(poolId) ||
@@ -6730,14 +6731,14 @@ class EngineController extends ChangeNotifier {
   String get coreVersion => _coreVersion;
 
   /// Null when the kernel is not merged / has not answered yet.
-  /// Raw version as reported by libbox (e.g. `1.15.0-beta.6`);
+  /// Raw version as reported by libbox (e.g. `1.15.0-beta.7`);
   /// display surfaces should use [kernelVersionLabel] instead so
   /// the number is never mistaken for the SkyLane app version.
   String? get kernelVersion =>
       _kernelAvailable && _coreVersion != 'unavailable' ? _coreVersion : null;
 
   /// Kernel version with its `sing-box` prefix for display
-  /// (e.g. `sing-box 1.15.0-beta.6`), or null when unavailable.
+  /// (e.g. `sing-box 1.15.0-beta.7`), or null when unavailable.
   String? get kernelVersionLabel {
     final String? version = kernelVersion;
     if (version == null || version.trim().isEmpty) return null;

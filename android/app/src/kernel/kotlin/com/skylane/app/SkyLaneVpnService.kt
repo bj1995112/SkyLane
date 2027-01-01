@@ -59,7 +59,7 @@ import kotlin.coroutines.resume
  * PlatformInterfaceWrapper / DefaultNetworkMonitor / LocalResolver，
  * GPL-3.0，来源与改动见各文件头），MethodChannel 不变。
  *
- * libbox API 已按 sing-box v1.15.0-beta.6 的 sing-ffi 生成绑定逐项核对
+ * libbox API 已按 sing-box v1.15.0-beta.7 的 sing-ffi 生成绑定逐项核对
  * （PlatformInterface 29 方法、切片/List 代替迭代器、顶层函数代替
  * Libbox 类、LocalDNSTransport 为 suspend 函数）；升级内核版本时须
  * 重新核对，见 docs/kernel-integration.md。
@@ -1384,7 +1384,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 }
                 val page = try {
                     // Query(state, order, search, limit), verified
-                    // against sing-box v1.15.0-beta.6
+                    // against sing-box v1.15.0-beta.7
                     // experimental/libbox/command_connections.go:
                     // state 0 = all, order 0 = by date, and limit
                     // only truncates when > 0, so 0 = unlimited.
@@ -1757,7 +1757,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             }
         }
         // Live manual switch without a config reload. Binding
-        // verified against sing-box v1.15.0-beta.6 libbox:
+        // verified against sing-box v1.15.0-beta.7 libbox:
         // Go CommandClient.SelectOutbound(groupTag,
         // outboundTag) error -> sing-ffi Kotlin
         // selectOutbound(groupTag, outboundTag), same naming

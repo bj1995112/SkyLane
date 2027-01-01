@@ -1009,7 +1009,7 @@ class _DashboardPageState extends State<DashboardPage>
         context,
         cardId: HomeCards.connection,
         label: context.tr('连接状态'),
-        collapsedOptions: _genericCollapsedOptions(context),
+        collapsedOptions: <HomeCardStyleOption>[HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionE.name, label: context.pick('E 状态主行','E State first')), HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionF.name, label: context.pick('F 节点主行','F Node first')), HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionG.name, label: context.pick('G 延迟仪表','G Latency gauge'))],
         collapsedId: collapsedStyle.name,
         onCollapsedSelected: (String id) => widget.controller
             .setHomeCardCollapsedStyle(
@@ -1021,28 +1021,21 @@ class _DashboardPageState extends State<DashboardPage>
       onExpansionChanged: (bool expanded) =>
           widget.controller.setHomeConnectionCollapsed(!expanded),
       foldKey: const ValueKey<String>('home-connection-fold'),
-      collapsedSummary: collapsedStyle == HomeCardCollapsedStyle.tiles
-          ? HomeCardSummaryTiles(
-              key: const ValueKey<String>('home-connection-collapsed-tiles'),
-              items: <(String, String)>[
-                (context.pick('状态', 'State'), context.tr(_stateLabel)),
-                (context.pick('模式', 'Mode'), context.tr(_modeLabels[_mode]!)),
-                (
-                  context.pick('当前节点', 'Current node'),
-                  node?.name ?? context.pick('暂无', 'None'),
-                ),
-                (
-                  context.pick('延迟', 'Latency'),
-                  latency == null ? '—' : '${latency}ms',
-                ),
-              ],
-            )
-          : Text(
-              '${context.tr(_stateLabel)} · ${_modeLabels[_mode]}'
-              '${node == null ? '' : ' · ${node.name}'}',
-              style: AppText.of(context).bodySmall(),
-            ),
-      ignoreFixedHeight: true,
+      collapsedSummary: Row(children: <Widget>[
+
+Expanded(child: switch (collapsedStyle) {
+
+HomeCardCollapsedStyle.connectionF => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(node?.name ?? context.pick('未选择节点','No node'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), Text('${_stateLabel(context, widget.engine.kernelState)} · ${modeLabel(context, widget.engine.state.settings.mode)} · ${latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms'}')]),
+HomeCardCollapsedStyle.connectionG => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), LinearProgressIndicator(value: latency == null ? 0 : (latency! / 300).clamp(0.0, 1.0)), Text('${_stateLabel(context, widget.engine.kernelState)} · ${node?.name ?? context.pick('未选择节点','No node')}')]),
+_ => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(_stateLabel(context, widget.engine.kernelState), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), Text('${modeLabel(context, widget.engine.state.settings.mode)} · ${node?.name ?? context.pick('未选择节点','No node')} · ${latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms'}')]),
+}),
+
+const SizedBox(width: 8),
+
+FilledButton.tonal(key: const ValueKey<String>('home-connection-toggle-capsule'), onPressed: widget.onToggleConnection, child: Text(widget.engine.connected ? context.pick('断开','Disconnect') : context.pick('连接','Connect'))),
+]),
+
+ignoreFixedHeight: true,
       keepHeaderControlsInline: true,
       contentPadding: homeCardContentPadding(expandedStyle),
       child: Column(
@@ -1059,7 +1052,7 @@ class _DashboardPageState extends State<DashboardPage>
         HomeCards.connection => _connectionCard(context),
         HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
-        HomeCards.network => _networkCard(context),
+        HomeCards.otherRoutes => _otherRoutesCard(context), HomeCards.network => _networkCard(context),
         _ => const SizedBox.shrink(),
       };
 
@@ -3696,7 +3689,7 @@ class _DashboardPageState extends State<DashboardPage>
                   ],
                 ),
         ),
-        _otherRoutes(context, primary: pool),
+        const SizedBox.shrink(),
       ],
     );
   }
@@ -4104,7 +4097,21 @@ class _DashboardPageState extends State<DashboardPage>
   /// persisted); folded, only that row with the pool count
   /// stays. The default exit pool heads the card above and is
   /// not repeated here.
-  Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
+  Widget _otherRoutesCard(BuildContext context) {
+
+final profile = widget.engine.profile;
+
+final primary = profile.poolById(widget.engine.state.settings.finalPoolId) ?? profile.pools.firstOrNull;
+if (primary == null) return const SizedBox.shrink();
+
+final others = profile.pools.where((p) => p.id != primary.id).length;
+
+if (others == 0) return const SizedBox.shrink();
+
+return SkyCard(style: context.resolvedCardStyle(slotId: HomeCards.otherRoutes), title: context.pick('其他路线','Other routes'), trailing: homeCardHeaderControls(context, slotId: HomeCards.otherRoutes), collapsible: true, expanded: !widget.controller.homeOtherRoutesCollapsed, onExpansionChanged: (v) => widget.controller.setHomeOtherRoutesCollapsed(!v), collapsedSummary: Row(children: <Widget>[Expanded(child: Text(context.pick('$others 条路线','$others routes'))), FilledButton.tonal(key: const ValueKey<String>('home-other-routes-speed-refresh'), onPressed: () => widget.engine.refreshAllLatencies(), child: Text(context.pick('测速刷新','Speed refresh')))]), ignoreFixedHeight: true, child: _otherRoutes(context, primary: primary));
+}
+
+Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
     // Live pools only, each while showOnHome is on: fallback,
     // user-created manual pools and rule-exclusive pools
     // (default on) show however many there are. A preset

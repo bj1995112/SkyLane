@@ -45,10 +45,10 @@ CI 中 libbox 构建失败则整包失败，不静默出无内核包。
 参考命令（CI 中执行，见 `tool/fetch_libbox.sh`）：
 
 ```bash
-git clone --depth 1 --branch v1.15.0-beta.6 https://github.com/SagerNet/sing-box.git
+git clone --depth 1 --branch v1.15.0-beta.7 https://github.com/SagerNet/sing-box.git
 cd sing-box
 go tool sing-ffi build experimental/libbox/ffi.json \
-  --set VERSION=1.15.0-beta.6 --set OUT="$PWD/build/ffi" \
+  --set VERSION=1.15.0-beta.7 --set OUT="$PWD/build/ffi" \
   --platform android-main --target arm64
 cp build/ffi/libbox.aar "$SKYLANE/android/app/libs/"
 sha256sum build/ffi/libbox.aar   # 记录到构建日志/Release 说明
@@ -57,7 +57,7 @@ sha256sum build/ffi/libbox.aar   # 记录到构建日志/Release 说明
 ### 版本
 
 - 当前稳定线最新：v1.14.11（2026-12-23 发布）。
-- SkyLane 锁定预发布线 **v1.15.0-beta.6**（2026-12-24）：
+- SkyLane 锁定预发布线 **v1.15.0-beta.7**（2026-12-24）：
   libbox API 大改（sing-ffi 绑定、切片代迭代器、顶层函数、
   LocalDNSTransport suspend 化、ConnectionEvents 不透明化），
   Kotlin 服务层已按官方客户端用法适配；config 格式兼容
@@ -86,7 +86,7 @@ sing-box / libbox 为 **GPL-3.0-or-later**。SkyLane 以 GPL-3.0 发布、
 
 ### 来源
 
-- sing-box 官方仓库与 Release：https://github.com/SagerNet/sing-box/releases/tag/v1.15.0-beta.6
+- sing-box 官方仓库与 Release：https://github.com/SagerNet/sing-box/releases/tag/v1.15.0-beta.7
 - 上游 Makefile 的 `lib_android` 目标与 `experimental/libbox/ffi.json`
 - libbox 平台接口结构（第三方整理，接入时以 AAR 内 classes.jar 为准）：
   https://singbox-internals.hidandelion.com/advanced/platform.html
@@ -177,7 +177,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
    mipmap PNG 等二进制文件。
 2. **libbox API 签名漂移**：`PlatformInterface` 方法集随版本增减
    （如 LocalDNSTransport、WIFI 状态、系统证书等）。服务层已移植
-   官方 sing-box-for-android 最新版并按随包 beta.6 API 子集适配；
+   官方 sing-box-for-android 最新版并按随包 beta.7 API 子集适配；
    升内核时仍须对着实际 AAR 的 `classes.jar` 逐方法核对，缺实现
    会编译失败——这是预期的第一道校验。
 3. **构建时长与缓存**：全量构建 libbox 耗时显著。CI 已只构建
@@ -251,7 +251,7 @@ Kotlin 服务层（`SkyLaneVpnService` + `BootState`），无 Dart 也生效：
 
 服务层按官方 sing-box-for-android `bg/` 核心五件套结构移植
 （官方 HEAD `39bf570`，1.15 线、版本名 1.15.0-beta.7；随包内核
-仍锁定 v1.15.0-beta.6，只用 beta.6 已有 libbox API 子集）。
+仍锁定 v1.15.0-beta.7，只用 beta.7 已有 libbox API 子集）。
 GPL-3.0，来源与改动见各文件头与 `NOTICE.md`。MethodChannel 与
 UI 不变。
 
@@ -272,7 +272,7 @@ UI 不变。
 - `bg/LocalResolver.kt`：平台本地 DNS（DnsResolver 绑定底层
   网络，失败回 SERVFAIL 不挂启动）。
 
-升 beta.7 时须核对：`tailscaleHostname()` 已改名
+升 beta.7 时须核对：`deviceHostname()` 已改名
 `deviceHostname()`；`needWIFIState()` 权限门、通知
 subtitle/openURL/typeName、TunOptions 路由地址分级、
 CommandServer goClose/setError 等新增面逐项对绑定生成结果，

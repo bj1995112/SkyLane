@@ -5,8 +5,8 @@
  * 1.15.0-beta.7), Copyright (C) 2022 by nekohasekai.
  * Licensed under GPL-3.0; see the LICENSE file in this repository.
  * SkyLane modifications: constructor-injected default-network provider and logger instead of the official Application/DefaultNetworkMonitor singletons; DNS failures return SERVFAIL instead of throwing so box start cannot hang.
- * The bundled kernel stays locked to sing-box v1.15.0-beta.6, so
- * only the libbox API subset present in beta.6 is used.
+ * The bundled kernel stays locked to sing-box v1.15.0-beta.7, so
+ * only the libbox API subset present in beta.7 is used.
  */
 package com.skylane.app.bg
 

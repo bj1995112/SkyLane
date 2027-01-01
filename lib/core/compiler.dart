@@ -1,6 +1,6 @@
 /// Compiles a [RoutingProfile] + nodes into a sing-box configuration.
 ///
-/// Target: sing-box 1.15 (bundled core 1.15.0-beta.6) (typed DNS servers, route-rule `action`
+/// Target: sing-box 1.15 (bundled core 1.15.0-beta.7) (typed DNS servers, route-rule `action`
 /// fields: sniff / hijack-dns / reject / route). Field names follow the
 /// official configuration docs (sing-box.sagernet.org). Places where the
 /// upstream format is version-sensitive or where SkyLane approximates a

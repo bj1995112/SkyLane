@@ -5305,3 +5305,73 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
   }
   return healed;
 }
+
+
+/// Shared-pool reference rules: a pool whose references drop to zero is
+
+/// deleted automatically; a pool that was already unused when loaded
+
+/// (存量） stays, is marked 未被使用， is not speed-tested and can be
+
+/// removed in one tap. The fallback pool is always exempt.
+
+extension RoutingProfilePoolRefs on RoutingProfile {
+
+  int poolReferenceCount(String poolId) {
+
+    var n = 0;
+
+    for (final p in policies) {
+
+      if (p.poolId == poolId) n++;
+
+      if (p.hopPoolIds.contains(poolId)) n++;
+
+      if (p.fallbackPoolId == poolId) n++;
+
+    }
+
+    for (final b in preservedPolicyBindings.values) {
+
+      if (b.poolId == poolId) n++;
+
+    }
+
+    if (preservedFinalPoolId == poolId) n++;
+
+    return n;
+
+  }
+
+  bool isUnusedPool(String poolId) =>
+
+      poolId != kFallbackPoolId && poolReferenceCount(poolId) == 0;
+
+  List<ExitPool> get unusedPools =>
+
+      pools.where((p) => isUnusedPool(p.id)).toList();
+
+  RoutingProfile withoutUnusedPools() {
+
+    final drop = unusedPools.map((p) => p.id).toSet();
+
+    if (drop.isEmpty) return this;
+
+    return copyWith(pools: pools.where((p) => !drop.contains(p.id)).toList());
+
+  }
+
+  RoutingProfile prunePoolsBecameUnused(RoutingProfile previous) {
+
+    final drop = pools.map((p) => p.id).where((id) =>
+
+        isUnusedPool(id) && previous.poolReferenceCount(id) > 0).toSet();
+
+    if (drop.isEmpty) return this;
+
+    return copyWith(pools: pools.where((p) => !drop.contains(p.id)).toList());
+
+  }
+
+}
+

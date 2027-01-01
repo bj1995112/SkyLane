@@ -8,8 +8,8 @@
  * replaced by a Host callback interface (config arrives over the
  * existing MethodChannel, state/self-healing stay in the VPN
  * service); root-only features omitted. The bundled kernel stays
- * locked to sing-box v1.15.0-beta.6, so only the libbox API subset
- * present in beta.6 is used.
+ * locked to sing-box v1.15.0-beta.7, so only the libbox API subset
+ * present in beta.7 is used.
  */
 package com.skylane.app.bg
 
@@ -171,7 +171,7 @@ class BoxService(
     fun shutdown() {
         closeService()
         unregisterIdleReceiver()
-        // No goClose call: not verified in the beta.6 binding;
+        // No goClose call: not verified in the beta.7 binding;
         // dropping the reference matches prior SkyLane behaviour.
         commandServer = null
     }

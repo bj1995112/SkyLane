@@ -5,8 +5,8 @@
  * 1.15.0-beta.7), Copyright (C) 2022 by nekohasekai.
  * Licensed under GPL-3.0; see the LICENSE file in this repository.
  * SkyLane modifications: root/shell/bridge/auto-redirect/neighbor features stubbed off (no root client); findConnectionOwner UID cache and getInterfaces IPv6-zone stripping kept from SkyLane; sendNotification/openTun left to the VPN service.
- * The bundled kernel stays locked to sing-box v1.15.0-beta.6, so
- * only the libbox API subset present in beta.6 is used.
+ * The bundled kernel stays locked to sing-box v1.15.0-beta.7, so
+ * only the libbox API subset present in beta.7 is used.
  */
 package com.skylane.app.bg
 
@@ -321,7 +321,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         error("android: system SSH host key not supported")
     }
 
-    override fun tailscaleHostname(): String = Build.MODEL ?: "SkyLane"
+    override fun deviceHostname(): String = Build.MODEL ?: "SkyLane"
 
     override fun usePlatformBridge(): Boolean = false
 

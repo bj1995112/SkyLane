@@ -4,12 +4,12 @@
 # 官方不分发 AAR，CI 从锁定 tag 用 SagerNet gomobile 自构建。
 # 前置：Go（版本以 sing-box go.mod 为准）、JDK 17、Android SDK/NDK r28。
 # 环境变量：
-#   SING_BOX_VERSION  锁定 tag，默认 v1.15.0-beta.6（与工作流 env 对齐）
+#   SING_BOX_VERSION  锁定 tag，默认 v1.15.0-beta.7（与工作流 env 对齐）
 #   LIBBOX_WORK_DIR   源码克隆目录，默认 build/libbox-src
 #   ANDROID_NDK_HOME / ANDROID_HOME  显式指定，避免 runner 预置值覆盖锁定版本
 set -euo pipefail
 
-SING_BOX_VERSION="${SING_BOX_VERSION:-v1.15.0-beta.6}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-v1.15.0-beta.7}"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIBS_DIR="${PROJECT_ROOT}/android/app/libs"
 WORK_DIR="${LIBBOX_WORK_DIR:-${PROJECT_ROOT}/build/libbox-src}"

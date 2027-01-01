@@ -73,7 +73,7 @@ env:
   # inputs.sing_box_version 仅试构建时覆盖（kernel-upstream），
   # 普通 push/PR 为空、走锁定版。
   # 注意：kernel-upstream.yml 用正则解析/改写下一行格式，勿改写法。
-  SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.15.0-beta.6' }}
+  SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.15.0-beta.7' }}
   # 上游 ffi 配置所指 NDK 版本，显式锁定防 runner 预置值漂移。
   ANDROID_NDK_VERSION: "28.0.13004108"
 

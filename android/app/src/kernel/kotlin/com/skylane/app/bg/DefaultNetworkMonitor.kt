@@ -5,8 +5,8 @@
  * 1.15.0-beta.7), Copyright (C) 2022 by nekohasekai.
  * Licensed under GPL-3.0; see the LICENSE file in this repository.
  * SkyLane modifications: instance class with injected Context/logger/underlying-network callback instead of official singletons; keeps SkyLane fallback interface reporting that prevents core start hangs.
- * The bundled kernel stays locked to sing-box v1.15.0-beta.6, so
- * only the libbox API subset present in beta.6 is used.
+ * The bundled kernel stays locked to sing-box v1.15.0-beta.7, so
+ * only the libbox API subset present in beta.7 is used.
  */
 package com.skylane.app.bg
 

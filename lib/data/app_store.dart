@@ -2238,8 +2238,8 @@ class StoredState {
         // Always written: expanded (false) must survive restart
         // now that collapsed is the default.
         'homeTrafficCollapsed': homeTrafficCollapsed,
-        if (homeConnectionCollapsed) 'homeConnectionCollapsed': true,
-        if (homeExitCollapsed) 'homeExitCollapsed': true,
+        'homeConnectionCollapsed': homeConnectionCollapsed,
+        'homeExitCollapsed': homeExitCollapsed,
         if (homeNetworkCollapsed) 'homeNetworkCollapsed': true,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
@@ -2331,8 +2331,8 @@ class StoredState {
       // Absent (old documents) = never chosen = default collapsed;
       // explicit false = user expanded, remembered.
       homeTrafficCollapsed: json['homeTrafficCollapsed'] != false,
-      homeConnectionCollapsed: json['homeConnectionCollapsed'] == true,
-      homeExitCollapsed: json['homeExitCollapsed'] == true,
+      homeConnectionCollapsed: json['homeConnectionCollapsed'] != false,
+      homeExitCollapsed: json['homeExitCollapsed'] != false,
       homeNetworkCollapsed: json['homeNetworkCollapsed'] == true,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),

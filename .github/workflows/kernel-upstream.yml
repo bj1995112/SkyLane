@@ -155,6 +155,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           CURRENT: ${{ needs.check.outputs.current }}
           TARGET: ${{ needs.check.outputs.target }}
           REASON: ${{ needs.check.outputs.reason }}
@@ -184,6 +185,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           CURRENT: ${{ needs.check.outputs.current }}
           TARGET: ${{ needs.check.outputs.target }}
         run: |

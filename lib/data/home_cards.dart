@@ -29,6 +29,7 @@ abstract final class HomeCards {
   // [trafficSession], 'latency' merged into [exit].
 
   /// Network exit: selected pool + IPv4 / IPv6 exit & region.
+  static const String otherRoutes = 'otherRoutes';
   static const String network = 'network';
 
   /// Per-card theme slot id (single-card card-style override,
@@ -49,7 +50,7 @@ abstract final class HomeCards {
     connection,
     exit,
     trafficSession,
-    network,
+    otherRoutes, network,
   ];
 
   /// Default home layout (the pre-customisation borrowed form).
@@ -88,10 +89,13 @@ abstract final class HomeCards {
 /// [line] (the pre-existing rendering).
 enum HomeCardCollapsedStyle {
   line,
-  tiles;
+  tiles,
+  connectionE,
+  connectionF,
+  connectionG;
 
   static HomeCardCollapsedStyle fromName(Object? name) =>
-      name == 'tiles' ? tiles : line;
+      switch (name) { 'tiles' => tiles, 'connectionE' => connectionE, 'connectionF' => connectionF, 'connectionG' => connectionG, _ => line };
 }
 
 /// Expanded density shared by every home card: [standard] is

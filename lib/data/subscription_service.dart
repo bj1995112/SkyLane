@@ -144,7 +144,7 @@ class SubscriptionFetcher {
   /// mix markers — panel match order is not controllable.
   static String userAgentFor(ImportFormatChoice format) => switch (format) {
         ImportFormatChoice.singBoxJson =>
-          'SFA/1.15.0-beta.6 (sing-box 1.15.0-beta.6; SkyLane/0.1.0)',
+          'SFA/1.15.0-beta.7 (sing-box 1.15.0-beta.7; SkyLane/0.1.0)',
         ImportFormatChoice.shareLinks ||
         ImportFormatChoice.base64 =>
           'v2rayNG/1.10.0 SkyLane/0.1.0',
