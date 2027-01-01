@@ -473,16 +473,6 @@ jobs:
           echo "cert_fingerprint=${{ steps.signing-release.outputs.cert_fingerprint }}" >> "$GITHUB_OUTPUT"
           echo "签名模式：${MODE}"
 
-      # GC 采集（仅本包，下一包取消）：不动 8G 堆，只给
-      # Gradle daemon JVM 追加 GC 日志（CI 工作区改
-      # gradle.properties，不入库）；采集/汇总失败不挡包。
-      - name: Enable Gradle GC log (one-off collection)
-        continue-on-error: true
-        shell: bash
-        run: |
-          sed -i 's|^org.gradle.jvmargs=.*|& -Xlog:gc*:file=/tmp/gradle-gc.log:time,uptime,level,tags|' android/gradle.properties
-          grep '^org.gradle.jvmargs=' android/gradle.properties
-
       - name: Build release APK (arm64)
         shell: bash
         run: |
@@ -492,45 +482,6 @@ jobs:
             --build-name "${{ steps.version.outputs.version_name }}" \
             --build-number "${{ steps.version.outputs.version_code }}" \
             --split-debug-info=build/debug-info
-
-      - name: Report Gradle GC share (one-off collection)
-        if: always()
-        continue-on-error: true
-        shell: bash
-        run: |
-          python3 - <<'PYEOF'
-          import os, re
-          path = '/tmp/gradle-gc.log'
-          summary = os.environ.get('GITHUB_STEP_SUMMARY', '')
-          lines = []
-          try:
-              with open(path, encoding='utf-8', errors='replace') as f:
-                  text = f.read()
-          except OSError as e:
-              text = ''
-              lines.append(f'Gradle GC 采集：日志不可读（{e}），不挡包。')
-          if text:
-              pauses = [float(m) for m in re.findall(
-                  r'Pause [^\n]*? ([0-9]+(?:\.[0-9]+)?)ms', text)]
-              uptimes = [float(m) for m in re.findall(
-                  r'\[([0-9]+(?:\.[0-9]+)?)s\]', text)]
-              gc_s = sum(pauses) / 1000.0
-              up_s = max(uptimes) if uptimes else 0.0
-              share = (gc_s / up_s * 100) if up_s > 0 else 0.0
-              lines.append('### Gradle GC 采集（本包一次性，下一包取消）')
-              lines.append('')
-              lines.append(f'- 堆：-Xmx8G（未动）')
-              lines.append(f'- GC 暂停次数：{len(pauses)}，最长单次：'
-                           f'{(max(pauses) if pauses else 0):.1f}ms')
-              lines.append(f'- GC 暂停总时长：{gc_s:.2f}s；daemon uptime：{up_s:.1f}s')
-              lines.append(f'- **GC 占比：{share:.2f}%**（暂停总时长 / daemon uptime，'
-                           '仅 Gradle daemon，不含 Kotlin daemon）')
-          out = '\n'.join(lines) + '\n'
-          print(out)
-          if summary:
-              with open(summary, 'a', encoding='utf-8') as f:
-                  f.write(out)
-          PYEOF
 
       # 产物校验：签名可验证、包名/版本与 pubspec 一致、只有
       # arm64 原生库、allowBackup=false 真的进了包、非 debuggable、

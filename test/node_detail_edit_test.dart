@@ -319,7 +319,7 @@ void main() {
     });
   });
 
-  testWidgets('picker: ⓘ opens detail, row tap still selects',
+  testWidgets('picker: no ⓘ, long-press opens detail, row tap selects',
       (WidgetTester tester) async {
     final AppController controller = _controller();
     String? picked;
@@ -336,8 +336,11 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Detail button must not select.
-    await tester.tap(find.byKey(const ValueKey<String>('node-detail-sub-1')));
+    // No ⓘ on the row tail; long-press detail must not select.
+    expect(find.byKey(const ValueKey<String>('node-detail-sub-1')),
+        findsNothing);
+    expect(find.byIcon(Icons.info_outline), findsNothing);
+    await tester.longPress(find.text('香港订阅节点').last);
     await _settleSheet(tester);
     expect(picked, isNull);
     expect(find.byKey(const ValueKey<String>('node-detail-sheet')),

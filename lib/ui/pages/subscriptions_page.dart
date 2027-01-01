@@ -1983,7 +1983,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   // Node actions (long-press / more menu, chain proxy)
   // ------------------------------------------------------------------
 
-  /// Node detail sheet （行尾 ⓘ / ⋯ 菜单「查看节点详情」): server /
+  /// Node detail sheet （长按 / ⋯ 菜单「查看节点详情」): server /
   /// port / transport / TLS / latency / source, secrets masked.
   /// Editing lives inside it too — manual nodes edit for real,
   /// subscription nodes get the copy-as-manual path (a direct
@@ -5494,10 +5494,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   const SizedBox(height: AppSpacing.sm),
                   Text(
                     context.pick(
-                      '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
-                          '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
-                      'Tap a row to select the exit; tap ⓘ for details '
-                          '(server / port / latency) and ⋯ to edit. Manual nodes '
+                      '点节点行选它做出口；长按或点 ⋯ 看详情（服务器/端口/延迟）并编辑节点。'
+                          '手动节点改完真生效，订阅节点需复制为手动节点再改。',
+                      'Tap a row to select the exit; long-press or tap ⋯ for details '
+                          '(server / port / latency) and editing. Manual nodes '
                           'edit for real; subscription nodes must be copied first.',
                     ),
                     style: AppText.of(context).caption(),
@@ -7490,7 +7490,7 @@ class _SearchSheet extends StatefulWidget {
   final List<ExitGroup> groups;
   final List<ExitNode> nodes;
 
-  /// Row-tail ⓘ in search results: detail without locating /
+  /// Long-press detail in search results: detail without locating /
   /// selecting (tapping the row still locates the node).
   final ValueChanged<ExitNode>? onNodeDetail;
 

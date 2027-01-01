@@ -318,8 +318,9 @@ Future<void> showNodeFavoriteScopeMenu(
 /// 全部 / 未分组 / 分组展开， 策略 → 出口池 / 规则手动指定， 首页
 /// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
 /// 编辑多选， 池编辑成员勾选， 全局搜索定位）: flag badge, bold
-/// two-line name, favorite scope chip, protocol + latency capsule,
-/// favorite star pinned to the top-left corner, violet highlight
+/// full-wrapping name, favorite scope chip, protocol + latency
+/// capsule, favorite star inside the card at the row tail,
+/// violet highlight
 /// when selected. Entrances that need extra controls （池编辑的
 /// 成员勾选框 / 手动单选， 代理链的跳序） pass them through
 /// [leadingControl] / [trailingControl] / [orderIndex] instead of
@@ -351,11 +352,9 @@ class NodePickerRow extends StatefulWidget {
   /// ⋯ / long-press menu (proxy page); hidden when null.
   final VoidCallback? onNodeMenu;
 
-  /// ⓘ detail button at the row end (also the long-press action
-  /// when there is no ⋯ menu): opens the node detail sheet
-  /// without selecting the node. Tapping the row itself always
-  /// stays select-only, so the standard template's tap logic is
-  /// never swallowed by detail viewing. Hidden when null.
+  /// Detail entry via long-press (and the ⋯ menu where one
+  /// exists); no ⓘ button on the row tail. Tapping the row
+  /// itself always stays select-only.
   final VoidCallback? onDetailTap;
 
   /// Upstream （链式） node name shown on the protocol line.
@@ -402,6 +401,12 @@ class _NodePickerRowState extends State<NodePickerRow> {
     final Widget? trailingControl = widget.trailingControl;
     final int? orderIndex = widget.orderIndex;
     final String? extraDetail = widget.extraDetail;
+    // 国旗去重：名称自带旗帜 emoji 时徽标已显示同一面旗，
+    // 展示名去掉开头旗帜，避免一卡两旗。
+    final String displayName = node.name.replaceFirst(
+      RegExp(r'^[\u{1F1E6}-\u{1F1FF}]{2}\s*', unicode: true),
+      '',
+    );
     // Card style: global < 代理 scope < this node's slot.
     // Appearance paints the row shell; the info style gates
     // 协议 / 延迟 / 地区 / 状态 chips (name always shows).
@@ -477,9 +482,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
                           Text(
-                            node.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            displayName,
                             style: AppText.of(context).body().copyWith(
                                   fontSize: AppType.title,
                                   fontWeight: FontWeight.w700,
@@ -646,6 +649,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         ),
                       ),
                     if (trailingControl != null) trailingControl,
+                    if (!node.isInfo &&
+                        !node.isUnsupported &&
+                        favoriteScope != null)
+                      _favoriteStarButton(context, favoriteScope,
+                          onFavoriteTap),
                     IconButton(
                       key: ValueKey<String>('node-expand-${node.id}'),
                       tooltip: _expanded ? '折叠' : '展开',
@@ -664,25 +672,6 @@ class _NodePickerRowState extends State<NodePickerRow> {
                       ),
                       onPressed: () => setState(() => _expanded = !_expanded),
                     ),
-                    if (onDetailTap != null)
-                      IconButton(
-                        key: ValueKey<String>('node-detail-${node.id}'),
-                        tooltip: context.pick('查看节点详情', 'Node details'),
-                        constraints:
-                            const BoxConstraints(minWidth: 28, minHeight: 44),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(28, 44),
-                          padding: EdgeInsets.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        padding: EdgeInsets.zero,
-                        icon: Icon(
-                          Icons.info_outline,
-                          size: 20,
-                          color: context.palette.textMuted,
-                        ),
-                        onPressed: onDetailTap,
-                      ),
                     if (!node.isInfo && onNodeMenu != null)
                       SkyMoreActionsButton<void>(
                         key: ValueKey<String>('node-menu-${node.id}'),
@@ -701,9 +690,6 @@ class _NodePickerRowState extends State<NodePickerRow> {
                             ? node.regionName
                             : '${node.regionName} · ${node.city}',
                       if (node.sourceName.isNotEmpty) node.sourceName,
-                      if (node.protocol.isNotEmpty) node.protocol,
-                      if (node.latencyLabel.isNotEmpty) node.latencyLabel,
-                      if (detourName != null) '经 $detourName 中转',
                       if (node.tags.isNotEmpty) node.tags.join(' · '),
                     ].join(' · '),
                     style: AppText.of(context)
@@ -727,84 +713,72 @@ class _NodePickerRowState extends State<NodePickerRow> {
     if (node.isInfo || node.isUnsupported) {
       return Opacity(opacity: 0.62, child: styledRow);
     }
-    if (favoriteScope == null) return styledRow;
-    // Star badge pinned to the card's top-left corner (overlay,
-    // so it never squeezes the name): gold = 全局收藏， violet =
-    // 仅本池收藏， gold with a violet dot = both, outline = none.
+    return styledRow;
+  }
+
+  /// Favorite star inside the card at the row tail (no floating
+  /// overlay to clip or cover the previous card): gold = 全局
+  /// 收藏， violet = 仅本池收藏， gold with violet dot = both,
+  /// outline = none. Compact 28dp wide, 44dp tall like the
+  /// other row-tail controls.
+  Widget _favoriteStarButton(
+    BuildContext context,
+    FavoriteScope favoriteScope,
+    VoidCallback? onFavoriteTap,
+  ) {
     final Color starColor = switch (favoriteScope) {
       FavoriteScope.poolOnly => AppColors.accentViolet,
       FavoriteScope.global || FavoriteScope.both => context.palette.warning,
       FavoriteScope.none => context.palette.textMuted,
     };
-    return Stack(
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        styledRow,
-        Positioned(
-          left: -16,
-          top: -16,
-          child: Tooltip(
-            message: favoriteScope == FavoriteScope.none
-                ? context.tr('收藏（选作用域）')
-                : '${context.tr(nodeFavoriteScopeLabel(favoriteScope))} · '
-                    '${context.pick('点按改作用域', 'tap to change scope')}',
-            child: Semantics(
-              button: true,
-              label: context.tr('收藏（选作用域）'),
-              child: Material(
-                color: AppColors.transparent,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onFavoriteTap,
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: Material(
-                        color: context.palette.surface,
-                        shape: CircleBorder(
-                          side: BorderSide(color: context.palette.border),
-                        ),
-                        elevation: 1,
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: <Widget>[
-                              Icon(
-                                favoriteScope == FavoriteScope.none
-                                    ? Icons.star_border
-                                    : Icons.star,
-                                size: 15,
-                                color: starColor,
-                              ),
-                              if (favoriteScope == FavoriteScope.both)
-                                Positioned(
-                                  right: 2,
-                                  bottom: 2,
-                                  child: Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.accentViolet,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                ),
-                            ],
+    return Tooltip(
+      message: favoriteScope == FavoriteScope.none
+          ? context.tr('收藏（选作用域）')
+          : '${context.tr(nodeFavoriteScopeLabel(favoriteScope))} · '
+              '${context.pick('点按改作用域', 'tap to change scope')}',
+      child: Semantics(
+        button: true,
+        label: context.tr('收藏（选作用域）'),
+        child: Material(
+          color: AppColors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            key: ValueKey<String>('node-favorite-${widget.node.id}'),
+            customBorder: const CircleBorder(),
+            onTap: onFavoriteTap,
+            child: SizedBox(
+              width: 28,
+              height: 44,
+              child: Center(
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    Icon(
+                      favoriteScope == FavoriteScope.none
+                          ? Icons.star_border
+                          : Icons.star,
+                      size: 18,
+                      color: starColor,
+                    ),
+                    if (favoriteScope == FavoriteScope.both)
+                      const Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: AppColors.accentViolet,
+                            shape: BoxShape.circle,
                           ),
+                          child: SizedBox(width: 7, height: 7),
                         ),
                       ),
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 }
