@@ -224,6 +224,19 @@ void main() {
           ExitPool(id: 'other', name: '其他池', nodeIds: <String>['x']),
         ],
         finalPoolId: pool.id,
+        policies: <FlowPolicy>[
+          FlowPolicy(
+            id: 'pol-other',
+            name: 'pol-other',
+            flowClass: FlowClass(
+              id: 'c-other',
+              name: 'c-other',
+              domainSuffixes: const <String>['other.example'],
+            ),
+            poolId: 'other',
+            sharedExit: true,
+          ),
+        ],
       );
       final Map<String, dynamic> config = compileConfig(profile, nodes);
       final List<dynamic> tags = _outbounds(config)

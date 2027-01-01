@@ -188,6 +188,7 @@ void main() {
       final EngineController engine =
           EngineController(app: controller, store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
+      controller.setHomeConnectionCollapsed(false);
       int toggles = 0;
       await tester.pumpWidget(
         MaterialApp(

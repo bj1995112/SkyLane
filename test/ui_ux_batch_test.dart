@@ -153,6 +153,7 @@ void main() {
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
     bool opened = false;
+    app.setHomeExitCollapsed(false);
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);

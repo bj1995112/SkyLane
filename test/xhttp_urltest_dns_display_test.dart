@@ -34,22 +34,40 @@ RoutingProfile _profile({
   List<RuleSetRef>? ruleSets,
   bool finalDirect = false,
   String? finalPoolId,
-}) =>
-    RoutingProfile(
-      id: 'p',
-      name: 'p',
-      pools: pools ??
-          <ExitPool>[
-            ExitPool(
-              id: 'proxy',
-              name: 'Proxy',
-              nodeIds: const <String>['ws1', 'xh1'],
-            ),
-          ],
-      ruleSets: ruleSets,
-      finalDirect: finalDirect,
-      finalPoolId: finalPoolId,
-    );
+}) {
+  final List<ExitPool> effectivePools = pools ??
+      <ExitPool>[
+        ExitPool(
+          id: 'proxy',
+          name: 'Proxy',
+          nodeIds: const <String>['ws1', 'xh1'],
+        ),
+      ];
+  return RoutingProfile(
+    id: 'p',
+    name: 'p',
+    pools: effectivePools,
+    // Every pool referenced: unreferenced shared pools are
+    // 未被使用 residue and do not compile.
+    policies: <FlowPolicy>[
+      for (final ExitPool pool in effectivePools)
+        FlowPolicy(
+          id: 'rule-${pool.id}',
+          name: 'rule-${pool.id}',
+          flowClass: FlowClass(
+            id: 'c-${pool.id}',
+            name: 'c-${pool.id}',
+            domainSuffixes: <String>['${pool.id}.example'],
+          ),
+          poolId: pool.id,
+          sharedExit: true,
+        ),
+    ],
+    ruleSets: ruleSets,
+    finalDirect: finalDirect,
+    finalPoolId: finalPoolId,
+  );
+}
 
 List<Map<String, dynamic>> _outbounds(CompileResult r) =>
     (r.config['outbounds'] as List).cast<Map<String, dynamic>>();

@@ -356,6 +356,8 @@ class PoolCardFields {
       badges: <CardBadge>[
         if (fallback)
           CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
+        if (profile?.isUnusedPool(pool) ?? false)
+          CardBadge(context.pick('未被使用', 'Unused'), context.palette.warning),
         if (pool.isDedicatedPool)
           CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet)
         else

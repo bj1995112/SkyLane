@@ -153,11 +153,14 @@ enum CardInfoField {
 
 /// Where a style patch applies. [global] is the default layer;
 /// the others override it for their whole area. [home] manages
-/// the four home card shells' appearance (connection / traffic /
-/// default exit / network), each with its own slot.
+/// the five home card shells' appearance, each with its own
+/// slot. [strategy] manages the strategy-page block cards
+/// （场景条 / 流量走向 / 入口区）; rule cards keep [rules] and
+/// pool cards keep [proxy], so the rule table stays unchanged.
 enum CardStyleScope {
   global('全局', 'Global'),
   home('首页', 'Home'),
+  strategy('策略', 'Strategy'),
   rules('规则', 'Rules'),
   proxy('代理', 'Proxy'),
   subscription('订阅', 'Subscriptions');
@@ -227,12 +230,28 @@ enum CardKind {
   /// slot on the proxy page.
   homeExit('首页默认出口卡', 'Home Default Exit Card', <CardInfoField>[]),
 
+  /// Home other-routes shell: appearance only, pool / pinned /
+  /// direct route content is never field-gated.
+  homeOtherRoutes('首页其他路线卡', 'Home Other Routes Card', <CardInfoField>[]),
+
   /// Home network shell: appearance only, exit measurement
   /// content is never field-gated.
   homeNetwork('首页网络卡', 'Home Network Card', <CardInfoField>[]),
 
-  /// The home scope spans all four home card shells.
+  /// The home scope spans all five home card shells.
   home('首页卡片', 'Home Cards', <CardInfoField>[]),
+
+  /// Strategy scene strip: appearance only; scene name, counts
+  /// and actions are never field-gated.
+  strategyScene('策略场景条', 'Strategy Scene Strip', <CardInfoField>[]),
+
+  /// Strategy traffic-flow / entry block: appearance only; its
+  /// stages and entry actions are never field-gated.
+  strategyFlow('策略流量走向卡', 'Strategy Flow Card', <CardInfoField>[]),
+
+  /// The strategy scope spans the scene strip and flow/entry
+  /// blocks, not rule or pool cards.
+  strategy('策略区块卡', 'Strategy Block Cards', <CardInfoField>[]),
 
   /// The global layer: every field any real card renders.
   all('全部卡片', 'All Cards', CardInfoField.values);
@@ -260,11 +279,15 @@ enum CardKind {
       if (slotId == 'home.connection') return CardKind.homeConnection;
       if (slotId == 'home.traffic') return CardKind.homeTraffic;
       if (slotId == 'home.exit') return CardKind.homeExit;
+      if (slotId == 'home.otherRoutes') return CardKind.homeOtherRoutes;
       if (slotId == 'home.network') return CardKind.homeNetwork;
+      if (slotId == 'strategy.scene') return CardKind.strategyScene;
+      if (slotId == 'strategy.flow') return CardKind.strategyFlow;
     }
     return switch (scope) {
       CardStyleScope.global => CardKind.all,
       CardStyleScope.home => CardKind.home,
+      CardStyleScope.strategy => CardKind.strategy,
       CardStyleScope.rules => CardKind.rule,
       CardStyleScope.proxy => CardKind.proxy,
       CardStyleScope.subscription => CardKind.subscription,
@@ -286,7 +309,12 @@ enum CardKind {
             CardKind.homeConnection,
             CardKind.homeTraffic,
             CardKind.homeExit,
+            CardKind.homeOtherRoutes,
             CardKind.homeNetwork,
+          ],
+        CardKind.strategy => const <CardKind>[
+            CardKind.strategyScene,
+            CardKind.strategyFlow,
           ],
         _ => <CardKind>[this],
       };
@@ -1334,7 +1362,7 @@ class CardStyleConfig {
 
   final CardStylePatch global;
 
-  /// Patches for home / rules / proxy / subscription (never global).
+  /// Patches for home / strategy / rules / proxy / subscription (never global).
   final Map<CardStyleScope, CardStylePatch> scopes;
 
   /// Per-place overrides, keyed by slot id (e.g. `'home.exit'`).

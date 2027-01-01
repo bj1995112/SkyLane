@@ -35,8 +35,7 @@ void main() {
       isTrue,
     );
     // Explicit expanded is remembered; garbage falls back to collapsed.
-    final StoredState expanded =
-        StoredState(homeOtherRoutesCollapsed: false);
+    final StoredState expanded = StoredState(homeOtherRoutesCollapsed: false);
     expect(expanded.toJson()['homeOtherRoutesCollapsed'], isFalse);
     expect(
       StoredState.fromJson(expanded.toJson()).homeOtherRoutesCollapsed,
@@ -61,7 +60,7 @@ void main() {
       _node('1', '香港 01', 'HK'),
       _node('2', '日本 01', 'JP'),
     ];
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
     engine.applyProfile(
       engine.profile.copyWith(
         finalPoolId: 'pool-proxy',
@@ -102,13 +101,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    const ValueKey<String> toggle =
-        ValueKey<String>('home-other-routes-toggle');
+    const ValueKey<String> toggle = ValueKey<String>('home-other-routes-fold');
     // 默认折叠：只留展开行（标题+池数+展开），池卡不显示。
     expect(controller.homeOtherRoutesCollapsed, isTrue);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('2 个池'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')), findsOneWidget);
+    expect(find.text('2 个池 · 共用 2'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')),
+        findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('home-other-routes-speed-refresh')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
@@ -121,8 +123,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(controller.homeOtherRoutesCollapsed, isFalse);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('2 个池'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('收起')), findsOneWidget);
+    expect(find.text('2 个池 · 共用 2'), findsNothing);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('收起')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
@@ -133,7 +136,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(controller.homeOtherRoutesCollapsed, isTrue);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
@@ -148,7 +152,7 @@ void main() {
       controller.dispose();
     });
     final List<ProxyNode> nodes = <ProxyNode>[_node('1', '香港 01', 'HK')];
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
     controller.setHomeOtherRoutesCollapsed(false);
     engine.applyProfile(
       engine.profile.copyWith(
@@ -186,8 +190,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('1 个池'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const ValueKey<String>('home-other-routes-toggle')), matching: find.text('收起')), findsOneWidget);
+    expect(find.text('1 个池 · 共用 1'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byKey(const ValueKey<String>('home-other-routes-fold')),
+            matching: find.text('收起')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsOneWidget);
   });

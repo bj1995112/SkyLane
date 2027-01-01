@@ -80,8 +80,7 @@ void main() {
     engine.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[]));
   }
 
-  void report(
-      EngineController engine, String tag, Map<String, int> delays) {
+  void report(EngineController engine, String tag, Map<String, int> delays) {
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
@@ -165,6 +164,20 @@ void main() {
         ),
       ],
       finalPoolId: 'pool-a',
+      policies: <FlowPolicy>[
+        for (final String poolId in <String>['pool-b', 'pool-m'])
+          FlowPolicy(
+            id: 'rule-$poolId',
+            name: 'rule-$poolId',
+            flowClass: FlowClass(
+              id: 'c-$poolId',
+              name: 'c-$poolId',
+              domainSuffixes: <String>['$poolId.example'],
+            ),
+            poolId: poolId,
+            sharedExit: true,
+          ),
+      ],
     ));
     expect(await engine.connect(), isTrue);
     engine.debugIngestKernelEvent(
@@ -215,8 +228,7 @@ void main() {
       ],
       finalPoolId: 'pool-a',
     ));
-    final int oldSec =
-        DateTime.now().millisecondsSinceEpoch ~/ 1000 - 600;
+    final int oldSec = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 600;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
         tag: 'PoolA',
@@ -247,8 +259,7 @@ void main() {
     expect(app.latencyOf('hk1')?.latencyMs, 70);
   });
 
-  test('probeNodes: concurrency 4, global de-dupe, detailed reasons',
-      () async {
+  test('probeNodes: concurrency 4, global de-dupe, detailed reasons', () async {
     final ServerSocket server =
         await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(server.close);
@@ -264,14 +275,12 @@ void main() {
     int inFlight = 0;
     int maxInFlight = 0;
     int dials = 0;
-    Future<Socket> connector(String host, int port,
-        {Duration? timeout}) async {
+    Future<Socket> connector(String host, int port, {Duration? timeout}) async {
       dials++;
       inFlight++;
       if (inFlight > maxInFlight) maxInFlight = inFlight;
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      final Socket socket =
-          await Socket.connect(host, port, timeout: timeout);
+      final Socket socket = await Socket.connect(host, port, timeout: timeout);
       inFlight--;
       return socket;
     }
@@ -294,8 +303,7 @@ void main() {
     final ProbeResult refused = await probeNode(
       local('x'),
       connector: (String host, int port, {Duration? timeout}) =>
-          Future<Socket>.error(
-              const SocketException('Connection refused')),
+          Future<Socket>.error(const SocketException('Connection refused')),
     );
     expect(refused.failureLabel, '连接被拒绝');
     final ProbeResult dns = await probeNode(

@@ -56,6 +56,17 @@ RoutingProfile _profile({List<RuleSetRef>? ruleSets}) => RoutingProfile(
           ),
           poolId: 'pool-proxy',
         ),
+        FlowPolicy(
+          id: 'pol-empty',
+          name: 'pol-empty',
+          flowClass: FlowClass(
+            id: 'c-empty',
+            name: 'c-empty',
+            domainSuffixes: const <String>['empty.example'],
+          ),
+          poolId: 'empty',
+          sharedExit: true,
+        ),
       ],
       ruleSets: ruleSets,
       finalPoolId: 'pool-proxy',

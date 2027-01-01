@@ -1163,6 +1163,10 @@ class EngineController extends ChangeNotifier {
   final Duration manualFailoverAttemptDebounce;
 
   final AppController? _app;
+
+  /// Data-layer controller when wired (strategy layout/scene
+  /// fold persistence); null in isolated engine tests.
+  AppController? get appController => _app;
   final EngineStateStore _store;
 
   /// Injectable clock (per-day traffic buckets, automation windows).
@@ -4631,7 +4635,8 @@ class EngineController extends ChangeNotifier {
     if (ruleSetTags != null) {
       _profile = _withRuleSetsEnabled(_profile, ruleSetTags.toSet());
     }
-    _profile = _markUserEdit(beforeEdit, _withBuiltinPoolsHealed(_profile));
+    _profile = _markUserEdit(beforeEdit, _withBuiltinPoolsHealed(_profile))
+        .prunePoolsBecameUnused(beforeEdit);
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -4807,11 +4812,18 @@ class EngineController extends ChangeNotifier {
       ),
       stashCopyIdsToDrop,
     );
-    final FlowPolicy? saved = candidate.policies
-        .where((FlowPolicy p) => p.id == policyId)
-        .firstOrNull;
-    final ExitPool? savedClone = candidate.poolById(clone.id);
-    final ExitPool? savedShared = candidate.poolById(shared.id);
+    // Peeling the last referencing rule deletes the original
+    // shared pool (clone already copied members/mode); while
+    // other references remain it stays byte-identical. The
+    // fallback pool is exempt and always stays.
+    final RoutingProfile pruned = candidate.prunePoolsBecameUnused(before);
+    final FlowPolicy? saved =
+        pruned.policies.where((FlowPolicy p) => p.id == policyId).firstOrNull;
+    final ExitPool? savedClone = pruned.poolById(clone.id);
+    final ExitPool? savedShared = pruned.poolById(shared.id);
+    final bool sharedGoneAsUnused = savedShared == null &&
+        shared.id != kReservedFallbackPoolId &&
+        candidate.poolReferenceCount(shared.id) == 0;
     final bool ok = saved != null &&
         saved.poolId == clone.id &&
         !saved.sharedExit &&
@@ -4821,10 +4833,12 @@ class EngineController extends ChangeNotifier {
         savedClone != null &&
         isDedicatedPoolForRule(savedClone, policyId) &&
         savedClone.originPoolId == shared.id &&
-        savedShared != null &&
-        !savedShared.isDedicatedPool &&
-        jsonEncode(savedShared.toJson()) == jsonEncode(shared.toJson()) &&
-        candidate.policies.every((FlowPolicy p) {
+        (sharedGoneAsUnused ||
+            (savedShared != null &&
+                !savedShared.isDedicatedPool &&
+                jsonEncode(savedShared.toJson()) ==
+                    jsonEncode(shared.toJson()))) &&
+        pruned.policies.every((FlowPolicy p) {
           if (p.id == policyId) return true;
           final FlowPolicy? old =
               before.policies.where((FlowPolicy o) => o.id == p.id).firstOrNull;
@@ -4834,7 +4848,7 @@ class EngineController extends ChangeNotifier {
               p.directNodeId == old.directNodeId;
         });
     if (!ok) return false;
-    _profile = candidate;
+    _profile = pruned;
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -4878,7 +4892,9 @@ class EngineController extends ChangeNotifier {
   /// something else still references it — final exit, another
   /// rule's fallback / hop, a stashed scene binding).
   void deletePolicy(String policyId) {
-    final before = _profile; _profile = removePolicyWithDedicatedPool(_profile, policyId).prunePoolsBecameUnused(before);
+    final RoutingProfile before = _profile;
+    _profile = removePolicyWithDedicatedPool(_profile, policyId)
+        .prunePoolsBecameUnused(before);
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -5118,8 +5134,21 @@ class EngineController extends ChangeNotifier {
   /// pool instead of the deleted one. Closing a rule alone
   /// never deletes its pool — it stays, inactive, until the
   /// user deletes it here.
-  bool deleteUnusedPools() { final c = _profile.withoutUnusedPools(); if (c.pools.length == _profile.pools.length) return false; return _commitProfile(c); }
-bool deletePool(String poolId) {
+  /// One-tap cleanup of stock unused shared pools （未被使用）:
+  /// removes every shared pool nothing references. The
+  /// fallback pool is exempt. Returns false when there was
+  /// nothing to remove.
+  bool deleteUnusedPools() {
+    final RoutingProfile cleaned = _profile.withoutUnusedPools();
+    if (cleaned.pools.length == _profile.pools.length) return false;
+    _profile = cleaned;
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+    return true;
+  }
+
+  bool deletePool(String poolId) {
     final ExitPool? livePool = _profile.poolById(poolId);
     final bool exists = livePool != null ||
         _profile.preservedBuiltinPools.containsKey(poolId) ||
@@ -9097,7 +9126,7 @@ bool deletePool(String poolId) {
     };
     final Map<String, ProxyNode> targets = <String, ProxyNode>{};
     for (final ExitPool pool in _profile.pools) {
-      if (_profile.isPoolInactive(pool)) continue;
+      if (_profile.isPoolNotCompiled(pool)) continue;
       for (final ProxyNode member in poolMembers(pool)) {
         if (covered.contains(member.id)) continue;
         if (!member.isUsableExit || member.isInfoNode || member.isXhttpNode) {

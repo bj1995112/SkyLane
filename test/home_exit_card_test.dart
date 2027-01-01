@@ -104,7 +104,8 @@ void main() {
       },
       source: 'urltest',
     );
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
+    controller.setHomeExitCollapsed(false);
     controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     // After controller writes: its notify syncs engine nodes from
     // the (empty) data layer, so seed engine nodes last.
@@ -260,7 +261,8 @@ void main() {
       },
       source: 'urltest',
     );
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
+    controller.setHomeExitCollapsed(false);
     controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     engine.applyProfile(
       engine.profile.copyWith(
@@ -382,7 +384,8 @@ void main() {
       },
       source: 'urltest',
     );
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
+    controller.setHomeExitCollapsed(false);
     controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     FlowPolicy policy(
       String id,
@@ -437,11 +440,13 @@ void main() {
     engine.setNodes(nodes);
     // Probe timing cites the node+URL ledger, not the latency
     // store: seed it through the real entry — a kernel urltest
-    // group report for the 流媒体池， stamped now, full coverage.
+    // group report for the rule's dedicated clone （流媒体）,
+    // stamped now, full coverage. The original 流媒体池 is
+    // unreferenced residue and no longer compiles/probes.
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
-        tag: '流媒体池',
+        tag: '流媒体',
         type: 'urltest',
         selected: '日本 01',
         items: <KernelGroupItem>[
@@ -564,29 +569,46 @@ void main() {
       inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
       findsOneWidget,
     );
+    // The rule cloned its own dedicated pool, so the original
+    // shared pool is stock residue: 未被使用 badge + 不测速,
+    // while the dedicated clone keeps the probe timing.
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('已测')),
+      inRow('exit-route-pool-pool-stream', find.text('未被使用')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('未被使用 · 不测速')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-rule-rule-stream', find.textContaining('已测')),
       findsOneWidget,
     );
 
-    // One card size on home: default exit, other pools and
-    // the rule-pinned card are all the same full width, and
-    // none of them carries a card-style edit entry.
+    // One shell size on home: default-exit and other-routes
+    // outer cards are the same full width; route rows fill the
+    // other-routes card's content width (inset by its padding)
+    // and none carries a card-style edit entry.
     final double cardWidth = tester
         .getSize(find.byKey(const ValueKey<String>('home-exit-card')))
         .width;
     expect(
         tester
-            .getSize(find
-                .byKey(const ValueKey<String>('exit-route-pool-pool-stream')))
+            .getSize(
+                find.byKey(const ValueKey<String>('home-other-routes-card')))
             .width,
         cardWidth);
+    final double routeWidth = tester
+        .getSize(
+            find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')))
+        .width;
+    expect(routeWidth, lessThan(cardWidth));
     expect(
         tester
             .getSize(
                 find.byKey(const ValueKey<String>('exit-route-rule-rule-1')))
             .width,
-        cardWidth);
+        routeWidth);
     // Route rows carry no style entry; only the home cards'
     // unified palette button does.
     expect(
@@ -647,7 +669,8 @@ void main() {
       },
       source: 'urltest',
     );
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
+    controller.setHomeExitCollapsed(false);
     controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     engine.applyProfile(
       engine.profile.copyWith(

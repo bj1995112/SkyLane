@@ -3256,6 +3256,69 @@ class RoutingProfile {
           if (policy.poolId == poolId && !policy.hasDirectPin) policy,
       ];
 
+  /// How many wirings reference [poolId]: rule bindings,
+  /// fallbacks, chain hops, the live final exit and stashed
+  /// scene bindings / final exit. Zero means nothing routes
+  /// through the pool any more.
+  int poolReferenceCount(String poolId) {
+    var n = 0;
+    for (final FlowPolicy p in policies) {
+      if (p.poolId == poolId) n++;
+      if (p.fallbackPoolId == poolId) n++;
+      if (p.hopPoolIds.contains(poolId)) n++;
+    }
+    if (finalPoolId == poolId) n++;
+    if (preservedFinalPoolId == poolId) n++;
+    for (final PolicyPoolBinding b in preservedPolicyBindings.values) {
+      if (b.poolId == poolId) n++;
+      if (b.fallbackPoolId == poolId) n++;
+      if (b.chainHops.any((ChainHop h) => h.poolId == poolId)) n++;
+    }
+    return n;
+  }
+
+  /// A shared pool nothing references any more （存量残留）:
+  /// kept for the user to delete in one tap, labelled
+  /// 未被使用， and inactive (not compiled, not probed).
+  /// The fallback pool is hard-exempt — it stays on standby
+  /// even when the default exit moves elsewhere — and
+  /// dedicated / built-in template pools keep their own
+  /// inactive / stash rules.
+  bool isUnusedPool(ExitPool pool) =>
+      pool.id != kReservedFallbackPoolId &&
+      !pool.isDedicatedPool &&
+      !pool.isBuiltinTemplatePool &&
+      poolReferenceCount(pool.id) == 0;
+
+  List<ExitPool> get unusedPools =>
+      pools.where(isUnusedPool).toList(growable: false);
+
+  /// This profile with every currently-unused shared pool
+  /// removed (one-tap cleanup of stock residue).
+  RoutingProfile withoutUnusedPools() {
+    final Set<String> drop = unusedPools.map((ExitPool p) => p.id).toSet();
+    if (drop.isEmpty) return this;
+    return copyWith(
+        pools: pools.where((ExitPool p) => !drop.contains(p.id)).toList());
+  }
+
+  /// Auto-cleanup after an edit: shared pools that *became*
+  /// unreferenced in this edit (referenced in [previous],
+  /// zero references now) are deleted, so peeling the last
+  /// rule off a shared pool leaves no 共用·0条 orphan.
+  /// Pools already unused in [previous] are stock residue
+  /// and stay until the user deletes them.
+  RoutingProfile prunePoolsBecameUnused(RoutingProfile previous) {
+    final Set<String> drop = <String>{
+      for (final ExitPool pool in pools)
+        if (isUnusedPool(pool) && previous.poolReferenceCount(pool.id) > 0)
+          pool.id,
+    };
+    if (drop.isEmpty) return this;
+    return copyWith(
+        pools: pools.where((ExitPool p) => !drop.contains(p.id)).toList());
+  }
+
   /// Dedicated pool kept only so a fixed-single-node rule can
   /// switch back: not a current exit, never listed/compiled/probed.
   bool isRetainedPinPool(ExitPool pool) {
@@ -3332,8 +3395,18 @@ class RoutingProfile {
     };
   }
 
+  /// A dedicated pool whose rule no longer uses it: greyed,
+  /// hidden on home, not compiled or probed.
   bool isPoolInactive(ExitPool pool) =>
       inactiveDedicatedPoolIds.contains(pool.id);
+
+  /// Not compiled and not probed: an inactive dedicated
+  /// pool, or a shared pool nothing references （未被使用
+  /// stock residue). Unused pools still show on the exit
+  /// page / home with their 未被使用 badge so the user can
+  /// delete or rebind them.
+  bool isPoolNotCompiled(ExitPool pool) =>
+      isPoolInactive(pool) || isUnusedPool(pool);
 
   /// Exit kind for display/filtering: dedicated = one rule's own
   /// pool; shared = a live pool other rules/final may share.
@@ -5305,73 +5378,3 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
   }
   return healed;
 }
-
-
-/// Shared-pool reference rules: a pool whose references drop to zero is
-
-/// deleted automatically; a pool that was already unused when loaded
-
-/// (存量） stays, is marked 未被使用， is not speed-tested and can be
-
-/// removed in one tap. The fallback pool is always exempt.
-
-extension RoutingProfilePoolRefs on RoutingProfile {
-
-  int poolReferenceCount(String poolId) {
-
-    var n = 0;
-
-    for (final p in policies) {
-
-      if (p.poolId == poolId) n++;
-
-      if (p.hopPoolIds.contains(poolId)) n++;
-
-      if (p.fallbackPoolId == poolId) n++;
-
-    }
-
-    for (final b in preservedPolicyBindings.values) {
-
-      if (b.poolId == poolId) n++;
-
-    }
-
-    if (preservedFinalPoolId == poolId) n++;
-
-    return n;
-
-  }
-
-  bool isUnusedPool(String poolId) =>
-
-      poolId != kFallbackPoolId && poolReferenceCount(poolId) == 0;
-
-  List<ExitPool> get unusedPools =>
-
-      pools.where((p) => isUnusedPool(p.id)).toList();
-
-  RoutingProfile withoutUnusedPools() {
-
-    final drop = unusedPools.map((p) => p.id).toSet();
-
-    if (drop.isEmpty) return this;
-
-    return copyWith(pools: pools.where((p) => !drop.contains(p.id)).toList());
-
-  }
-
-  RoutingProfile prunePoolsBecameUnused(RoutingProfile previous) {
-
-    final drop = pools.map((p) => p.id).where((id) =>
-
-        isUnusedPool(id) && previous.poolReferenceCount(id) > 0).toSet();
-
-    if (drop.isEmpty) return this;
-
-    return copyWith(pools: pools.where((p) => !drop.contains(p.id)).toList());
-
-  }
-
-}
-

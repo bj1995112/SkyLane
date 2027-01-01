@@ -455,6 +455,7 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.connection]);
+    controller.setHomeConnectionCollapsed(false);
     controller.settings.connectProbeEnabled = false;
     engine.setNodes(nodes);
     engine.debugIngestKernelEvent(

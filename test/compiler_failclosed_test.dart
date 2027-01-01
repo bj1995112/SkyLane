@@ -202,6 +202,17 @@ void main() {
             ),
             poolId: 'no-such-pool',
           ),
+          FlowPolicy(
+            id: 'pol-good',
+            name: 'pol-good',
+            flowClass: FlowClass(
+              id: 'c-good',
+              name: 'c-good',
+              domainSuffixes: const <String>['good.example'],
+            ),
+            poolId: 'good',
+            sharedExit: true,
+          ),
         ],
         finalPoolId: 'no-such-final',
       );

@@ -93,15 +93,19 @@ void main() {
     expect(HomeCards.slotId(HomeCards.connection), 'home.connection');
     expect(HomeCards.slotId(HomeCards.trafficSession), 'home.traffic');
     expect(HomeCards.slotId(HomeCards.exit), 'home.exit');
+    expect(HomeCards.slotId(HomeCards.otherRoutes), 'home.otherRoutes');
     expect(HomeCards.slotId(HomeCards.network), 'home.network');
     expect(CardKind.of(scope: CardStyleScope.home, slotId: 'home.connection'),
         CardKind.homeConnection);
     expect(CardKind.of(scope: CardStyleScope.home, slotId: 'home.exit'),
         CardKind.homeExit);
+    expect(CardKind.of(scope: CardStyleScope.home, slotId: 'home.otherRoutes'),
+        CardKind.homeOtherRoutes);
     expect(CardKind.home.previewKinds, <CardKind>[
       CardKind.homeConnection,
       CardKind.homeTraffic,
       CardKind.homeExit,
+      CardKind.homeOtherRoutes,
       CardKind.homeNetwork,
     ]);
     // A slot override restyles only that card; siblings keep
@@ -265,20 +269,22 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('折叠样式：连接/出口/网络信息小格真渲染并记住', (WidgetTester tester) async {
+    testWidgets('折叠样式：连接状态/节点/延迟三版、出口/网络信息小格真渲染并记住',
+        (WidgetTester tester) async {
       await pumpDashboard(tester);
 
       await openMenu(tester, HomeCards.connection);
-      expect(find.text('单行摘要'), findsOneWidget);
-      await pick(tester, '信息小格');
+      expect(find.text('状态主行'), findsOneWidget);
+      expect(find.text('节点主行'), findsOneWidget);
+      expect(find.text('延迟仪表'), findsOneWidget);
+      await pick(tester, '节点主行');
       expect(controller.homeCardCollapsedStyle(HomeCards.connection),
-          HomeCardCollapsedStyle.tiles);
+          HomeCardCollapsedStyle.connectionF);
       expect(controller.homeConnectionCollapsed, isTrue);
+      expect(find.textContaining('上次节点 · 香港 01'), findsWidgets);
       expect(
-          find.byKey(const ValueKey<String>('home-connection-collapsed-tiles')),
+          find.byKey(const ValueKey<String>('home-connection-toggle-capsule')),
           findsOneWidget);
-      expect(find.text('当前节点'), findsOneWidget);
-      expect(find.text('香港 01'), findsWidgets);
 
       await openMenu(tester, HomeCards.exit);
       await pick(tester, '信息小格');
@@ -300,21 +306,21 @@ void main() {
           findsOneWidget);
       expect(find.text('所选出口'), findsOneWidget);
 
-      // Back to one-line summary renders the line again.
+      // Back to 状态主行 (default E) renders and persists.
       await openMenu(tester, HomeCards.connection);
-      await pick(tester, '单行摘要');
+      await pick(tester, '状态主行');
       expect(controller.homeCardCollapsedStyle(HomeCards.connection),
-          HomeCardCollapsedStyle.line);
-      expect(
-          find.byKey(const ValueKey<String>('home-connection-collapsed-tiles')),
-          findsNothing);
+          HomeCardCollapsedStyle.connectionE);
       await finish(tester);
     });
 
     testWidgets('展开样式：紧凑密度四卡高度真变小并记住', (WidgetTester tester) async {
       await pumpDashboard(tester);
-      // Expand traffic first (folded by default).
+      // Expand every card first (all folded by default).
       controller.setHomeTrafficCollapsed(false);
+      controller.setHomeConnectionCollapsed(false);
+      controller.setHomeExitCollapsed(false);
+      controller.setHomeNetworkCollapsed(false);
       await tester.pump(const Duration(milliseconds: 500));
       const Map<String, String> cardKeys = <String, String>{
         HomeCards.connection: 'home-connection-card',

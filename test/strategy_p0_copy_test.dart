@@ -298,6 +298,11 @@ void main() {
       home: Scaffold(body: StrategyPage(engine: engine, controller: app)),
     ));
     await tester.pump(const Duration(milliseconds: 400));
+    // Folded scene strip summary names the reject fallback;
+    // expanding shows the exact fallback stat + label.
+    expect(find.textContaining('兜底拦截 · Proxy'), findsWidgets);
+    await tester.tap(find.text('展开'));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('拦截 · Proxy'), findsWidgets);
     expect(find.text('兜底去向'), findsOneWidget);
   });

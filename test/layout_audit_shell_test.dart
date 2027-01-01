@@ -144,6 +144,7 @@ void main() {
     setView(tester);
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
+    app.setHomeExitCollapsed(false);
     await tester.pumpWidget(_wrap(_dashboard(app, engine)));
     await tester.pump(const Duration(milliseconds: 300));
     // Scroll the exit card into view. Target the segment by key:

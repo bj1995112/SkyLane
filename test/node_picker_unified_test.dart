@@ -145,7 +145,8 @@ void main() {
       },
       source: 'urltest',
     );
-    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeCards(<String>[HomeCards.exit, HomeCards.otherRoutes]);
+    controller.setHomeExitCollapsed(false);
     controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     FlowPolicy policy(String id, String poolId) => FlowPolicy(
           id: id,
@@ -177,13 +178,13 @@ void main() {
     engine.setNodes(nodes);
     // Probe timing cites the node+URL ledger, not the latency
     // store: seed it through the real entry — a kernel urltest
-    // group report for the 自动池 template, stamped now. The
-    // rules above bind dedicated clones of 自动池/手动池， so
-    // both templates are idle routes on the home card.
+    // group report for the rule's dedicated clone (rule-auto),
+    // stamped now. The original 自动池/手动池 are unreferenced
+    // residue routes on the home card.
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
-        tag: '自动池',
+        tag: 'rule-auto',
         type: 'urltest',
         selected: '日本 01',
         items: <KernelGroupItem>[
@@ -246,13 +247,22 @@ void main() {
           matching: matching,
         );
 
-    // Auto other-route card is the proxy pool card verbatim:
-    // meta + 已测/下次 on the full-width detail line.
+    // The rule cloned its own dedicated pool; the original
+    // auto pool is stock residue （未被使用 · 不测速）, and the
+    // dedicated clone carries 已测/下次 on its detail line.
     final Finder autoDetail =
-        inRow('exit-route-pool-pool-auto', find.textContaining('下次 '));
+        inRow('exit-route-pool-pool-auto', find.textContaining('未被使用 · 不测速'));
     expect(autoDetail, findsOneWidget);
     expect(
-      inRow('exit-route-pool-pool-auto', find.textContaining('已测')),
+      inRow('exit-route-pool-pool-auto', find.text('未被使用')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('下次 ')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('已测')),
       findsOneWidget,
     );
     expect(
@@ -269,7 +279,7 @@ void main() {
       greaterThan(tester.getTopLeft(autoLatency).dy),
     );
     // No line cap: the detail line wraps at full card width
-    // instead of truncating 下次测速 (pool-card truncation fix).
+    // instead of truncating the timing line.
     expect(tester.widget<Text>(autoDetail).maxLines, isNull);
     expect(
         tester.widget<Text>(autoDetail).overflow, isNot(TextOverflow.ellipsis));

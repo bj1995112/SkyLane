@@ -983,7 +983,10 @@ class _DashboardPageState extends State<DashboardPage>
   List<HomeCardStyleOption> _genericCollapsedOptions(BuildContext context) =>
       <HomeCardStyleOption>[
         for (final HomeCardCollapsedStyle style
-            in HomeCardCollapsedStyle.values)
+            in const <HomeCardCollapsedStyle>[
+          HomeCardCollapsedStyle.line,
+          HomeCardCollapsedStyle.tiles,
+        ])
           HomeCardStyleOption(
             id: style.name,
             label: homeCardCollapsedStyleLabel(context, style),
@@ -1003,13 +1006,22 @@ class _DashboardPageState extends State<DashboardPage>
           scope: CardStyleScope.home,
           slotId: HomeCards.slotId(HomeCards.connection)),
       title: context.tr('连接状态'),
-      subtitle: context.pick(
-          connected ? '已连接' : '未连接', connected ? 'Connected' : 'Disconnected'),
       trailing: _homeStyleButton(
         context,
         cardId: HomeCards.connection,
         label: context.tr('连接状态'),
-        collapsedOptions: <HomeCardStyleOption>[HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionE.name, label: context.pick('E 状态主行','E State first')), HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionF.name, label: context.pick('F 节点主行','F Node first')), HomeCardStyleOption(value: HomeCardCollapsedStyle.connectionG.name, label: context.pick('G 延迟仪表','G Latency gauge'))],
+        collapsedOptions: <HomeCardStyleOption>[
+          for (final HomeCardCollapsedStyle style
+              in const <HomeCardCollapsedStyle>[
+            HomeCardCollapsedStyle.connectionE,
+            HomeCardCollapsedStyle.connectionF,
+            HomeCardCollapsedStyle.connectionG,
+          ])
+            HomeCardStyleOption(
+              id: style.name,
+              label: homeCardCollapsedStyleLabel(context, style),
+            ),
+        ],
         collapsedId: collapsedStyle.name,
         onCollapsedSelected: (String id) => widget.controller
             .setHomeCardCollapsedStyle(
@@ -1021,21 +1033,9 @@ class _DashboardPageState extends State<DashboardPage>
       onExpansionChanged: (bool expanded) =>
           widget.controller.setHomeConnectionCollapsed(!expanded),
       foldKey: const ValueKey<String>('home-connection-fold'),
-      collapsedSummary: Row(children: <Widget>[
-
-Expanded(child: switch (collapsedStyle) {
-
-HomeCardCollapsedStyle.connectionF => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(node?.name ?? context.pick('未选择节点','No node'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), Text('${_stateLabel(context, widget.engine.kernelState)} · ${modeLabel(context, widget.engine.state.settings.mode)} · ${latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms'}')]),
-HomeCardCollapsedStyle.connectionG => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), LinearProgressIndicator(value: latency == null ? 0 : (latency! / 300).clamp(0.0, 1.0)), Text('${_stateLabel(context, widget.engine.kernelState)} · ${node?.name ?? context.pick('未选择节点','No node')}')]),
-_ => Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[Text(_stateLabel(context, widget.engine.kernelState), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)), Text('${modeLabel(context, widget.engine.state.settings.mode)} · ${node?.name ?? context.pick('未选择节点','No node')} · ${latency == null ? context.pick('延迟未知','Latency unknown') : '$latency ms'}')]),
-}),
-
-const SizedBox(width: 8),
-
-FilledButton.tonal(key: const ValueKey<String>('home-connection-toggle-capsule'), onPressed: widget.onToggleConnection, child: Text(widget.engine.connected ? context.pick('断开','Disconnect') : context.pick('连接','Connect'))),
-]),
-
-ignoreFixedHeight: true,
+      collapsedSummary:
+          _connectionCollapsedSummary(context, collapsedStyle, node, latency),
+      ignoreFixedHeight: true,
       keepHeaderControlsInline: true,
       contentPadding: homeCardContentPadding(expandedStyle),
       child: Column(
@@ -1048,11 +1048,181 @@ ignoreFixedHeight: true,
     );
   }
 
+  /// Connection card folded summary (E 状态主行 default /
+  /// F 节点主行 / G 延迟仪表）: state / mode / current node /
+  /// latency, node name wrapping in full, and the one primary
+  /// action capsule （连接/断开） at the summary's right end.
+  /// Expanded, the big ring is the toggle and this summary
+  /// (with its button) is hidden — no duplicate entry.
+  Widget _connectionCollapsedSummary(
+    BuildContext context,
+    HomeCardCollapsedStyle style,
+    ExitNode? node,
+    int? latency,
+  ) {
+    final KernelState state = engine.kernelState;
+    final bool busy =
+        state == KernelState.starting || state == KernelState.stopping;
+    final String latencyText = latency == null
+        ? context.pick('延迟未知', 'Latency unknown')
+        : '$latency ms';
+    final String nodeName =
+        node?.name ?? context.pick('未选择节点', 'No node selected');
+    final String nodeText = switch (state) {
+      KernelState.stopped => node == null
+          ? nodeName
+          : context.pick('上次节点 · $nodeName', 'Last node · $nodeName'),
+      KernelState.starting =>
+        context.pick('正在连接 · $nodeName', 'Connecting · $nodeName'),
+      KernelState.stopping =>
+        context.pick('正在断开 · $nodeName', 'Disconnecting · $nodeName'),
+      KernelState.error => (engine.lastError?.trim().isNotEmpty ?? false)
+          ? engine.lastError!.trim()
+          : nodeName,
+      KernelState.running => nodeName,
+    };
+    final TextStyle nodeStyle = AppText.of(context).bodySmall().copyWith(
+          color: state == KernelState.stopped
+              ? context.palette.textMuted
+              : state == KernelState.error
+                  ? context.palette.danger
+                  : null,
+        );
+    final String modeText = context.tr(_modeLabels[_mode]!);
+    final Color stateColor = switch (state) {
+      KernelState.running => context.palette.success,
+      KernelState.error => context.palette.danger,
+      KernelState.starting || KernelState.stopping => context.palette.warning,
+      KernelState.stopped => context.palette.textMuted,
+    };
+    final Widget dot = Container(
+      width: 10,
+      height: 10,
+      decoration: BoxDecoration(color: stateColor, shape: BoxShape.circle),
+    );
+    final TextStyle big = AppText.of(context)
+        .body()
+        .copyWith(fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700);
+    final Widget main = switch (style) {
+      HomeCardCollapsedStyle.connectionF => Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Container(
+              width: 4,
+              height: 44,
+              decoration: BoxDecoration(
+                color: stateColor,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    state == KernelState.stopped && node != null
+                        ? context.pick(
+                            '上次节点 · $nodeName', 'Last node · $nodeName')
+                        : nodeName,
+                    style: big.copyWith(
+                      color: state == KernelState.stopped
+                          ? context.palette.textMuted
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text(
+                    state == KernelState.error
+                        ? nodeText
+                        : '${context.tr(_stateLabel)} · $modeText · $latencyText',
+                    style: nodeStyle,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      HomeCardCollapsedStyle.connectionG => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                dot,
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    '${context.tr(_stateLabel)} · $modeText',
+                    style: big,
+                  ),
+                ),
+                Text(latencyText, style: big),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+            Text(nodeText, style: nodeStyle),
+            const SizedBox(height: AppSpacing.xs),
+            LinearProgressIndicator(
+              value: latency == null
+                  ? 0
+                  : (latency.clamp(0, 300) / 300).toDouble(),
+              minHeight: 6,
+              borderRadius: BorderRadius.circular(3),
+              color: stateColor,
+              backgroundColor: context.palette.border,
+            ),
+          ],
+        ),
+      _ => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                dot,
+                const SizedBox(width: AppSpacing.xs),
+                Expanded(
+                  child: Text(
+                    '${context.tr(_stateLabel)} · $modeText',
+                    style: big,
+                  ),
+                ),
+                Text(latencyText, style: AppText.of(context).bodySmall()),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+            Text(nodeText, style: nodeStyle),
+          ],
+        ),
+    };
+    final String actionLabel = switch (state) {
+      KernelState.running => context.pick('断开', 'Disconnect'),
+      KernelState.starting => context.pick('取消', 'Cancel'),
+      KernelState.stopping => context.pick('断开中', 'Disconnecting'),
+      KernelState.error => context.pick('重试', 'Retry'),
+      _ => context.pick('连接', 'Connect'),
+    };
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Expanded(child: main),
+        const SizedBox(width: AppSpacing.sm),
+        FilledButton.tonal(
+          key: const ValueKey<String>('home-connection-toggle-capsule'),
+          onPressed: busy && state == KernelState.stopping
+              ? null
+              : () => widget.onToggleConnection(),
+          child: Text(actionLabel),
+        ),
+      ],
+    );
+  }
+
   Widget _cardById(BuildContext context, String id) => switch (id) {
         HomeCards.connection => _connectionCard(context),
         HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
-        HomeCards.otherRoutes => _otherRoutesCard(context), HomeCards.network => _networkCard(context),
+        HomeCards.otherRoutes => _otherRoutesCard(context),
+        HomeCards.network => _networkCard(context),
         _ => const SizedBox.shrink(),
       };
 
@@ -1213,7 +1383,12 @@ ignoreFixedHeight: true,
       '连接状态',
       '连接圆环与直连/规则/全局模式',
     ),
-    HomeCards.exit: (Icons.route_outlined, '默认出口', '默认出口池的本池当前节点、模式与其他路线'),
+    HomeCards.exit: (Icons.route_outlined, '默认出口', '默认出口池的本池当前节点与模式'),
+    HomeCards.otherRoutes: (
+      Icons.alt_route_outlined,
+      '其他路线',
+      '默认出口之外的池、规则指定与直连路线',
+    ),
     HomeCards.trafficSession: (Icons.show_chart, '流量与会话', '实时速率、会话与今日流量'),
     HomeCards.network: (
       Icons.public_outlined,
@@ -3602,34 +3777,16 @@ ignoreFixedHeight: true,
           key: const ValueKey<String>('home-exit-card'),
           style: style,
           title: context.tr('默认出口'),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              IconButton(
-                tooltip: context.tr(_probing ? '测速中…' : '测速'),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                icon: Icon(
-                  _probing
-                      ? Icons.hourglass_top_outlined
-                      : Icons.speed_outlined,
-                  size: 20,
-                  color: AppColors.accentBlue,
-                ),
-              ),
-              _homeStyleButton(
-                context,
-                cardId: HomeCards.exit,
-                label: context.tr('默认出口'),
-                collapsedOptions: _genericCollapsedOptions(context),
-                collapsedId: collapsedStyle.name,
-                onCollapsedSelected: (String id) => widget.controller
-                    .setHomeCardCollapsedStyle(
-                        HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
-                setCollapsed: widget.controller.setHomeExitCollapsed,
-              ),
-            ],
+          trailing: _homeStyleButton(
+            context,
+            cardId: HomeCards.exit,
+            label: context.tr('默认出口'),
+            collapsedOptions: _genericCollapsedOptions(context),
+            collapsedId: collapsedStyle.name,
+            onCollapsedSelected: (String id) => widget.controller
+                .setHomeCardCollapsedStyle(
+                    HomeCards.exit, HomeCardCollapsedStyle.fromName(id)),
+            setCollapsed: widget.controller.setHomeExitCollapsed,
           ),
           collapsible: true,
           expanded: !widget.controller.homeExitCollapsed,
@@ -3638,39 +3795,56 @@ ignoreFixedHeight: true,
           foldKey: const ValueKey<String>('home-exit-fold'),
           ignoreFixedHeight: true,
           keepHeaderControlsInline: true,
-          collapsedSummary: collapsedStyle == HomeCardCollapsedStyle.tiles
-              ? HomeCardSummaryTiles(
-                  key: const ValueKey<String>('home-exit-collapsed-tiles'),
-                  items: <(String, String)>[
-                    (
-                      context.pick('出口池', 'Exit pool'),
-                      pool?.name ?? context.pick('暂无默认出口', 'No default exit'),
-                    ),
-                    (
-                      context.pick('当前节点', 'Current node'),
-                      current.node?.name ??
-                          context.pick('无当前节点', 'No current node'),
-                    ),
-                    (
-                      context.pick('模式', 'Mode'),
-                      pool == null
-                          ? '—'
-                          : pool.isChain
-                              ? context.pick('代理链', 'Chain')
-                              : context.tr(_selectorLabel(pool.selectorType)),
-                    ),
-                    (
-                      context.pick('成员', 'Members'),
-                      '${members.length}',
-                    ),
-                  ],
-                )
-              : Text(
-                  pool == null
-                      ? context.pick('暂无默认出口', 'No default exit')
-                      : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
-                  style: AppText.of(context).bodySmall(),
-                ),
+          collapsedSummary: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Expanded(
+                child: collapsedStyle == HomeCardCollapsedStyle.tiles
+                    ? HomeCardSummaryTiles(
+                        key:
+                            const ValueKey<String>('home-exit-collapsed-tiles'),
+                        items: <(String, String)>[
+                          (
+                            context.pick('出口池', 'Exit pool'),
+                            pool?.name ??
+                                context.pick('暂无默认出口', 'No default exit'),
+                          ),
+                          (
+                            context.pick('当前节点', 'Current node'),
+                            current.node?.name ??
+                                context.pick('无当前节点', 'No current node'),
+                          ),
+                          (
+                            context.pick('模式', 'Mode'),
+                            pool == null
+                                ? '—'
+                                : pool.isChain
+                                    ? context.pick('代理链', 'Chain')
+                                    : context
+                                        .tr(_selectorLabel(pool.selectorType)),
+                          ),
+                          (
+                            context.pick('成员', 'Members'),
+                            '${members.length}',
+                          ),
+                        ],
+                      )
+                    : Text(
+                        pool == null
+                            ? context.pick('暂无默认出口', 'No default exit')
+                            : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
+                        style: AppText.of(context).bodySmall(),
+                      ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              FilledButton.tonal(
+                key: const ValueKey<String>('home-exit-speed-capsule'),
+                onPressed:
+                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+                child: Text(context.tr(_probing ? '测速中…' : '测速')),
+              ),
+            ],
+          ),
           contentPadding: homeCardContentPadding(expandedStyle),
           child: (pool == null || widget.exits.isEmpty)
               ? _emptyExit(context, expandable: pools.isNotEmpty)
@@ -3686,10 +3860,29 @@ ignoreFixedHeight: true,
                       current.node,
                       embedded: true,
                     ),
+                    SizedBox(height: AppSpacing.md * expandedStyle.gapFactor),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            context.pick('测全部节点，不只本池',
+                                'Tests all nodes, not just this pool'),
+                            style: AppText.of(context).caption(),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        FilledButton.tonal(
+                          key: const ValueKey<String>('home-exit-speed-now'),
+                          onPressed: widget.exits.isEmpty
+                              ? null
+                              : () => _showSpeedTest(context),
+                          child: Text(context.tr(_probing ? '测速中…' : '立即测速')),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
         ),
-        const SizedBox.shrink(),
       ],
     );
   }
@@ -3899,6 +4092,9 @@ ignoreFixedHeight: true,
   }
 
   String _timingLine(ExitPool pool, ProxyNode? node) {
+    if (engine.profile.isUnusedPool(pool)) {
+      return context.pick('未被使用 · 不测速', 'Unused · not probed');
+    }
     final timing = engine.poolProbeTiming(pool);
     final changed = engine.poolSelectionChangedAt(pool);
     final List<String> parts = <String>[];
@@ -4097,30 +4293,15 @@ ignoreFixedHeight: true,
   /// persisted); folded, only that row with the pool count
   /// stays. The default exit pool heads the card above and is
   /// not repeated here.
+  /// Other routes as its own home card (below the default
+  /// exit card, above network; hidden while empty): same
+  /// shell/header as every home card — title left, palette +
+  /// fold capsule right — folded summary counts within four
+  /// fields with the one primary action （测速刷新） at its
+  /// right end. Expanded content is the existing full-width
+  /// pool / rule-pinned / direct rows, unchanged.
   Widget _otherRoutesCard(BuildContext context) {
-
-final profile = widget.engine.profile;
-
-final primary = profile.poolById(widget.engine.state.settings.finalPoolId) ?? profile.pools.firstOrNull;
-if (primary == null) return const SizedBox.shrink();
-
-final others = profile.pools.where((p) => p.id != primary.id).length;
-
-if (others == 0) return const SizedBox.shrink();
-
-return SkyCard(style: context.resolvedCardStyle(slotId: HomeCards.otherRoutes), title: context.pick('其他路线','Other routes'), trailing: homeCardHeaderControls(context, slotId: HomeCards.otherRoutes), collapsible: true, expanded: !widget.controller.homeOtherRoutesCollapsed, onExpansionChanged: (v) => widget.controller.setHomeOtherRoutesCollapsed(!v), collapsedSummary: Row(children: <Widget>[Expanded(child: Text(context.pick('$others 条路线','$others routes'))), FilledButton.tonal(key: const ValueKey<String>('home-other-routes-speed-refresh'), onPressed: () => widget.engine.refreshAllLatencies(), child: Text(context.pick('测速刷新','Speed refresh')))]), ignoreFixedHeight: true, child: _otherRoutes(context, primary: primary));
-}
-
-Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
-    // Live pools only, each while showOnHome is on: fallback,
-    // user-created manual pools and rule-exclusive pools
-    // (default on) show however many there are. A preset
-    // template pool that left the live list
-    // (preservedBuiltinPools, clone source only) never shows
-    // here — template + its exclusive clones side by side
-    // would be duplicates; the exclusive pool is the live
-    // one. (RoutingProfile.homePools carries the same
-    // live-only口径.)
+    final ExitPool? primary = _primaryPool;
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
         if (pool.id != primary?.id &&
@@ -4134,66 +4315,84 @@ Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
       return const SizedBox.shrink();
     }
     final bool onlyPinned = others.isEmpty && !_directRouteInUse;
-    // 折叠开关：默认折叠，点标题行展开/收起，状态持久记住
-    // （AppController.homeOtherRoutesCollapsed，不进设置页）。
-    // 折叠后只留这一行展开入口，行上显示池数。
-    final bool collapsed = widget.controller.homeOtherRoutesCollapsed;
-    final String title = onlyPinned ? '规则指定路线' : '其他路线';
-    final String countLabel = others.isNotEmpty
-        ? '${others.length} 个池'
-        : pinned.isNotEmpty
-            ? '${pinned.length} 条规则'
-            : '直连';
-    final Widget header = Semantics(
-      button: true,
-      label: '$title，$countLabel，点按${collapsed ? '展开' : '收起'}',
-      child: InkWell(
-        key: const ValueKey<String>('home-other-routes-toggle'),
-        onTap: () => widget.controller.setHomeOtherRoutesCollapsed(!collapsed),
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.xxs,
-            vertical: AppSpacing.xs,
-          ),
-          child: Row(
-            children: <Widget>[
-              Text(
-                title,
-                style: AppText.of(context)
-                    .caption(context.palette.textSecondary)
-                    .copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Text(countLabel, style: AppText.of(context).caption()),
-              const Spacer(),
-              Text(
-                collapsed ? '展开' : '收起',
-                style: AppText.of(context).caption(),
-              ),
-              Icon(
-                collapsed ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
-                size: 18,
-                color: context.palette.textMuted,
-              ),
-            ],
-          ),
-        ),
+    final int dedicated =
+        others.where((ExitPool pool) => pool.isDedicatedPool).length;
+    final int shared = others.length - dedicated;
+    final HomeCardCollapsedStyle collapsedStyle =
+        widget.controller.homeCardCollapsedStyle(HomeCards.otherRoutes);
+    final HomeCardExpandedStyle expandedStyle =
+        widget.controller.homeCardExpandedStyle(HomeCards.otherRoutes);
+    final String summary = <String>[
+      if (others.isNotEmpty) '${others.length} 个池',
+      if (dedicated > 0) '专属 $dedicated',
+      if (shared > 0) '共用 $shared',
+      if (pinned.isNotEmpty) '规则指定 ${pinned.length}',
+      if (_directRouteInUse) '直连',
+    ].take(4).join(' · ');
+    return SkyCard(
+      key: const ValueKey<String>('home-other-routes-card'),
+      style: context.resolvedCardStyle(
+          scope: CardStyleScope.home,
+          slotId: HomeCards.slotId(HomeCards.otherRoutes)),
+      title: context.pick(onlyPinned ? '规则指定路线' : '其他路线',
+          onlyPinned ? 'Rule-pinned routes' : 'Other routes'),
+      trailing: _homeStyleButton(
+        context,
+        cardId: HomeCards.otherRoutes,
+        label: context.pick('其他路线', 'Other routes'),
+        collapsedOptions: _genericCollapsedOptions(context),
+        collapsedId: collapsedStyle.name,
+        onCollapsedSelected: (String id) => widget.controller
+            .setHomeCardCollapsedStyle(
+                HomeCards.otherRoutes, HomeCardCollapsedStyle.fromName(id)),
+        setCollapsed: widget.controller.setHomeOtherRoutesCollapsed,
       ),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        const SizedBox(height: AppSpacing.md),
-        header,
-        if (!collapsed) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
+      collapsible: true,
+      expanded: !widget.controller.homeOtherRoutesCollapsed,
+      onExpansionChanged: (bool expanded) =>
+          widget.controller.setHomeOtherRoutesCollapsed(!expanded),
+      foldKey: const ValueKey<String>('home-other-routes-fold'),
+      ignoreFixedHeight: true,
+      keepHeaderControlsInline: true,
+      collapsedSummary: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Expanded(
+            child: collapsedStyle == HomeCardCollapsedStyle.tiles
+                ? HomeCardSummaryTiles(
+                    key: const ValueKey<String>(
+                        'home-other-routes-collapsed-tiles'),
+                    items: <(String, String)>[
+                      (context.pick('出口池', 'Pools'), '${others.length}'),
+                      (context.pick('专属', 'Dedicated'), '$dedicated'),
+                      (context.pick('共用', 'Shared'), '$shared'),
+                      (
+                        context.pick('规则指定', 'Pinned'),
+                        '${pinned.length}',
+                      ),
+                    ],
+                  )
+                : Text(summary, style: AppText.of(context).bodySmall()),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          FilledButton.tonal(
+            key: const ValueKey<String>('home-other-routes-speed-refresh'),
+            onPressed:
+                widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+            child: Text(context.pick('测速刷新', 'Speed refresh')),
+          ),
+        ],
+      ),
+      contentPadding: homeCardContentPadding(expandedStyle),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
           for (final ExitPool pool in others) _routeRow(context, pool),
           for (final FlowPolicy policy in pinned)
             _ruleRouteRow(context, policy),
           if (_directRouteInUse) _directRouteRow(context),
         ],
-      ],
+      ),
     );
   }
 
@@ -4655,19 +4854,21 @@ Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
             excludedCount: pool.excludedNodeIds.length,
             profile: engine.profile,
             currentBasisLabel: node == null ? null : current.basisLabel,
-            timingLine: poolTimingLine(
-              lastProbeAt: timing.lastProbeAt,
-              nextProbeAt: timing.nextProbeAt,
-              lastAttemptAt: timing.lastAttemptAt,
-              lastAttemptAllFailed: timing.lastAttemptAllFailed,
-              connected: connected,
-              manual: pool.selectorType == SelectorType.manual,
-              chain: pool.isChain,
-              manualFailoverEnabled:
-                  widget.controller.settings.manualFailoverEnabled,
-              compact: true,
-              probing: _poolSpeedTestingId == pool.id,
-            ),
+            timingLine: engine.profile.isUnusedPool(pool)
+                ? context.pick('未被使用 · 不测速', 'Unused · not probed')
+                : poolTimingLine(
+                    lastProbeAt: timing.lastProbeAt,
+                    nextProbeAt: timing.nextProbeAt,
+                    lastAttemptAt: timing.lastAttemptAt,
+                    lastAttemptAllFailed: timing.lastAttemptAllFailed,
+                    connected: connected,
+                    manual: pool.selectorType == SelectorType.manual,
+                    chain: pool.isChain,
+                    manualFailoverEnabled:
+                        widget.controller.settings.manualFailoverEnabled,
+                    compact: true,
+                    probing: _poolSpeedTestingId == pool.id,
+                  ),
             regionCode: node?.region ?? '',
             latencyText: exitById[node?.id]?.latencyLabel ?? '无',
             latencyColor: node == null ||

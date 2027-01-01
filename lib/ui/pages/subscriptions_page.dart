@@ -3405,58 +3405,88 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ],
             ),
             if (expanded) ...<Widget>[
-              if (source.host.isNotEmpty &&
-                  shows(CardInfoField.node)) ...<Widget>[
-                const SizedBox(height: AppSpacing.s6),
-                // Host gets its own line: a long host can no longer
-                // eat the format / node-count chips beside it.
-                Text(
-                  source.host,
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontSize: AppType.bodyCompact),
-                ),
-              ],
-              const SizedBox(height: AppSpacing.md),
-              if (!shows(CardInfoField.traffic))
-                const SizedBox.shrink()
-              else if (hasQuota)
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: SkyProgressBar(
-                        fraction: source.usageFraction,
-                        color: source.usageFraction > 0.85
-                            ? context.palette.warning
-                            : AppColors.accent,
+              // 信息版式跟随：徽标=字段芯片、自定义=两列小格，
+              // 简洁/详细保留主机行+流量条+更新行（简洁字段少，
+              // 只剩流量条）。徽标与简洁字段相同但版式真不同，
+              // 不再是换了名字没变化的假选项。
+              if (style != null &&
+                  (style.infoStyle == CardInfoStyle.badge ||
+                      style.infoStyle == CardInfoStyle.custom)) ...<Widget>[
+                const SizedBox(height: AppSpacing.md),
+                CardInfoView(style: style, items: <CardInfoItem>[
+                  if (source.host.isNotEmpty)
+                    CardInfoItem(
+                        field: CardInfoField.node,
+                        label: context.pick('主机', 'Host'),
+                        value: source.host),
+                  CardInfoItem(
+                    field: CardInfoField.traffic,
+                    value: hasQuota
+                        ? '${source.usedGb.toStringAsFixed(1)} / '
+                            '${source.totalGb.toStringAsFixed(0)} GB'
+                        : context.pick('无流量配额信息', 'No quota info'),
+                  ),
+                  CardInfoItem(
+                    field: CardInfoField.updatedAt,
+                    label: context.pick('更新', 'Updated'),
+                    value:
+                        '${source.updatedLabel}${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                  ),
+                ]),
+              ] else ...<Widget>[
+                if (source.host.isNotEmpty &&
+                    shows(CardInfoField.node)) ...<Widget>[
+                  const SizedBox(height: AppSpacing.s6),
+                  // Host gets its own line: a long host can no longer
+                  // eat the format / node-count chips beside it.
+                  Text(
+                    source.host,
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.md),
+                if (!shows(CardInfoField.traffic))
+                  const SizedBox.shrink()
+                else if (hasQuota)
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: SkyProgressBar(
+                          fraction: source.usageFraction,
+                          color: source.usageFraction > 0.85
+                              ? context.palette.warning
+                              : AppColors.accent,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: AppSpacing.md),
-                    Text(
-                      '${source.usedGb.toStringAsFixed(1)} / '
-                      '${source.totalGb.toStringAsFixed(0)} GB',
-                      style: AppText.of(
-                        context,
-                      ).mono(size: 12, color: context.palette.textSecondary),
-                    ),
-                  ],
-                )
-              else
-                Text(
-                  '无流量配额信息',
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontSize: AppType.bodyCompact),
-                ),
-              if (shows(CardInfoField.updatedAt)) ...<Widget>[
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  '上次更新 ${source.updatedLabel}'
-                  '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontSize: AppType.bodyCompact),
-                ),
+                      const SizedBox(width: AppSpacing.md),
+                      Text(
+                        '${source.usedGb.toStringAsFixed(1)} / '
+                        '${source.totalGb.toStringAsFixed(0)} GB',
+                        style: AppText.of(
+                          context,
+                        ).mono(size: 12, color: context.palette.textSecondary),
+                      ),
+                    ],
+                  )
+                else
+                  Text(
+                    '无流量配额信息',
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                if (shows(CardInfoField.updatedAt)) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    '上次更新 ${source.updatedLabel}'
+                    '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+                ],
               ],
               const SizedBox(height: AppSpacing.sm),
               // Wrap, not Row: at 320px / large text the switch,
@@ -3640,6 +3670,36 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ],
               ),
+            ],
+            if ((widget.engine?.profile.unusedPools.isNotEmpty ??
+                false)) ...<Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      context.pick(
+                        '未被使用共用池 ${widget.engine!.profile.unusedPools.length} 个'
+                            '（无规则引用，不测速）',
+                        '${widget.engine!.profile.unusedPools.length} unused '
+                            'shared pool(s) (unreferenced, not probed)',
+                      ),
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey<String>('delete-unused-pools'),
+                    onPressed: () {
+                      final bool done = widget.engine!.deleteUnusedPools();
+                      showSkySnackBar(
+                        context,
+                        done ? '未被使用池已清理' : '没有可清理的未被使用池',
+                      );
+                    },
+                    child: Text(context.pick('一键删除', 'Delete all')),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
             ],
             const SizedBox(height: AppSpacing.md),
             SingleChildScrollView(
@@ -4409,6 +4469,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ],
         // Shared pools have no whole-pool convert action:
         // rules detach one at a time in 使用本池的规则 below.
+        if (engine.profile.isUnusedPool(pool))
+          _capsuleAction(Icons.delete_outline, '删除未被使用池', () {
+            final bool done = engine.deletePool(pool.id);
+            showSkySnackBar(
+              context,
+              done ? '未被使用池「${pool.name}」已删除' : '删除失败：它又被引用了，未改动',
+            );
+          }),
       ],
     );
   }
@@ -4581,7 +4649,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? widget.controller.state.activeProfile;
     final bool inactive =
-        pool != null && (profile?.isPoolInactive(pool) ?? false);
+        pool != null && (profile?.isPoolNotCompiled(pool) ?? false);
     final List<core.FlowPolicy> boundPolicies =
         profile?.policiesUsingPool(group.id) ?? const <core.FlowPolicy>[];
     return Opacity(
@@ -4660,8 +4728,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       currentBasisLabel: selected == null
                           ? null
                           : _currentByPoolId[group.id]?.basisLabel,
-                      timingLine:
-                          inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
+                      timingLine: inactive
+                          ? ((profile?.isUnusedPool(pool) ?? false)
+                              ? '未被使用 · 不测速'
+                              : '规则已关闭 · 不测速')
+                          : _poolTimingLine(group),
                       regionCode: selected?.regionCode ?? '',
                       latencyText: selected?.latencyLabel ?? '无',
                       latencyColor: selected == null || selected.latencyMs <= 0

@@ -768,6 +768,19 @@ Set<String> _brokenFrontNodeIds(
 /// would change where traffic exits. Likewise a pool whose
 /// members are all broken keeps them, so the error names the
 /// broken nodes instead of a mysteriously empty pool.
+/// A pool is not compiled when inactive/unused — unless a
+/// node's upstream chain hops reference it as a front pool:
+/// that wiring lives outside the profile, so the profile
+/// alone reads it as unreferenced.
+bool _poolNotCompiled(
+  RoutingProfile profile,
+  ExitPool pool,
+  Map<String, List<ChainHop>> chainHopsByNodeId,
+) =>
+    profile.isPoolNotCompiled(pool) &&
+    !chainHopsByNodeId.values.any(
+        (List<ChainHop> hops) => hops.any((ChainHop h) => h.poolId == pool.id));
+
 ({
   List<ProxyNode> kept,
   List<ProxyNode> isolated,
@@ -782,7 +795,7 @@ Set<String> _brokenFrontNodeIds(
 ]) {
   final Map<ExitPool, List<ProxyNode>> membersOf = <ExitPool, List<ProxyNode>>{
     for (final ExitPool pool in profile.pools)
-      pool: profile.isPoolInactive(pool)
+      pool: _poolNotCompiled(profile, pool, chainHopsByNodeId)
           ? const <ProxyNode>[]
           : _poolMemberNodes(pool, usable),
   };
@@ -797,7 +810,7 @@ Set<String> _brokenFrontNodeIds(
     firstById.putIfAbsent(node.id, () => node);
   }
   for (final ExitPool pool in profile.pools) {
-    if (profile.isPoolInactive(pool)) continue;
+    if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) continue;
     for (final String id in pool.chainNodeIds) {
       final ProxyNode? hop = firstById[id];
       if (hop != null && hop.protocol != ProxyProtocol.wireguard) {
@@ -864,7 +877,7 @@ Set<String> _brokenFrontNodeIds(
   // names it instead of silently rerouting around the pick.
   final Set<String> pinnedIds = <String>{
     for (final ExitPool pool in profile.pools)
-      if (!profile.isPoolInactive(pool) &&
+      if (!_poolNotCompiled(profile, pool, chainHopsByNodeId) &&
           pool.selectorType == SelectorType.manual &&
           pool.selectedNodeId != null)
         pool.selectedNodeId!,
@@ -982,7 +995,8 @@ void _assertNoDuplicatePoolIds(RoutingProfile profile) {
 
   final poolTags = <String, String>{
     for (final pool in profile.pools)
-      if (!profile.isPoolInactive(pool)) pool.id: claim(pool.name, pool.id),
+      if (!_poolNotCompiled(profile, pool, chainHopsByNodeId))
+        pool.id: claim(pool.name, pool.id),
   };
   final nodeTags = <String, String>{};
   final tagToNodeId = <String, String>{};
@@ -1028,7 +1042,7 @@ Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
   };
   return <String>{
     for (final ExitPool pool in profile.pools)
-      if (!profile.isPoolInactive(pool) &&
+      if (!profile.isPoolNotCompiled(pool) &&
           !pool.isChain &&
           pool.selectorType != SelectorType.manual &&
           _poolMemberIds(pool, usable, byId).isNotEmpty)
@@ -1444,7 +1458,7 @@ List<CompileIssue> validateCompileInputs(
       warn('pool_name_duplicate', '出口池名称重复：「${pool.name}」，同名池容易混淆，请改名区分',
           pool.id);
     }
-    if (profile.isPoolInactive(pool)) continue;
+    if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) continue;
     if (isReservedBuiltinPoolId(pool.id) &&
         (pool.sourceSubscriptionId ?? '').trim().isNotEmpty) {
       warn(
@@ -1942,7 +1956,7 @@ class _Compiler {
 
   void _assignTags() {
     for (final pool in profile.pools) {
-      if (profile.isPoolInactive(pool)) continue;
+      if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) continue;
       _poolTags[pool.id] = _claimTag(pool.name, pool.id);
     }
     for (final node in nodes) {
@@ -2004,7 +2018,8 @@ class _Compiler {
       );
     }
     for (final ExitPool pool in profile.pools) {
-      if (!profile.isPoolInactive(pool) && !_poolUsable(pool)) {
+      if (!_poolNotCompiled(profile, pool, chainHopsByNodeId) &&
+          !_poolUsable(pool)) {
         _warn('empty_exit_pool',
             '出口池「${pool.name}」没有可用节点，命中它的流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', pool.id);
       }
@@ -2065,7 +2080,7 @@ class _Compiler {
   /// broken-chain pools emit nothing — route rules fall back /
   /// reject instead of pointing at an empty selector.
   bool _poolHasOutbound(ExitPool pool) =>
-      !profile.isPoolInactive(pool) &&
+      !_poolNotCompiled(profile, pool, chainHopsByNodeId) &&
       (_chainTags(pool).isNotEmpty || _memberTags(pool).isNotEmpty);
 
   // -- pools ----------------------------------------------------------------
@@ -2119,7 +2134,7 @@ class _Compiler {
   /// with any invalid hop is unusable as a whole — it never
   /// degrades to its remaining hops or mirrored members.
   bool _poolUsable(ExitPool pool) {
-    if (profile.isPoolInactive(pool)) return false;
+    if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) return false;
     if (pool.isChain) return _chainHops(pool).isNotEmpty;
     // A manual DIRECT pin whose DIRECT member was removed must
     // not degrade to the first proxy member.
@@ -2154,7 +2169,7 @@ class _Compiler {
     // back or reject (see _applyAction / _finalRejects) and
     // validation warns empty_exit_pool.
     return profile.pools.expand((pool) sync* {
-      if (profile.isPoolInactive(pool)) return;
+      if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) return;
       // Proxy chain: the pool is a selector pinned to the last
       // hop's clone (the exit); earlier hops exist only as the
       // detour path of that clone (see _chainOutbounds). The
@@ -2364,7 +2379,7 @@ class _Compiler {
   List<Map<String, dynamic>> _chainOutbounds() {
     final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
     for (final ExitPool pool in profile.pools) {
-      if (profile.isPoolInactive(pool)) continue;
+      if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) continue;
       final List<ProxyNode> hops = _chainHops(pool);
       if (hops.isEmpty) continue;
       final List<String> tags = _chainTags(pool);

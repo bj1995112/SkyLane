@@ -56,10 +56,10 @@ void main() {
   // 出口保留缓存是进程级的：每例清空，避免上一例快照串扰。
   setUp(ExitProbeSnapshotCache.clear);
 
-  test('network card is in library and default layout after exit', () {
+  test('network card is in library and default layout after other routes', () {
     expect(HomeCards.all, contains(HomeCards.network));
     final List<String> d = HomeCards.defaults;
-    expect(d.indexOf(HomeCards.network), d.indexOf(HomeCards.exit) + 1);
+    expect(d.indexOf(HomeCards.network), d.indexOf(HomeCards.otherRoutes) + 1);
     expect(HomeCards.all, isNot(contains('quickActions')));
     expect(HomeCards.sanitize(<String>['quickActions', HomeCards.network]),
         <String>[HomeCards.network]);
@@ -454,10 +454,10 @@ void main() {
     expect(find.textContaining('地区查询失败'), findsOneWidget);
     expect(find.text('未知地区'), findsOneWidget);
     expect(find.textContaining('无法判定'), findsWidgets);
-    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('刷新'), findsOneWidget);
     expect(find.textContaining('ipwho.is：HTTP 429'), findsNothing);
     expect(find.textContaining('freeipapi.com：超时'), findsNothing);
-    await tester.tap(find.text('重试'));
+    await tester.tap(find.text('刷新'));
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
@@ -498,7 +498,8 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
-    await tester.tap(find.byTooltip('刷新网络信息'));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('network-refresh-capsule')));
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
@@ -694,7 +695,7 @@ void main() {
       expect(find.textContaining('地区未查询'), findsNothing);
       // 日本/东京只在 hero + IPv4 行，不借给 IPv6 行。
       expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
-      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('刷新'), findsOneWidget);
     });
 
     testWidgets('无 IPv6 detail 的旧快照仍诚实显示地区未查询', (tester) async {
@@ -737,7 +738,8 @@ void main() {
       expect(find.text('203.0.113.1'), findsOneWidget);
 
       // Same-pool refresh failure keeps the last result, labelled.
-      await tester.tap(find.byTooltip('刷新网络信息'));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-refresh-capsule')));
       await tester.pump();
       await tester.pump();
       expect(find.text('203.0.113.1'), findsOneWidget);

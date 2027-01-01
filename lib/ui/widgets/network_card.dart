@@ -600,17 +600,21 @@ class _NetworkCardState extends State<NetworkCard> {
     final ({String ip, String detail, bool failed}) v6 =
         _familyState(context, exit, snap, selected, ipv6: true);
     final SkyPalette palette = context.palette;
-    final Widget refresh = IconButton(
-      tooltip: context.tr('刷新网络信息'),
-      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+    // The one refresh entry: a capsule at the right end of
+    // the pool-selector row when expanded, and the summary's
+    // primary action when collapsed. Failure retry is the
+    // same action, merged here — no second button in the
+    // footer, none in the title row.
+    final Widget refresh = FilledButton.tonal(
+      key: const ValueKey<String>('network-refresh-capsule'),
       onPressed: _loading ? null : () => _refresh(force: true),
-      icon: _loading
+      child: _loading
           ? const SizedBox(
-              width: 18,
-              height: 18,
+              width: 16,
+              height: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : const Icon(Icons.refresh, size: 20),
+          : Text(context.pick('刷新', 'Refresh')),
     );
     // Expanded density: compact truly tightens section gaps
     // (and the card inset below); content and entries stay.
@@ -619,10 +623,19 @@ class _NetworkCardState extends State<NetworkCard> {
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
-          _poolSelector(context, selected),
-          SizedBox(height: gap),
-        ],
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: widget.connected && widget.pools.isNotEmpty
+                  ? _poolSelector(context, selected)
+                  : const SizedBox.shrink(),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            refresh,
+          ],
+        ),
+        SizedBox(height: gap),
         _hero(context, exit, selected, leak),
         SizedBox(height: gap),
         _exitRow(context,
@@ -660,50 +673,57 @@ class _NetworkCardState extends State<NetworkCard> {
         key: const ValueKey<String>('home-network-card'),
         style: widget.style!,
         title: context.pick('网络出口', 'Network exit'),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            refresh,
-            if (widget.styleButton != null) widget.styleButton!,
-          ],
-        ),
+        trailing: widget.styleButton,
         collapsible: true,
         expanded: !widget.collapsed,
         onExpansionChanged: widget.onExpansionChanged,
         foldKey: const ValueKey<String>('home-network-fold'),
         ignoreFixedHeight: true,
         keepHeaderControlsInline: true,
-        collapsedSummary: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
-            ? HomeCardSummaryTiles(
-                key: const ValueKey<String>('home-network-collapsed-tiles'),
-                items: <(String, String)>[
-                  (
-                    context.pick('地区', 'Region'),
-                    exit != null && exit.hasGeo
-                        ? exit.locationLabelFor(
-                            chinese: !context.l10n.isEnglish)
-                        : context.pick('待测', 'Pending'),
-                  ),
-                  (
-                    'IPv4',
-                    v4.ip.isEmpty ? context.pick('待测', 'Pending') : v4.ip,
-                  ),
-                  (
-                    context.pick('纯净度', 'Purity'),
-                    _report?.score?.toString() ?? context.pick('待测', 'Pending'),
-                  ),
-                  (
-                    context.pick('所选出口', 'Selected exit'),
-                    selected?.name ?? context.pick('实际路线', 'Actual route'),
-                  ),
-                ],
-              )
-            : Text(
-                summary.isEmpty
-                    ? context.pick('出口待测', 'Exit pending')
-                    : summary,
-                style: AppText.of(context).bodySmall(),
-              ),
+        collapsedSummary: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(
+                child: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
+                    ? HomeCardSummaryTiles(
+                        key: const ValueKey<String>(
+                            'home-network-collapsed-tiles'),
+                        items: <(String, String)>[
+                          (
+                            context.pick('地区', 'Region'),
+                            exit != null && exit.hasGeo
+                                ? exit.locationLabelFor(
+                                    chinese: !context.l10n.isEnglish)
+                                : context.pick('待测', 'Pending'),
+                          ),
+                          (
+                            'IPv4',
+                            v4.ip.isEmpty
+                                ? context.pick('待测', 'Pending')
+                                : v4.ip,
+                          ),
+                          (
+                            context.pick('纯净度', 'Purity'),
+                            _report?.score?.toString() ??
+                                context.pick('待测', 'Pending'),
+                          ),
+                          (
+                            context.pick('所选出口', 'Selected exit'),
+                            selected?.name ??
+                                context.pick('实际路线', 'Actual route'),
+                          ),
+                        ],
+                      )
+                    : Text(
+                        summary.isEmpty
+                            ? context.pick('出口待测', 'Exit pending')
+                            : summary,
+                        style: AppText.of(context).bodySmall(),
+                      )),
+            const SizedBox(width: AppSpacing.sm),
+            refresh,
+          ],
+        ),
         contentPadding: homeCardContentPadding(widget.expandedStyle),
         child: body,
       );
@@ -757,7 +777,6 @@ class _NetworkCardState extends State<NetworkCard> {
                       fontSize: AppType.subtitle, fontWeight: FontWeight.w700),
                 ),
               ),
-              refresh,
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -1368,11 +1387,6 @@ class _NetworkCardState extends State<NetworkCard> {
     final (String status, Color color, IconData icon) =
         _statusLine(context, leak);
     final String? freshness = _freshnessLabel(context, snap);
-    final bool showRetry = !_loading &&
-        (snap?.error != null ||
-            leak?.level == LeakBadgeLevel.unknown ||
-            (snap?.exit != null && !snap!.exit!.hasGeo) ||
-            (snap?.ipv6ExitDetail != null && !snap!.ipv6ExitDetail!.hasGeo));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1399,15 +1413,6 @@ class _NetworkCardState extends State<NetworkCard> {
                 ),
               ),
             ],
-            if (showRetry)
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 44),
-                  tapTargetSize: MaterialTapTargetSize.padded,
-                ),
-                onPressed: () => _refresh(force: true),
-                child: Text(context.pick('重试', 'Retry')),
-              ),
           ],
         ),
         if (snap?.error != null && !_loading) ...<Widget>[

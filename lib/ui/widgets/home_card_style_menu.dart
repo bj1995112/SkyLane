@@ -26,6 +26,10 @@ String homeCardCollapsedStyleLabel(
     switch (style) {
       HomeCardCollapsedStyle.line => context.pick('单行摘要', 'One-line summary'),
       HomeCardCollapsedStyle.tiles => context.pick('信息小格', 'Info tiles'),
+      HomeCardCollapsedStyle.connectionE => context.pick('状态主行', 'State first'),
+      HomeCardCollapsedStyle.connectionF => context.pick('节点主行', 'Node first'),
+      HomeCardCollapsedStyle.connectionG =>
+        context.pick('延迟仪表', 'Latency gauge'),
     };
 
 String homeCardExpandedStyleLabel(

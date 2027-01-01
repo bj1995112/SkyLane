@@ -12,6 +12,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/settings_page.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
 import 'package:skylane/ui/widgets/card_style_picker.dart';
 import 'package:skylane/ui/widgets/card_system.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
@@ -120,13 +121,102 @@ void main() {
     );
     // Slot-compact row hides protocol; detailed row shows it.
     expect(find.text('VLESS'), findsOneWidget);
-    expect(find.text('42 ms'), findsNWidgets(2));
+    // Detailed row keeps the bare latency pill; compact row
+    // renders label+value inline （延迟 42 ms).
+    expect(find.text('42 ms'), findsOneWidget);
+    expect(find.textContaining('延迟 42 ms'), findsOneWidget);
     // Node rows collapse by default; chevron expands details
     // (region · city · source) without selecting.
     expect(find.textContaining('日本 · 东京'), findsNothing);
     await tester.tap(find.byKey(const ValueKey<String>('node-expand-n2')));
     await tester.pumpAndSettle();
     expect(find.textContaining('日本 · 东京'), findsOneWidget);
+  });
+
+  test('info-style field matrix per card kind (audit)', () {
+    List<String> fields(CardInfoStyle style, CardKind kind) =>
+        CardInfoField.defaultsFor(style, kind)
+            .map((CardInfoField f) => f.name)
+            .toList();
+    // Node: badge and detailed share fields; the row layout
+    // (chips vs protocol text + latency pill) is the difference,
+    // covered by the widget test below.
+    expect(fields(CardInfoStyle.badge, CardKind.node),
+        fields(CardInfoStyle.detailed, CardKind.node));
+    expect(fields(CardInfoStyle.compact, CardKind.node), <String>['latency']);
+    // Subscription: compact and badge share the traffic field;
+    // bar vs chip layout differs.
+    expect(fields(CardInfoStyle.compact, CardKind.subscription),
+        fields(CardInfoStyle.badge, CardKind.subscription));
+    expect(fields(CardInfoStyle.detailed, CardKind.subscription),
+        <String>['traffic', 'node', 'updatedAt']);
+    // Pool/rule: badge drops the last detailed field and renders
+    // chips instead of rows.
+    expect(fields(CardInfoStyle.badge, CardKind.pool),
+        <String>['status', 'route', 'latency']);
+    expect(fields(CardInfoStyle.detailed, CardKind.pool),
+        <String>['status', 'route', 'latency', 'updatedAt']);
+    expect(fields(CardInfoStyle.badge, CardKind.rule),
+        <String>['status', 'route']);
+    // Appearance-only kinds expose no info fields at all, so the
+    // picker hides the info-style row for them.
+    for (final CardKind kind in <CardKind>[
+      CardKind.home,
+      CardKind.homeConnection,
+      CardKind.strategy,
+      CardKind.strategyScene,
+      CardKind.strategyFlow,
+    ]) {
+      expect(kind.fields, isEmpty, reason: kind.name);
+    }
+  });
+
+  testWidgets('node info layouts really differ per style (badge != detailed)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<void> pumpStyle(CardInfoStyle infoStyle) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: CardStyleScopeProvider(
+            config: CardStyleConfig(
+              global: CardStylePatch(infoStyle: infoStyle),
+            ),
+            library: const CardPresetLibrary(),
+            onPersist: (CardStyleConfig c, CardPresetLibrary l) {},
+            child: Scaffold(
+              body: NodePickerRow(
+                  node: _node('n1'), selected: false, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    // 详细：标准版式，协议纯文字 + 延迟胶囊，无字段芯片。
+    await pumpStyle(CardInfoStyle.detailed);
+    expect(find.byType(CardInfoBadge), findsNothing);
+    expect(find.text('VLESS'), findsOneWidget);
+    expect(find.text('42 ms'), findsOneWidget);
+    // 徽标：字段相同，但协议/延迟变成带标签的芯片。
+    await pumpStyle(CardInfoStyle.badge);
+    expect(find.byType(CardInfoBadge), findsNWidgets(2));
+    expect(find.text('协议 VLESS'), findsOneWidget);
+    expect(find.text('延迟 42 ms'), findsOneWidget);
+    // 简洁：一行文字，只留延迟（协议字段被简洁隐藏）。
+    await pumpStyle(CardInfoStyle.compact);
+    expect(find.byType(CardInfoBadge), findsNothing);
+    expect(find.text('VLESS'), findsNothing);
+    expect(find.textContaining('延迟 42 ms'), findsOneWidget);
+    // 自定义：两列小格，标签在值上方。
+    await pumpStyle(CardInfoStyle.custom);
+    expect(find.byType(CardInfoBadge), findsNothing);
+    expect(find.text('延迟'), findsOneWidget);
+    expect(find.text('42 ms'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('adaptive height: default on, off fixes SkyCard height',
@@ -281,6 +371,258 @@ void main() {
         <String, dynamic>{'appearance': 'mint'});
     expect(persisted.global, CardStyleConfig.factoryGlobal);
     expect(persisted.scopes, isEmpty);
+  });
+
+  testWidgets('rule palette theme save restyles that rule card',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    CardStyleConfig persisted = CardStyleConfig.factory;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) =>
+            CardStyleScopeProvider(
+          config: CardStyleConfig.factory,
+          library: const CardPresetLibrary(),
+          onPersist: (CardStyleConfig c, CardPresetLibrary l) => persisted = c,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: Scaffold(body: StrategyPage(engine: engine, controller: app)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    final String firstName = engine.profile.policies.first.name;
+    final String firstId = engine.profile.policies.first.id;
+    await tester.scrollUntilVisible(find.text(firstName), 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text(firstName));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text(firstName));
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder palette =
+        find.byKey(ValueKey<String>('card-style-entry-policy.$firstId'));
+    expect(palette, findsOneWidget);
+    await tester.ensureVisible(palette);
+    await tester.tap(palette);
+    await tester.pumpAndSettle();
+    final Finder deepSea =
+        find.byKey(const ValueKey<String>('card-appearance-deepSeaNight'));
+    await tester.ensureVisible(deepSea);
+    await tester.tap(deepSea);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('card-editor-save')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CardStylePicker), findsNothing);
+    expect(persisted.slots['policy.$firstId']?.appearance,
+        CardAppearance.deepSeaNight);
+    final List<SkyCard> cards =
+        tester.widgetList<SkyCard>(find.byType(SkyCard)).toList();
+    expect(
+      cards.any(
+          (SkyCard c) => c.style.appearance == CardAppearance.deepSeaNight),
+      isTrue,
+    );
+  });
+
+  testWidgets('picking a theme overrides inherited global custom colours',
+      (WidgetTester tester) async {
+    // Regression: global custom colours merge over the template
+    // at render time, so a slot/scope theme pick that only
+    // stored the appearance saved with no visible change.
+    tester.view.physicalSize = const Size(390, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const Color red = Color(0xFFDC2626);
+    const CardStyleConfig initial = CardStyleConfig(
+      global: CardStylePatch(
+        appearance: CardAppearance.creamGradient,
+        infoStyle: CardInfoStyle.detailed,
+        custom: CardCustomStyle(
+          backgroundColor: red,
+          gradientStart: red,
+          gradientEnd: red,
+          gradientEnabled: true,
+        ),
+      ),
+    );
+    CardStyleConfig persisted = initial;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) =>
+            CardStyleScopeProvider(
+          config: initial,
+          library: const CardPresetLibrary(),
+          onPersist: (CardStyleConfig c, CardPresetLibrary l) => persisted = c,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: const Scaffold(
+          body: CardStyleEntryButton(
+            slotId: 'policy.policy-private',
+            slotLabel: '局域网直连',
+            scope: CardStyleScope.rules,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(
+        const ValueKey<String>('card-style-entry-policy.policy-private')));
+    await tester.pumpAndSettle();
+    // Pick a different theme: deep sea must win over global red.
+    final Finder deepSea =
+        find.byKey(const ValueKey<String>('card-appearance-deepSeaNight'));
+    await tester.ensureVisible(deepSea);
+    await tester.tap(deepSea);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('card-editor-save')));
+    await tester.pump(const Duration(milliseconds: 800));
+    ResolvedCardStyle resolved = persisted.resolve(
+        scope: CardStyleScope.rules, slotId: 'policy.policy-private');
+    expect(resolved.appearance, CardAppearance.deepSeaNight);
+    expect(resolved.visual(SkyPalette.light).gradient?.colors,
+        isNot(contains(red)));
+    expect(resolved.visual(SkyPalette.light).backgroundColor, isNot(red));
+
+    // Picking the inherited appearance itself also resets to
+    // the template instead of keeping the global custom red.
+    await tester.tap(find.byKey(
+        const ValueKey<String>('card-style-entry-policy.policy-private')));
+    await tester.pumpAndSettle();
+    final Finder cream =
+        find.byKey(const ValueKey<String>('card-appearance-creamGradient'));
+    await tester.ensureVisible(cream);
+    await tester.tap(cream);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('card-editor-save')));
+    await tester.pump(const Duration(milliseconds: 800));
+    resolved = persisted.resolve(
+        scope: CardStyleScope.rules, slotId: 'policy.policy-private');
+    expect(resolved.appearance, CardAppearance.creamGradient);
+    expect(resolved.visual(SkyPalette.light).gradient?.colors,
+        isNot(contains(red)));
+  });
+
+  testWidgets('editor save works after the palette entry unmounts',
+      (WidgetTester tester) async {
+    // Same sheet backs every palette entry; the entry may
+    // unmount while the sheet is open (list rebuild/scroll).
+    tester.view.physicalSize = const Size(390, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    CardStyleConfig persisted = CardStyleConfig.factory;
+    bool showEntry = true;
+    late StateSetter setHarnessState;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) =>
+            CardStyleScopeProvider(
+          config: CardStyleConfig.factory,
+          library: const CardPresetLibrary(),
+          onPersist: (CardStyleConfig c, CardPresetLibrary l) => persisted = c,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              setHarnessState = setState;
+              return showEntry
+                  ? const CardStyleEntryButton(
+                      slotId: 'pool.p1',
+                      slotLabel: '香港池',
+                      scope: CardStyleScope.proxy,
+                    )
+                  : const SizedBox.shrink();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester
+        .tap(find.byKey(const ValueKey<String>('card-style-entry-pool.p1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(CardStylePicker), findsOneWidget);
+    setHarnessState(() => showEntry = false);
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder mint =
+        find.byKey(const ValueKey<String>('card-appearance-mint'));
+    await tester.ensureVisible(mint);
+    await tester.tap(mint);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const ValueKey<String>('card-editor-save')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CardStylePicker), findsNothing);
+    expect(persisted.slots['pool.p1']?.appearance, CardAppearance.mint);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('editor save bar is visible and hittable on a short screen',
+      (WidgetTester tester) async {
+    // Regression: on short screens the sticky preview + fixed
+    // controls height pushed the save bar out of the sheet /
+    // under the preview, so 保存 could not be tapped.
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    CardStyleConfig persisted = CardStyleConfig.factory;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) =>
+            CardStyleScopeProvider(
+          config: CardStyleConfig.factory,
+          library: const CardPresetLibrary(),
+          onPersist: (CardStyleConfig c, CardPresetLibrary l) => persisted = c,
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: const Scaffold(
+          body: CardStyleEntryButton(
+            slotId: 'policy.policy-private',
+            slotLabel: '局域网直连',
+            scope: CardStyleScope.rules,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(
+        const ValueKey<String>('card-style-entry-policy.policy-private')));
+    await tester.pumpAndSettle();
+    expect(find.byType(CardStylePicker), findsOneWidget);
+    final Finder save = find.byKey(const ValueKey<String>('card-editor-save'));
+    final Finder preview =
+        find.byKey(const ValueKey<String>('card-preview-sticky'));
+    expect(save, findsOneWidget);
+    final Rect saveRect = tester.getRect(save);
+    final Rect previewRect = tester.getRect(preview);
+    expect(saveRect.bottom, lessThanOrEqualTo(640));
+    expect(saveRect.top, greaterThanOrEqualTo(previewRect.bottom));
+    expect(tester.takeException(), isNull);
+    // Pick a theme inside the scrolling controls, then tap
+    // 保存 directly — no ensureVisible on the save bar itself.
+    final Finder mint =
+        find.byKey(const ValueKey<String>('card-appearance-mint'));
+    await tester.ensureVisible(mint);
+    await tester.pumpAndSettle();
+    await tester.tap(mint);
+    await tester.pump(const Duration(milliseconds: 400));
+    final Rect saveRect2 = tester.getRect(save);
+    expect(saveRect2.bottom, lessThanOrEqualTo(640));
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CardStylePicker), findsNothing);
+    expect(persisted.slots['policy.policy-private']?.appearance,
+        CardAppearance.mint);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('settings: 卡片样式 entry in 显示与省电 + recommended reset',

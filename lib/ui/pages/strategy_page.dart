@@ -17,6 +17,7 @@ import '../../core/ruleset_match.dart';
 import '../../core/ruleset_recommendation.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/app_controller.dart';
+import '../../data/strategy_layout.dart';
 import '../../data/app_store.dart'
     show SubscriptionTemplate, TraceAppHistoryEntry;
 import '../../data/net_diagnostics.dart'
@@ -442,6 +443,32 @@ class _StrategyPageState extends State<StrategyPage> {
               : widget.initialSubPage ?? '总览';
   EngineController get _engine => widget.engine;
   RoutingProfile get _profile => _engine.profile;
+
+  /// Layout/scene-fold persistence: app controller when wired,
+  /// page-local fallback for isolated embeds/tests.
+  StrategyLayout _localLayout = StrategyLayout.tabs;
+  bool _localSceneCollapsed = true;
+  String _strategyTab = '规则表';
+
+  AppController? get _appController =>
+      widget.controller ?? _engine.appController;
+  StrategyLayout get _layout => _appController?.strategyLayout ?? _localLayout;
+  bool get _sceneCollapsed =>
+      _appController?.strategySceneCollapsed ?? _localSceneCollapsed;
+
+  void _setLayout(StrategyLayout layout) {
+    setState(() {
+      _localLayout = layout;
+      _subPage = '总览';
+      if (layout == StrategyLayout.tabs) _strategyTab = '规则表';
+    });
+    _appController?.setStrategyLayout(layout);
+  }
+
+  void _setSceneCollapsed(bool collapsed) {
+    setState(() => _localSceneCollapsed = collapsed);
+    _appController?.setStrategySceneCollapsed(collapsed);
+  }
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _simController =
@@ -1402,6 +1429,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           .copyWith(fontSize: AppType.hero, height: 1.15),
                     ),
                   ),
+                  _strategyLayoutMenu(),
                 ],
               ),
               const SizedBox(height: AppSpacing.md),
@@ -1429,23 +1457,274 @@ class _StrategyPageState extends State<StrategyPage> {
       case '链路追踪':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
-        // Overview: scene card, then the sub-page entries
-        // (traffic-flow chain + pills) up front — they used to
-        // sit below the whole policy list, so reaching 规则集 /
-        // 流分类 / 出口池 meant scrolling past every policy.
-        // The policy list follows, then the simulator entry.
-        return <Widget>[
-          _sceneCard(),
-          if (_engine.activeSceneDirty) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            _customDraftBanner(),
+        return _overviewContent();
+    }
+  }
+
+  Widget _strategyLayoutMenu() {
+    return PopupMenuButton<StrategyLayout>(
+      key: const ValueKey<String>('strategy-layout-menu'),
+      tooltip: context.pick('策略页布局', 'Strategy layout'),
+      initialValue: _layout,
+      onSelected: _setLayout,
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<StrategyLayout>>[
+        for (final StrategyLayout layout in StrategyLayout.values)
+          PopupMenuItem<StrategyLayout>(
+            key: ValueKey<String>('strategy-layout-${layout.name}'),
+            value: layout,
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  switch (layout) {
+                    StrategyLayout.tabs => Icons.tab_outlined,
+                    StrategyLayout.scroll => Icons.view_stream_outlined,
+                    StrategyLayout.grid => Icons.grid_view_outlined,
+                  },
+                  size: 18,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Text(context.pick(layout.label, layout.labelEn)),
+                if (layout == StrategyLayout.tabs) ...<Widget>[
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(context.pick('默认', 'Default'),
+                      style: AppText.of(context).caption()),
+                ],
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(Icons.dashboard_customize_outlined, size: 17),
+            const SizedBox(width: AppSpacing.xs),
+            Text(
+              context.pick(_layout.label, _layout.labelEn),
+              style: AppText.of(context)
+                  .bodySmall(context.palette.textPrimary)
+                  .copyWith(fontWeight: FontWeight.w700),
+            ),
+            const Icon(Icons.arrow_drop_down, size: 18),
           ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _sceneAndDraft() => <Widget>[
+        _sceneCard(),
+        if (_engine.activeSceneDirty) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          _customDraftBanner(),
+        ],
+      ];
+
+  List<Widget> _overviewContent() {
+    switch (_layout) {
+      case StrategyLayout.scroll:
+        return <Widget>[
+          ..._sceneAndDraft(),
           const SizedBox(height: AppSpacing.s20),
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.xl),
           _policyCardStream(),
         ];
+      case StrategyLayout.grid:
+        return <Widget>[
+          ..._sceneAndDraft(),
+          const SizedBox(height: AppSpacing.s20),
+          _strategyEntryGrid(),
+          const SizedBox(height: AppSpacing.xl),
+          _policyCardStream(),
+        ];
+      case StrategyLayout.tabs:
+        return <Widget>[
+          ..._sceneAndDraft(),
+          const SizedBox(height: AppSpacing.s20),
+          _strategyTabs(),
+          const SizedBox(height: AppSpacing.lg),
+          ..._strategyTabContent(),
+        ];
     }
+  }
+
+  Widget _strategyTabs() {
+    final List<(String, String)> tabs = <(String, String)>[
+      (
+        '规则表',
+        '${_profile.policies.where((p) => p.enabled).length}/${_profile.policies.length}'
+      ),
+      ('出口池', '${_profile.pools.length}'),
+      ('规则集', '${_ruleSets.length}'),
+      ('命中分析', _hitSummaryLabel()),
+    ];
+    final ResolvedCardStyle? style =
+        _cardStyle(CardStyleScope.strategy, 'strategy.flow');
+    final Widget row = Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.sm,
+      children: <Widget>[
+        for (final (String label, String sub) in tabs)
+          ChoiceChip(
+            key: ValueKey<String>('strategy-tab-$label'),
+            label: Text('${context.tr(label)} · $sub'),
+            selected: _strategyTab == label,
+            onSelected: (_) => setState(() => _strategyTab = label),
+            showCheckmark: false,
+          ),
+      ],
+    );
+    if (style == null) return _plainCard(child: row);
+    return SkyCard(
+      style: style,
+      ignoreFixedHeight: true,
+      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: row,
+    );
+  }
+
+  List<Widget> _strategyTabContent() {
+    switch (_strategyTab) {
+      case '出口池':
+        return <Widget>[_poolsCard()];
+      case '规则集':
+        return <Widget>[_ruleSetsCard()];
+      case '命中分析':
+        return <Widget>[_hitsCard()];
+      default:
+        // Rule-table tab keeps the traffic-flow summary above
+        // the unchanged rule table.
+        return <Widget>[
+          _trafficFlowCard(),
+          const SizedBox(height: AppSpacing.xl),
+          _policyCardStream(),
+        ];
+    }
+  }
+
+  Widget _strategyEntryGrid() {
+    final int enabledPolicies =
+        _profile.policies.where((p) => p.enabled).length;
+    final List<(String, String, IconData, Color, VoidCallback?)> entries =
+        <(String, String, IconData, Color, VoidCallback?)>[
+      (
+        '规则表',
+        context.pick('启用 $enabledPolicies/${_profile.policies.length} 条',
+            '$enabledPolicies/${_profile.policies.length} enabled'),
+        Icons.account_tree_outlined,
+        AppColors.catIndigo,
+        null,
+      ),
+      (
+        '出口池',
+        context.pick(
+            '${_profile.pools.length} 个池', '${_profile.pools.length} pools'),
+        Icons.group_work_outlined,
+        AppColors.catGreen,
+        () => _goTo('出口池'),
+      ),
+      (
+        '规则集',
+        context.pick('${_ruleSets.length} 套', '${_ruleSets.length} sets'),
+        Icons.library_books_outlined,
+        AppColors.catCyan,
+        () => _goTo('规则集'),
+      ),
+      (
+        '命中分析',
+        _hitSummaryLabel(),
+        Icons.bar_chart_outlined,
+        AppColors.catAmber,
+        () => _goTo('命中分析'),
+      ),
+    ];
+    final ResolvedCardStyle? style =
+        _cardStyle(CardStyleScope.strategy, 'strategy.flow');
+    final Widget grid = LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool oneColumn = constraints.maxWidth < 300 ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.6;
+        final double tileWidth = oneColumn
+            ? constraints.maxWidth
+            : (constraints.maxWidth - AppSpacing.md) / 2;
+        return Wrap(
+          spacing: AppSpacing.md,
+          runSpacing: AppSpacing.md,
+          children: <Widget>[
+            for (final (
+                  String label,
+                  String sub,
+                  IconData icon,
+                  Color color,
+                  VoidCallback? onTap
+                ) in entries)
+              SizedBox(
+                width: tileWidth,
+                child: Material(
+                  color: context.palette.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  child: InkWell(
+                    key: ValueKey<String>('strategy-grid-$label'),
+                    onTap: onTap,
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 96),
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.lg),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          _iconTile(icon, color),
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            context.tr(label),
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(sub, style: AppText.of(context).bodySmall()),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    final Widget content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _cardHeader(context.tr('流量走向'),
+            trailing: Text(
+              context.tr('自上而下 · 首中即停'),
+              style: AppText.of(context).caption(),
+            )),
+        const SizedBox(height: AppSpacing.md),
+        grid,
+      ],
+    );
+    if (style == null) return _plainCard(child: content);
+    return SkyCard(
+      style: style,
+      ignoreFixedHeight: true,
+      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: content,
+    );
   }
 
   /// Sub-page header, observation-aligned: blue text back link on the
@@ -1728,8 +2007,11 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// v2 top: one gradient scene card. Name first, three stats,
-  /// switch action — no explanatory copy competing with the list.
+  /// Slim scene strip: folded by default to scene name, key
+  /// counts and 切换场景； expanding reveals description, QUIC,
+  /// stats and copy/update/rename. Appearance follows the
+  /// strategy theme scope (slot strategy.scene); without a card
+  /// style provider it keeps the primary-gradient strip.
   Widget _sceneCard() {
     final List<FlowPolicy> enabled =
         _profile.policies.where((p) => p.enabled).toList();
@@ -1739,35 +2021,222 @@ class _StrategyPageState extends State<StrategyPage> {
     final int direct = countOf(<FlowActionType>{FlowActionType.direct});
     final int block =
         countOf(<FlowActionType>{FlowActionType.block, FlowActionType.reject});
-    final double textScale = MediaQuery.textScalerOf(context).scale(1);
+    final bool collapsed = _sceneCollapsed;
+    final bool sceneDirty = _engine.activeSceneDirty;
+    final bool isUserScene = _engine.activeIsUserScene;
+    final (String fallbackZh, String fallbackEn) =
+        strategyFallbackLabels(_profile, nodes: _engine.nodes);
+    final String fallback = context.pick(fallbackZh, fallbackEn);
+    final ResolvedCardStyle? style =
+        _cardStyle(CardStyleScope.strategy, 'strategy.scene');
+    final bool themed = style != null;
+    final Color fg =
+        themed ? style.visual(context.palette).titleColor : AppColors.white;
+    final Color muted = themed
+        ? style.visual(context.palette).subtitleColor
+        : AppColors.white.withValues(alpha: 0.78);
+
+    Widget capsule(String label, VoidCallback onTap, {bool primary = false}) {
+      return Material(
+        color: primary
+            ? (themed ? context.palette.primarySolid : AppColors.white)
+            : (themed
+                ? context.palette.surfaceElevated
+                : AppColors.white.withValues(alpha: 0.16)),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: primary
+                    ? (themed
+                        ? context.palette.onPrimary
+                        : context.palette.primarySolid)
+                    : fg,
+                fontSize: AppType.body,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     Widget stat(String value, String label) => Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                value,
-                style: const TextStyle(
-                  color: AppColors.white,
-                  fontSize: AppType.bodyLarge,
-                  fontWeight: FontWeight.w700,
-                  height: 1.1,
-                ),
-              ),
+              Text(value,
+                  style: TextStyle(
+                      color: fg,
+                      fontSize: AppType.bodyLarge,
+                      fontWeight: FontWeight.w700,
+                      height: 1.1)),
               const SizedBox(height: AppSpacing.xxs),
-              Text(
-                label,
-                style: TextStyle(
-                  color: AppColors.white.withValues(alpha: 0.72),
-                  fontSize: AppType.label,
-                ),
-              ),
+              Text(label,
+                  style: TextStyle(color: muted, fontSize: AppType.label)),
             ],
           ),
         );
+
+    final Widget content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        context.pick('当前场景', 'Current scene'),
+                        style: TextStyle(
+                          color: muted,
+                          fontSize: AppType.labelLarge,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      if (!collapsed)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.s9,
+                              vertical: AppSpacing.xs),
+                          decoration: BoxDecoration(
+                            color: themed
+                                ? context.palette.surfaceElevated
+                                : AppColors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          child: Text(
+                            context.pick(
+                                'QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
+                                'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
+                            style: TextStyle(
+                                color: fg,
+                                fontSize: AppType.label,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    _profile.name,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: AppType.section,
+                      fontWeight: FontWeight.w800,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    context.pick(
+                      '启用 ${enabled.length}/${_profile.policies.length} · 兜底$fallback · QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
+                      '${enabled.length}/${_profile.policies.length} enabled · Fallback: $fallback · QUIC block ${_profile.blockQuic ? 'on' : 'off'}',
+                    ),
+                    style:
+                        TextStyle(color: muted, fontSize: AppType.labelLarge),
+                  ),
+                ],
+              ),
+            ),
+            if (themed)
+              CardStyleEntryButton(
+                slotId: 'strategy.scene',
+                slotLabel: context.pick('策略场景条', 'Strategy Scene Strip'),
+                scope: CardStyleScope.strategy,
+                compact: true,
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            capsule(context.tr('切换场景'), _showTemplates, primary: true),
+            capsule(
+              collapsed
+                  ? context.pick('展开', 'Expand')
+                  : context.pick('收起', 'Collapse'),
+              () => _setSceneCollapsed(!collapsed),
+            ),
+            if (!(isUserScene && !sceneDirty))
+              capsule(
+                sceneDirty
+                    ? context.pick('更新此模板', 'Update this template')
+                    : context.pick('复制为规则模板', 'Copy to Rule Templates'),
+                sceneDirty ? _updateActiveScene : _copyCurrentAndEdit,
+              ),
+            if (isUserScene)
+              capsule(context.pick('重命名', 'Rename'),
+                  () => _renameUserScene(_engine.activeUserScene!)),
+          ],
+        ),
+        if (!collapsed) ...<Widget>[
+          if (_profile.description.isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              _profile.description,
+              style: TextStyle(
+                  color: muted, fontSize: AppType.bodyCompact, height: 1.35),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          Container(
+            height: 1,
+            color: themed
+                ? context.palette.border
+                : AppColors.white.withValues(alpha: 0.22),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              stat('${enabled.length}/${_profile.policies.length}',
+                  context.pick('启用策略', 'Enabled')),
+              const SizedBox(width: AppSpacing.sm),
+              stat(fallback, context.pick('兜底去向', 'Fallback')),
+              const SizedBox(width: AppSpacing.sm),
+              stat('$proxy · $direct · $block',
+                  context.pick('代理 · 直连 · 拦截', 'Proxy · Direct · Reject')),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (style != null) {
+      return SkyCard(
+        key: const ValueKey<String>('strategy-scene-strip'),
+        style: style,
+        ignoreFixedHeight: true,
+        contentPadding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.md),
+        child: content,
+      );
+    }
     return Container(
+      key: const ValueKey<String>('strategy-scene-strip'),
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(
-          AppSpacing.s20, AppSpacing.s18, AppSpacing.s20, AppSpacing.s18),
+          AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.md),
       decoration: BoxDecoration(
         gradient: context.palette.primaryGradient,
         borderRadius: BorderRadius.circular(AppRadius.xxl),
@@ -1779,221 +2248,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          // Wrap, not Row+ellipsis: at 2x text / English the
-          // label and the QUIC badge each get their own line
-          // instead of squeezing each other into unreadable stubs.
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(
-                context.pick('当前场景', 'Current scene'),
-                style: TextStyle(
-                  color: AppColors.white.withValues(alpha: 0.78),
-                  fontSize: AppType.labelLarge,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.2,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: AppColors.white.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-                child: Text(
-                  context.pick('QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
-                      'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
-                  style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: AppType.label,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.s6),
-          // Name + switch action: side by side only while both
-          // fit; narrow width or large text stacks the action
-          // under the name (EN "Switch scene" at 2x overflowed
-          // the row and crushed the scene name).
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final bool stacked =
-                  textScale > 1.25 || constraints.maxWidth < 260;
-              // Scene name wraps in full in both layouts; a
-              // long user scene name is not ellipsized beside
-              // the switch action.
-              final Widget name = Text(
-                _profile.name,
-                style: const TextStyle(
-                  color: AppColors.white,
-                  fontSize: AppType.hero,
-                  fontWeight: FontWeight.w800,
-                  height: 1.1,
-                ),
-              );
-              final Widget action = Material(
-                color: AppColors.white,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: InkWell(
-                  onTap: _showTemplates,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-                    child: Text(
-                      context.tr('切换场景'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: context.palette.primarySolid,
-                        fontSize: AppType.body,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-              // One context action: built-in/imported profiles
-              // copy into Rule Templates; a dirty user template updates;
-              // a clean user scene shows no save button at all.
-              final bool sceneDirty = _engine.activeSceneDirty;
-              final bool isUserScene = _engine.activeIsUserScene;
-              final Widget? saveAction = (isUserScene && !sceneDirty)
-                  ? null
-                  : Material(
-                      color: AppColors.white.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      child: InkWell(
-                        onTap: sceneDirty
-                            ? _updateActiveScene
-                            : _copyCurrentAndEdit,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                        child: Container(
-                          constraints: const BoxConstraints(minHeight: 44),
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.lg,
-                              vertical: AppSpacing.sm),
-                          child: Text(
-                            sceneDirty
-                                ? context.pick('更新此模板', 'Update this template')
-                                : context.pick(
-                                    '复制为规则模板', 'Copy to Rule Templates'),
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: AppColors.white,
-                              fontSize: AppType.body,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-              final Widget? renameAction = !isUserScene
-                  ? null
-                  : Material(
-                      color: AppColors.white.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      child: InkWell(
-                        onTap: () => _renameUserScene(_engine.activeUserScene!),
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                        child: Container(
-                          constraints: const BoxConstraints(minHeight: 44),
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.lg,
-                              vertical: AppSpacing.sm),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              const Icon(Icons.edit_outlined,
-                                  size: 16, color: AppColors.white),
-                              const SizedBox(width: AppSpacing.xs),
-                              Text(
-                                context.pick('重命名', 'Rename'),
-                                style: const TextStyle(
-                                  color: AppColors.white,
-                                  fontSize: AppType.body,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-              final Widget actions = Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                children: <Widget>[
-                  action,
-                  if (saveAction != null) saveAction,
-                  if (renameAction != null) renameAction,
-                ],
-              );
-              if (stacked) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    name,
-                    const SizedBox(height: AppSpacing.sm),
-                    actions,
-                  ],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  name,
-                  const SizedBox(height: AppSpacing.sm),
-                  actions,
-                ],
-              );
-            },
-          ),
-          if (_profile.description.isNotEmpty) ...<Widget>[
-            const SizedBox(height: AppSpacing.s6),
-            Text(
-              _profile.description,
-              style: TextStyle(
-                color: AppColors.white.withValues(alpha: 0.82),
-                fontSize: AppType.bodyCompact,
-                height: 1.35,
-              ),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.lg),
-          Container(
-            height: 1,
-            color: AppColors.white.withValues(alpha: 0.22),
-          ),
-          const SizedBox(height: AppSpacing.s14),
-          Row(
-            children: <Widget>[
-              stat('${enabled.length}/${_profile.policies.length}',
-                  context.pick('启用策略', 'Enabled')),
-              const SizedBox(width: AppSpacing.sm),
-              stat(() {
-                final (String zh, String en) =
-                    strategyFallbackLabels(_profile, nodes: _engine.nodes);
-                return context.pick(zh, en);
-              }(), context.pick('兜底去向', 'Fallback')),
-              const SizedBox(width: AppSpacing.sm),
-              stat('$proxy · $direct · $block',
-                  context.pick('代理 · 直连 · 拦截', 'Proxy · Direct · Reject')),
-            ],
-          ),
-        ],
-      ),
+      child: content,
     );
   }
 
@@ -2056,74 +2311,95 @@ class _StrategyPageState extends State<StrategyPage> {
         Icons.bar_chart_outlined,
       ),
     ];
-    return _plainCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _cardHeader(context.tr('流量走向'),
-              trailing: Text(
-                context.tr('自上而下 · 首中即停'),
-                style: AppText.of(context).caption(),
-              )),
-          const SizedBox(height: AppSpacing.lg),
-          for (int i = 0; i < stages.length; i++) ...<Widget>[
-            _flowStage(stages[i], last: i == stages.length - 1),
+    final ResolvedCardStyle? flowStyle =
+        _cardStyle(CardStyleScope.strategy, 'strategy.flow');
+    final Widget flowContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(
+              child: _cardHeader(context.tr('流量走向'),
+                  trailing: Text(
+                    context.tr('自上而下 · 首中即停'),
+                    style: AppText.of(context).caption(),
+                  )),
+            ),
+            if (flowStyle != null)
+              CardStyleEntryButton(
+                slotId: 'strategy.flow',
+                slotLabel: context.pick('策略流量走向卡', 'Strategy Flow Card'),
+                scope: CardStyleScope.strategy,
+                compact: true,
+              ),
           ],
-          const SizedBox(height: AppSpacing.s14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final (String label, String sub, IconData icon) in pills)
-                Material(
-                  color: context.palette.surfaceElevated,
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        for (int i = 0; i < stages.length; i++) ...<Widget>[
+          _flowStage(stages[i], last: i == stages.length - 1),
+        ],
+        const SizedBox(height: AppSpacing.s14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final (String label, String sub, IconData icon) in pills)
+              Material(
+                color: context.palette.surfaceElevated,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: InkWell(
+                  onTap: () => _goTo(label),
                   borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: InkWell(
-                    onTap: () => _goTo(label),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 44),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                        border: Border.all(color: context.palette.border),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(icon,
-                              size: 15, color: context.palette.primarySolid),
-                          const SizedBox(width: AppSpacing.s6),
-                          // Label + count/status wrap at normal
-                          // size inside the pill instead of
-                          // ellipsizing (hit summary is long).
-                          Flexible(
-                            child: Text(
-                              context.tr(label),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(icon,
+                            size: 15, color: context.palette.primarySolid),
+                        const SizedBox(width: AppSpacing.s6),
+                        // Label + count/status wrap at normal
+                        // size inside the pill instead of
+                        // ellipsizing (hit summary is long).
+                        Flexible(
+                          child: Text(
+                            context.tr(label),
+                            style: AppText.of(context)
+                                .bodySmall(context.palette.textPrimary)
+                                .copyWith(
+                                    fontSize: AppType.labelLarge,
+                                    fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.s5),
+                        Flexible(
+                          child: Text(sub,
                               style: AppText.of(context)
-                                  .bodySmall(context.palette.textPrimary)
-                                  .copyWith(
-                                      fontSize: AppType.labelLarge,
-                                      fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.s5),
-                          Flexible(
-                            child: Text(sub,
-                                style: AppText.of(context)
-                                    .caption()
-                                    .copyWith(fontSize: AppType.label)),
-                          ),
-                        ],
-                      ),
+                                  .caption()
+                                  .copyWith(fontSize: AppType.label)),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-            ],
-          ),
-        ],
-      ),
+              ),
+          ],
+        ),
+      ],
+    );
+    if (flowStyle == null) return _plainCard(child: flowContent);
+    return SkyCard(
+      style: flowStyle,
+      ignoreFixedHeight: true,
+      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: flowContent,
     );
   }
 

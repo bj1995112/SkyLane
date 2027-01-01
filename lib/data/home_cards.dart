@@ -28,8 +28,12 @@ abstract final class HomeCards {
   // 'scenario' deleted, 'todayTraffic' merged into
   // [trafficSession], 'latency' merged into [exit].
 
-  /// Network exit: selected pool + IPv4 / IPv6 exit & region.
+  /// Other routes: every non-default pool / rule-pinned /
+  /// direct route, as its own home card below the default
+  /// exit card (hidden when it has no content).
   static const String otherRoutes = 'otherRoutes';
+
+  /// Network exit: selected pool + IPv4 / IPv6 exit & region.
   static const String network = 'network';
 
   /// Per-card theme slot id (single-card card-style override,
@@ -41,6 +45,7 @@ abstract final class HomeCards {
         connection => 'home.connection',
         trafficSession => 'home.traffic',
         exit => 'home.exit',
+        otherRoutes => 'home.otherRoutes',
         network => 'home.network',
         _ => 'home.$cardId',
       };
@@ -50,14 +55,18 @@ abstract final class HomeCards {
     connection,
     exit,
     trafficSession,
-    otherRoutes, network,
+    otherRoutes,
+    network,
   ];
 
-  /// Default home layout (the pre-customisation borrowed form).
+  /// Default home layout: connection, traffic, default exit,
+  /// other routes (below exit, above network; hidden while
+  /// empty), network.
   static const List<String> defaults = <String>[
     connection,
     trafficSession,
     exit,
+    otherRoutes,
     network,
   ];
 
@@ -84,9 +93,13 @@ abstract final class HomeCards {
 
 /// Folded-summary layout shared by every home card except
 /// traffic (which keeps its four dedicated styles): [line] is
-/// the one-line summary, [tiles] shows the same real values as
-/// labelled info tiles. Unknown persisted names fall back to
-/// [line] (the pre-existing rendering).
+/// the wrapping summary, [tiles] shows the same real values
+/// as labelled info tiles. The connection card instead uses
+/// its three dedicated styles — [connectionE] 状态主行
+/// (default), [connectionF] 节点主行, [connectionG] 延迟仪表
+/// — replacing the generic options there; a stored generic
+/// choice migrates to [connectionE]. Unknown persisted names
+/// fall back to [line].
 enum HomeCardCollapsedStyle {
   line,
   tiles,
@@ -94,8 +107,16 @@ enum HomeCardCollapsedStyle {
   connectionF,
   connectionG;
 
-  static HomeCardCollapsedStyle fromName(Object? name) =>
-      switch (name) { 'tiles' => tiles, 'connectionE' => connectionE, 'connectionF' => connectionF, 'connectionG' => connectionG, _ => line };
+  static HomeCardCollapsedStyle fromName(Object? name) => switch (name) {
+        'tiles' => tiles,
+        'connectionE' => connectionE,
+        'connectionF' => connectionF,
+        'connectionG' => connectionG,
+        _ => line,
+      };
+
+  bool get isConnectionStyle =>
+      this == connectionE || this == connectionF || this == connectionG;
 }
 
 /// Expanded density shared by every home card: [standard] is

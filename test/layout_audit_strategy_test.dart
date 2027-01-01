@@ -88,6 +88,8 @@ void main() {
     // The expanded card has a single 编辑规则 button (no
     // separate 编辑条件） keeping a 44px target; cards are
     // collapsed to one line of 走向 by default.
+    await tester.ensureVisible(title);
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(title);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('编辑条件'), findsNothing);

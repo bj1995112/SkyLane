@@ -43,6 +43,7 @@ void main() {
       'connection',
       'exit',
       'trafficSession',
+      'otherRoutes',
       'network',
     ]);
   });

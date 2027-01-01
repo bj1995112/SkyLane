@@ -151,6 +151,22 @@ void main() {
     engine.setProfile(engine.profile.copyWith(
       pools: pools,
       finalPoolId: finalPoolId,
+      // Every pool is referenced by a rule: an unreferenced
+      // shared pool is 未被使用 residue and is not probed.
+      policies: <FlowPolicy>[
+        for (final ExitPool pool in pools)
+          FlowPolicy(
+            id: 'rule-${pool.id}',
+            name: 'rule-${pool.id}',
+            flowClass: FlowClass(
+              id: 'c-${pool.id}',
+              name: 'c-${pool.id}',
+              domainSuffixes: <String>['${pool.id}.example'],
+            ),
+            poolId: pool.id,
+            sharedExit: true,
+          ),
+      ],
     ));
     expect(await engine.connect(), isTrue);
     engine.debugIngestKernelEvent(
@@ -623,8 +639,7 @@ void main() {
       await waitFor(() => tagCount('PoolB') == 1, 'pool-b own probe');
       reportFresh(engine, 'PoolB', <String>['hk1', 'hk2']);
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(engine.debugRunProbeSchedulerTick(), isEmpty,
-          reason: '网址不同各自落账');
+      expect(engine.debugRunProbeSchedulerTick(), isEmpty, reason: '网址不同各自落账');
     });
 
     test('changing global probe URL invalidates referenced results', () async {

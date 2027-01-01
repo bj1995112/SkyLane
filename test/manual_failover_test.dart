@@ -503,6 +503,7 @@ void main() {
         ),
       );
       controller.setHomeCards(<String>[HomeCards.exit]);
+      controller.setHomeExitCollapsed(false);
       final EngineController engine = EngineController(app: controller);
       addTearDown(engine.dispose);
       engine.setNodes(nodes);

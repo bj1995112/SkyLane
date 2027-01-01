@@ -169,13 +169,12 @@ void main() {
     expect(policyOf(engine, 'b').sharedExit, isTrue);
   });
 
-  test('每条规则可逐条剥离：各得独立克隆，原池仍在且不变', () {
+  test('每条规则可逐条剥离：各得独立克隆，最后一条剥离后原池自动删除', () {
     final EngineController engine = engineFor(_profile(<FlowPolicy>[
       _rule('a'),
       _rule('b'),
       _rule('c'),
     ]));
-    final String sharedBefore = sharedJson(engine);
 
     for (final String id in <String>['a', 'b', 'c']) {
       expect(engine.detachPolicyFromSharedPool(id), isTrue, reason: id);
@@ -195,8 +194,9 @@ void main() {
         isTrue,
       );
     }
-    expect(sharedJson(engine), sharedBefore);
-    expect(engine.profile.poolById('pool-shared')!.isDedicatedPool, isFalse);
+    // Last referencing rule peeled: original shared pool is
+    // auto-deleted, no 共用·0条 residue.
+    expect(engine.profile.poolById('pool-shared'), isNull);
     expect(engine.profile.policiesUsingPool('pool-shared'), isEmpty);
   });
 

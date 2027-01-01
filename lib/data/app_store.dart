@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/models.dart';
 import '../ui/widgets/card_style.dart';
 import 'home_cards.dart';
+import 'strategy_layout.dart';
 import 'net_diagnostics.dart';
 
 /// One persisted automation rule (Wi-Fi SSID, time-of-day window or
@@ -914,7 +915,7 @@ class AppSettings {
   /// the engine wiring in engine_controller).
   final List<AutomationHistoryEntry> automationHistory;
 
-  /// 卡片样式：全局默认 + 规则/代理/订阅三处覆盖 + 单卡
+  /// 卡片样式：全局默认 + 首页/策略/规则/代理/订阅覆盖 + 单卡
   /// （slot）覆盖，见 card_style.dart。推荐值即出厂默认
   /// （奶油渐变 + 详细、无覆盖）；恢复推荐只重置配置，
   /// 不删用户保存的 [cardPresetLibrary] 我的样式。
@@ -1938,9 +1939,11 @@ class StoredState {
     this.homeCards,
     this.homeOtherRoutesCollapsed = true,
     this.homeTrafficCollapsed = true,
-    this.homeConnectionCollapsed = false,
-    this.homeExitCollapsed = false,
-    this.homeNetworkCollapsed = false,
+    this.homeConnectionCollapsed = true,
+    this.homeExitCollapsed = true,
+    this.homeNetworkCollapsed = true,
+    this.strategyLayout = StrategyLayout.tabs,
+    this.strategySceneCollapsed = true,
     this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
     Map<String, String>? homeCardCollapsedStyles,
     Map<String, String>? homeCardExpandedStyles,
@@ -2062,6 +2065,14 @@ class StoredState {
   bool homeConnectionCollapsed;
   bool homeExitCollapsed;
   bool homeNetworkCollapsed;
+
+  /// 策略页总览布局（A 页签默认 / B 滚动 / C 宫格），在策略页
+  /// 标题行选择并持久记住；恢复推荐回到 A 页签。
+  StrategyLayout strategyLayout;
+
+  /// 策略页场景条是否折叠（默认折叠成瘦身条，展开后记住）。
+  /// 折叠状态本身不是样式，恢复推荐不动它。
+  bool strategySceneCollapsed;
 
   /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
   HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
@@ -2240,7 +2251,10 @@ class StoredState {
         'homeTrafficCollapsed': homeTrafficCollapsed,
         'homeConnectionCollapsed': homeConnectionCollapsed,
         'homeExitCollapsed': homeExitCollapsed,
-        if (homeNetworkCollapsed) 'homeNetworkCollapsed': true,
+        'homeNetworkCollapsed': homeNetworkCollapsed,
+        if (strategyLayout != StrategyLayout.tabs)
+          'strategyLayout': strategyLayout.name,
+        'strategySceneCollapsed': strategySceneCollapsed,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
         if (homeCardCollapsedStyles.isNotEmpty)
@@ -2333,7 +2347,9 @@ class StoredState {
       homeTrafficCollapsed: json['homeTrafficCollapsed'] != false,
       homeConnectionCollapsed: json['homeConnectionCollapsed'] != false,
       homeExitCollapsed: json['homeExitCollapsed'] != false,
-      homeNetworkCollapsed: json['homeNetworkCollapsed'] == true,
+      homeNetworkCollapsed: json['homeNetworkCollapsed'] != false,
+      strategyLayout: StrategyLayout.fromName(json['strategyLayout']),
+      strategySceneCollapsed: json['strategySceneCollapsed'] != false,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
       homeCardCollapsedStyles: asStringMap(json['homeCardCollapsedStyles']),
@@ -3030,6 +3046,8 @@ List<String> _damagedStoredStateSections(
   section('userScenarios',
       (Object? v) => isListOfMaps(v) && (v as List).every(profileOk));
   section('homeCards', isListOfStrings, nullable: true);
+  section('strategyLayout', (Object? v) => v is String);
+  section('strategySceneCollapsed', (Object? v) => v is bool);
   section(
     'customImportTemplates',
     (Object? v) => listEntriesOk(
@@ -3365,6 +3383,8 @@ class AppStore {
     'metaBySubscriptionId': '订阅状态',
     'scopeBySubscriptionId': '导入方式记录',
     'homeCards': '首页卡片',
+    'strategyLayout': '策略页布局',
+    'strategySceneCollapsed': '策略场景条折叠',
     'subscriptionOrder': '订阅排序',
     'poolSortModes': '池排序方式',
     'poolLastAutoSelectors': '池选择器记录',
@@ -3411,6 +3431,8 @@ class AppStore {
       'metaBySubscriptionId',
       'scopeBySubscriptionId',
       'homeCards',
+      'strategyLayout',
+      'strategySceneCollapsed',
       'subscriptionOrder',
       'poolSortModes',
       'poolLastAutoSelectors',

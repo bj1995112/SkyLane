@@ -672,6 +672,20 @@ extension CardStyleContext on BuildContext {
 
   void setCardPresetLibrary(CardPresetLibrary library) =>
       _cardStyleScope?.setLibrary(library);
+
+  /// Provider setters captured for later callbacks (editor
+  /// sheet save): the entry button that opened the sheet may
+  /// unmount while the sheet is open (list rebuild / scroll),
+  /// and looking the provider up through its stale context
+  /// then would make 保存 silently do nothing. Capturing the
+  /// setter functions at open time keeps save working for
+  /// every palette entry (rule / pool / node / subscription /
+  /// home / strategy blocks all share the one sheet).
+  ValueChanged<CardStyleConfig>? get cardStyleConfigSetter =>
+      getInheritedWidgetOfExactType<_CardStyleScope>()?.setConfig;
+
+  ValueChanged<CardPresetLibrary>? get cardPresetLibrarySetter =>
+      getInheritedWidgetOfExactType<_CardStyleScope>()?.setLibrary;
 }
 
 /// One information value a card can show. [field] decides whether
@@ -1549,22 +1563,22 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
               children: <Widget>[
                 if (!(widget.keepHeaderControlsInline &&
                     MediaQuery.textScalerOf(context).scale(1) > 1.3))
-                Flexible(
-                  child: Text(
-                    _isExpanded
-                        ? context.pick('收起', 'Collapse')
-                        : context.pick('展开', 'Expand'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AppFonts.ui,
-                      fontFamilyFallback: AppFonts.uiFallback,
-                      fontSize: AppType.caption * spec.fontScale,
-                      fontWeight: FontWeight.w700,
-                      color: spec.subtitleColor,
+                  Flexible(
+                    child: Text(
+                      _isExpanded
+                          ? context.pick('收起', 'Collapse')
+                          : context.pick('展开', 'Expand'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.ui,
+                        fontFamilyFallback: AppFonts.uiFallback,
+                        fontSize: AppType.caption * spec.fontScale,
+                        fontWeight: FontWeight.w700,
+                        color: spec.subtitleColor,
+                      ),
                     ),
                   ),
-                ),
                 AnimatedRotation(
                   turns: _isExpanded ? 0.5 : 0,
                   duration: AppMotion.effective(context, AppMotion.quick),

@@ -15,6 +15,7 @@ import '../core/ruleset_updater.dart' show sanitizeImportedRulesetRef;
 import 'app_store.dart';
 import 'exit_probe_cache.dart' show ExitProbeRetention;
 import 'home_cards.dart';
+import 'strategy_layout.dart';
 import 'node_probe.dart';
 import 'subscription_diff.dart';
 import 'subscription_service.dart';
@@ -349,7 +350,7 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// 首页连接 / 默认出口 / 网络出口卡折叠（默认展开，持久记住）。
+  /// 首页连接 / 默认出口 / 网络出口卡折叠（默认折叠，持久记住）。
   bool get homeConnectionCollapsed => _state.homeConnectionCollapsed;
   void setHomeConnectionCollapsed(bool collapsed) {
     if (_state.homeConnectionCollapsed == collapsed) return;
@@ -382,14 +383,24 @@ class AppController extends ChangeNotifier {
   }
 
   /// 首页每卡折叠摘要样式（流量卡除外，它有四种专用样式）。
-  /// 缺省单行摘要；选择后持久记住。
-  HomeCardCollapsedStyle homeCardCollapsedStyle(String cardId) =>
-      HomeCardCollapsedStyle.fromName(_state.homeCardCollapsedStyles[cardId]);
+  /// 缺省单行摘要，连接卡缺省 E 状态主行（旧通用选择迁移
+  /// 为 E）；选择后持久记住。
+  HomeCardCollapsedStyle homeCardCollapsedStyle(String cardId) {
+    final HomeCardCollapsedStyle stored =
+        HomeCardCollapsedStyle.fromName(_state.homeCardCollapsedStyles[cardId]);
+    if (cardId == HomeCards.connection && !stored.isConnectionStyle) {
+      return HomeCardCollapsedStyle.connectionE;
+    }
+    return stored;
+  }
 
   void setHomeCardCollapsedStyle(String cardId, HomeCardCollapsedStyle style) {
     if (!HomeCards.all.contains(cardId)) return;
     if (homeCardCollapsedStyle(cardId) == style) return;
-    if (style == HomeCardCollapsedStyle.line) {
+    final HomeCardCollapsedStyle fallback = cardId == HomeCards.connection
+        ? HomeCardCollapsedStyle.connectionE
+        : HomeCardCollapsedStyle.line;
+    if (style == fallback) {
       _state.homeCardCollapsedStyles.remove(cardId);
     } else {
       _state.homeCardCollapsedStyles[cardId] = style.name;
@@ -397,7 +408,7 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// 首页每卡展开密度（四卡共用）。缺省标准；选择后持久记住。
+  /// 首页每卡展开密度（五卡共用）。缺省标准；选择后持久记住。
   HomeCardExpandedStyle homeCardExpandedStyle(String cardId) =>
       HomeCardExpandedStyle.fromName(_state.homeCardExpandedStyles[cardId]);
 
@@ -425,8 +436,9 @@ class AppController extends ChangeNotifier {
         expanded: Map<String, String>.of(_state.homeCardExpandedStyles),
       );
 
-  /// Recommended home-card styles: traffic 五格小卡， every other
-  /// card 单行摘要， all cards 标准密度. Fold state itself is
+  /// Recommended home-card styles: traffic 五格小卡， connection
+  /// 状态主行， every other card 单行摘要， all cards 标准密度.
+  /// Fold state itself is
   /// not a style and is left alone.
   void resetHomeCardStylesToRecommended() {
     _state.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles;
@@ -449,6 +461,23 @@ class AppController extends ChangeNotifier {
     _state.homeCardExpandedStyles
       ..clear()
       ..addAll(snapshot.expanded);
+    _persist();
+  }
+
+  /// 策略页总览布局与场景条折叠状态（策略页选择，持久记住）。
+  StrategyLayout get strategyLayout => _state.strategyLayout;
+
+  void setStrategyLayout(StrategyLayout layout) {
+    if (_state.strategyLayout == layout) return;
+    _state.strategyLayout = layout;
+    _persist();
+  }
+
+  bool get strategySceneCollapsed => _state.strategySceneCollapsed;
+
+  void setStrategySceneCollapsed(bool collapsed) {
+    if (_state.strategySceneCollapsed == collapsed) return;
+    _state.strategySceneCollapsed = collapsed;
     _persist();
   }
 

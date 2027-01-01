@@ -282,7 +282,8 @@ void main() {
     expect(find.textContaining('1.2.3.4'), findsWidgets);
 
     // 手动刷新才重测。
-    await tester.tap(find.byTooltip('刷新网络信息'));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('network-refresh-capsule')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(fetches, 2);
     expect(tester.takeException(), isNull);

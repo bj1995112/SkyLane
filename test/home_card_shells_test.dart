@@ -67,8 +67,8 @@ void main() {
           .appearance,
       CardAppearance.mint,
     );
-    config = config.resetLayer(
-        scope: CardStyleScope.home, slotId: 'home.traffic');
+    config =
+        config.resetLayer(scope: CardStyleScope.home, slotId: 'home.traffic');
     expect(
       config
           .resolve(scope: CardStyleScope.home, slotId: 'home.traffic')
@@ -81,22 +81,24 @@ void main() {
       CardKind.homeTraffic,
     );
     expect(
+      CardKind.of(scope: CardStyleScope.home, slotId: 'home.otherRoutes'),
+      CardKind.homeOtherRoutes,
+    );
+    expect(
       CardKind.of(scope: CardStyleScope.home, slotId: 'home.network'),
       CardKind.homeNetwork,
     );
-    final CardStyleConfig roundTrip =
-        CardStyleConfig.fromJson(config.toJson());
+    final CardStyleConfig roundTrip = CardStyleConfig.fromJson(config.toJson());
     expect(roundTrip.scopes.keys, contains(CardStyleScope.home));
   });
 
-  test('fold states persist; traffic/other default folded, rest expanded',
-      () {
+  test('fold states persist; every home card defaults folded', () {
     final StoredState fresh = StoredState();
     expect(fresh.homeTrafficCollapsed, isTrue);
     expect(fresh.homeOtherRoutesCollapsed, isTrue);
-    expect(fresh.homeConnectionCollapsed, isFalse);
-    expect(fresh.homeExitCollapsed, isFalse);
-    expect(fresh.homeNetworkCollapsed, isFalse);
+    expect(fresh.homeConnectionCollapsed, isTrue);
+    expect(fresh.homeExitCollapsed, isTrue);
+    expect(fresh.homeNetworkCollapsed, isTrue);
     final StoredState folded = StoredState(
       homeConnectionCollapsed: true,
       homeExitCollapsed: true,
@@ -124,8 +126,7 @@ void main() {
     }
   });
 
-  testWidgets('四卡标题进卡带折叠胶囊，折叠后摘要在、状态记住',
-      (WidgetTester tester) async {
+  testWidgets('四卡标题进卡带折叠胶囊，折叠后摘要在、状态记住', (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -181,20 +182,28 @@ void main() {
     expect(find.text('连接状态'), findsOneWidget);
     expect(find.text('默认出口'), findsOneWidget);
     expect(find.text('流量与会话'), findsOneWidget);
-    // Traffic starts folded with its summary; connection/exit open.
+    // Every card starts folded with its summary.
     expect(controller.homeTrafficCollapsed, isTrue);
-    expect(controller.homeConnectionCollapsed, isFalse);
-    expect(controller.homeExitCollapsed, isFalse);
+    expect(controller.homeConnectionCollapsed, isTrue);
+    expect(controller.homeExitCollapsed, isTrue);
 
     await tester.ensureVisible(
         find.byKey(const ValueKey<String>('home-connection-fold')));
-    await tester.tap(find.byKey(const ValueKey<String>('home-connection-fold')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('home-connection-fold')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.homeConnectionCollapsed, isFalse);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('home-connection-fold')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(controller.homeConnectionCollapsed, isTrue);
     expect(tester.takeException(), isNull);
 
-    await tester.ensureVisible(
-        find.byKey(const ValueKey<String>('home-exit-fold')));
+    await tester
+        .ensureVisible(find.byKey(const ValueKey<String>('home-exit-fold')));
+    await tester.tap(find.byKey(const ValueKey<String>('home-exit-fold')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.homeExitCollapsed, isFalse);
     await tester.tap(find.byKey(const ValueKey<String>('home-exit-fold')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(controller.homeExitCollapsed, isTrue);
@@ -210,8 +219,8 @@ void main() {
         home: Scaffold(
           body: NetworkCard(
             connected: false,
-            style: CardStyleConfig.factory.resolve(
-                scope: CardStyleScope.home, slotId: 'home.network'),
+            style: CardStyleConfig.factory
+                .resolve(scope: CardStyleScope.home, slotId: 'home.network'),
             collapsed: true,
             onExpansionChanged: (bool v) => expanded = v,
             fetcher: (_) => Completer<NetworkSnapshot>().future,

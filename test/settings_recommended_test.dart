@@ -126,7 +126,7 @@ void main() {
     controller
         .setHomeTrafficCollapsedStyle(HomeTrafficCollapsedStyle.dualRings);
     controller.setHomeCardCollapsedStyle(
-        HomeCards.connection, HomeCardCollapsedStyle.tiles);
+        HomeCards.connection, HomeCardCollapsedStyle.connectionF);
     controller.setHomeCardExpandedStyle(
         HomeCards.exit, HomeCardExpandedStyle.compact);
     controller.setHomeCardExpandedStyle(
@@ -168,11 +168,11 @@ void main() {
     expect(s.connectionOrbColor, 0xFF5B4BDB);
     expect(s.connectionOrbSpeedPercent, 100);
     expect(s.connectionOrbParticles, isTrue);
-    // 首页样式回推荐：流量五格、其余单行摘要、展开标准。
+    // 首页样式回推荐：流量五格、连接状态主行、其余单行摘要、展开标准。
     expect(controller.homeTrafficCollapsedStyle,
         HomeTrafficCollapsedStyle.fiveTiles);
     expect(controller.homeCardCollapsedStyle(HomeCards.connection),
-        HomeCardCollapsedStyle.line);
+        HomeCardCollapsedStyle.connectionE);
     expect(controller.homeCardExpandedStyle(HomeCards.exit),
         HomeCardExpandedStyle.standard);
     expect(controller.homeCardExpandedStyle(HomeCards.network),

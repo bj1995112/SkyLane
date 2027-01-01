@@ -17,6 +17,7 @@ import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/exit_probe_cache.dart' show ExitProbeRetention;
 import '../../data/home_cards.dart';
+import '../../data/strategy_layout.dart';
 import '../../data/exit_risk.dart'
     show kExitRiskDefaultSourceIds, sanitizeExitRiskSourceIds;
 import '../../data/update_service.dart';
@@ -2137,6 +2138,23 @@ class _SettingsContentState extends State<_SettingsContent>
   String _onOff(bool v) =>
       v ? context.pick('开', 'On') : context.pick('关', 'Off');
 
+  String _strategyLayoutLabel(StrategyLayout layout) =>
+      context.pick(layout.label, layout.labelEn);
+
+  /// 策略主题范围摘要：策略范围或场景条/流量走向单块覆盖
+  /// 任一存在即已单独设置；推荐值是跟随全局（卡片样式
+  /// 恢复出厂时一并清掉）。
+  String _strategyThemeSummary(CardStyleConfig config) {
+    final int overrides =
+        (config.hasOverride(scope: CardStyleScope.strategy) ? 1 : 0) +
+            <String>['strategy.scene', 'strategy.flow']
+                .where((String slot) => config.hasOverride(slotId: slot))
+                .length;
+    return overrides == 0
+        ? context.pick('跟随全局', 'Follows Global')
+        : context.pick('已单独设置（$overrides 处）', 'Individually set ($overrides)');
+  }
+
   /// One home card's fold/expand style as a diff line value:
   /// current choice, or the recommended default when
   /// [recommended] （流量五格小卡 / 其余单行摘要 · 展开标准）.
@@ -2151,7 +2169,9 @@ class _SettingsContentState extends State<_SettingsContent>
         : homeCardCollapsedStyleLabel(
             context,
             recommended
-                ? HomeCardCollapsedStyle.line
+                ? (cardId == HomeCards.connection
+                    ? HomeCardCollapsedStyle.connectionE
+                    : HomeCardCollapsedStyle.line)
                 : _controller.homeCardCollapsedStyle(cardId),
           );
     final String expanded = homeCardExpandedStyleLabel(
@@ -2238,8 +2258,15 @@ class _SettingsContentState extends State<_SettingsContent>
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
+          // 策略页三布局与策略主题范围（场景条/流量走向区块）：
+          // 推荐 A 页签 + 策略主题跟随全局。场景条折叠状态
+          // 本身不是样式，恢复推荐不动它；规则表仍用规则范围。
+          item('策略页布局', _strategyLayoutLabel(_controller.strategyLayout),
+              _strategyLayoutLabel(StrategyLayout.tabs)),
+          item('策略主题范围', _strategyThemeSummary(s.cardStyleConfig),
+              _strategyThemeSummary(CardStyleConfig.factory)),
           // 首页每卡折叠/展开样式（右上角样式菜单选择）：推荐 =
-          // 流量五格小卡、其余单行摘要、展开标准密度。折叠状态
+          // 流量五格小卡、连接状态主行、其余单行摘要、展开标准密度。折叠状态
           // 本身不是样式，恢复推荐不动它。
           item('首页连接卡样式', _homeCardStyleSummary(HomeCards.connection),
               _homeCardStyleSummary(HomeCards.connection, recommended: true)),
@@ -2250,6 +2277,8 @@ class _SettingsContentState extends State<_SettingsContent>
                   recommended: true)),
           item('首页默认出口卡样式', _homeCardStyleSummary(HomeCards.exit),
               _homeCardStyleSummary(HomeCards.exit, recommended: true)),
+          item('首页其他路线卡样式', _homeCardStyleSummary(HomeCards.otherRoutes),
+              _homeCardStyleSummary(HomeCards.otherRoutes, recommended: true)),
           item('首页网络卡样式', _homeCardStyleSummary(HomeCards.network),
               _homeCardStyleSummary(HomeCards.network, recommended: true)),
         ];
@@ -2554,6 +2583,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final bool connectionOrbShowProbeTime = s.connectionOrbShowProbeTime;
           final CardStyleConfig cardStyleConfig = s.cardStyleConfig;
           final homeCardStyles = _controller.homeCardStyleSnapshot();
+          final StrategyLayout strategyLayout = _controller.strategyLayout;
           _save((AppSettings v) {
             v.trafficRefreshSeconds = 2;
             v.backgroundTrafficStatsSeconds = 60;
@@ -2573,6 +2603,7 @@ class _SettingsContentState extends State<_SettingsContent>
             context.setCardStyleConfig(CardStyleConfig.factory);
           }
           _controller.resetHomeCardStylesToRecommended();
+          _controller.setStrategyLayout(StrategyLayout.tabs);
           _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.trafficRefreshSeconds = trafficRefresh;
@@ -2594,6 +2625,7 @@ class _SettingsContentState extends State<_SettingsContent>
               context.setCardStyleConfig(cardStyleConfig);
             }
             _controller.restoreHomeCardStyles(homeCardStyles);
+            _controller.setStrategyLayout(strategyLayout);
             _showUndone();
           });
         }
@@ -4707,14 +4739,31 @@ class _SettingsContentState extends State<_SettingsContent>
         children: _connectionOrbEditor(st),
       ),
       _probeRow(
+        title: '策略页布局',
+        valueLabel: _strategyLayoutLabel(_controller.strategyLayout),
+        subtitle: 'A 页签（默认推荐）：规则表 / 出口池 / 规则集 / 命中分析页签切换；'
+            'B 滚动：场景条、流量走向、规则表长滚动；C 宫格：入口宫格加规则表。'
+            '三种布局功能相同，规则表保持原样；也可在策略页标题行切换。'
+            '恢复推荐回到 A 页签。',
+        children: _valueOptions<StrategyLayout>(
+          title: '策略页布局',
+          values: StrategyLayout.values,
+          current: _controller.strategyLayout,
+          format: _strategyLayoutLabel,
+          onPick: (StrategyLayout v) =>
+              setState(() => _controller.setStrategyLayout(v)),
+        ),
+      ),
+      _probeRow(
         title: '卡片样式',
         valueLabel: _cardStyleSummary(
           context.hasCardStyleProvider
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页四卡、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
-            '再按首页/规则/代理/订阅分别覆盖（首页只改外观，四张卡可在首页范围里单独改）；'
+        subtitle: '首页五卡、策略区块、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
+            '再按首页/策略/规则/代理/订阅分别覆盖（首页与策略区块只改外观，'
+            '可在各自范围里单独改每一块；规则表仍用规则范围、保持原样）；'
             '单张卡点卡上的样式按钮选「主题」单独改，'
             '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
             '信息样式决定卡上显示哪些字段；点保存后生效，'

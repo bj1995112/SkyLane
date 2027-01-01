@@ -464,7 +464,8 @@ class _NodePickerRowState extends State<NodePickerRow> {
                 Row(
                   children: <Widget>[
                     if (leadingControl != null) leadingControl,
-                    if (shows(CardInfoField.region))
+                    if (shows(CardInfoField.region) &&
+                        style?.infoStyle != CardInfoStyle.custom)
                       RegionBadge(
                           code: node.regionCode, size: AppSpacing.iconTile)
                     else
@@ -544,7 +545,10 @@ class _NodePickerRowState extends State<NodePickerRow> {
                                 ),
                               if (node.isInfo ||
                                   node.isUnsupported ||
-                                  shows(CardInfoField.protocol))
+                                  (style == null ||
+                                          style.infoStyle ==
+                                              CardInfoStyle.detailed) &&
+                                      shows(CardInfoField.protocol))
                                 Text(
                                   node.isInfo
                                       ? context.tr('订阅信息 · 不是可用出口')
@@ -560,6 +564,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
                                 ),
                               if ((node.isInfo ||
                                       node.latencyLabel.isNotEmpty) &&
+                                  (style == null ||
+                                      style.infoStyle ==
+                                          CardInfoStyle.detailed ||
+                                      node.isInfo ||
+                                      node.isUnsupported) &&
                                   shows(CardInfoField.latency))
                                 Container(
                                   padding: const EdgeInsets.symmetric(
@@ -585,6 +594,35 @@ class _NodePickerRowState extends State<NodePickerRow> {
                                 ),
                             ],
                           ),
+                          // 信息版式跟随：简洁=一行文字，徽标=字段
+                          // 芯片，自定义=两列小格；详细保留上面的
+                          // 地区徽标+协议文字+延迟胶囊标准版式。
+                          // 徽标与详细字段相同但版式真不同。
+                          if (style != null &&
+                              !node.isInfo &&
+                              !node.isUnsupported &&
+                              style.infoStyle != CardInfoStyle.detailed) ...[
+                            const SizedBox(height: AppSpacing.xs),
+                            CardInfoView(style: style, items: <CardInfoItem>[
+                              CardInfoItem(
+                                field: CardInfoField.protocol,
+                                value:
+                                    '${node.protocol}${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}${detourName == null ? '' : ' · 经 $detourName 中转'}',
+                              ),
+                              if (node.latencyLabel.isNotEmpty)
+                                CardInfoItem(
+                                  field: CardInfoField.latency,
+                                  value: node.latencyLabel,
+                                ),
+                              if (style.infoStyle == CardInfoStyle.custom)
+                                CardInfoItem(
+                                  field: CardInfoField.region,
+                                  value: node.regionCode.isEmpty
+                                      ? '--'
+                                      : node.regionCode,
+                                ),
+                            ]),
+                          ],
                         ],
                       ),
                     ),
