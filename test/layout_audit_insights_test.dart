@@ -462,8 +462,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('SectionCard trailing right-anchored in flow switch column',
-      (WidgetTester tester) async {
+  testWidgets(
+      'SectionCard trailing right-anchored in bottom row below '
+      'body (three-zone)', (WidgetTester tester) async {
     _setView(tester);
     await tester.pumpWidget(_probe(
       const SectionCard(
@@ -482,12 +483,23 @@ void main() {
     expect(tester.takeException(), isNull);
     final Rect card = tester.getRect(find.byType(SectionCard));
     final Rect icon = tester.getRect(find.byKey(const Key('info-trailing')));
-    // 流式卡定版: switches are placed first in the right
-    // column (from the expand anchor downward), text flows
-    // on the left; a lone trailing action is right-anchored
-    // beside the title/body, not sunk to a bottom bar.
+    // 滚动卡三区：上区标题，中区滚动屏整宽（副标题
+    // 在屏内）+ body 在其下，lone trailing 主操作
+    // 进下区同一行、贴右下，不再排右侧开关列与
+    // 正文并排。
+    final Rect screen = tester
+        .getRect(find.byKey(const ValueKey<String>('scroll-info-screen')));
+    // 边框 1 + 卡内边距 18：滚动屏占满卡内宽。
+    expect(screen.left, closeTo(card.left + 19, 1));
+    expect(screen.width, closeTo(card.width - 38, 1));
+    expect(tester.getTopLeft(find.text('body')).dy,
+        greaterThan(tester.getBottomLeft(find.text('This session')).dy - 1));
     expect(icon.center.dx, greaterThan(card.center.dx));
-    expect(icon.top, lessThan(tester.getBottomLeft(find.text('body')).dy));
+    expect(icon.top,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.text('body')).dy - 1));
+    expect(icon.bottom, lessThanOrEqualTo(card.bottom));
+    expect(icon.right, lessThanOrEqualTo(card.right - 19 + 0.5));
+    expect(icon.right, greaterThan(card.right - 19 - 44));
     expect(icon.height, lessThanOrEqualTo(32 * 1.6));
   });
 }

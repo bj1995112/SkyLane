@@ -26,25 +26,22 @@ import 'scroll_card.dart';
 /// 规则； the global and proxy layers can switch the preview
 /// between the cards they cover).
 ///
-/// 流式卡排版固定、不再是设置：先排右侧开关再左侧文字（距
-/// 开关一个中文字符才换行、开关不随文字变动），文字结束
-/// 后剩余开关下方右往左满排续排，按钮只文字（调色板/展开
-/// 图标锚点），展开同规则，属性左到右满排换行一字距，标题
+/// 滚动卡三区排版固定、不再是设置：上区标题+属性、中区
+/// 滚动屏整宽、下区历史/开关/更多同一行，按钮只文字（调色板/展开
+/// 图标锚点），展开同规则，属性与标题左对齐满排换行，标题
 /// 左、调色板/展开右，摘要四事实，「更多」最右下。旧的
 /// 左右间距滑杆、自适应/固定高度、信息样式四档、徽标形、
 /// 密度入口已删，旧存档值解析时停用。
 ///
-/// Custom editing has two entries: 以模板为起点 (controls bind to
-/// the template's complete values, saving still writes only the
-/// diff) and 从空白开始 (a plain surface, no decoration). The
-/// custom controls are collapsible groups （背景 / 边框与形状 /
-/// 左边条 / 文字 / 卡内小块 / 边框动态效果） with a 已改动 dot on
-/// groups carrying a written difference; colours are tap-to-pick
-/// rows that open a swatch + RGB + HEX picker.
-///
-/// When [library] / [onLibraryChanged] are supplied, a 我的样式
-/// section appears. Library changes are draft edits too: they
-/// are emitted on 保存 together with the config.
+/// The editor has two pages behind one switch — 外卡样式
+/// （主题 / 我的模板 / 外卡细节 / 底部按钮） and 滚动卡
+/// （中间滚动屏） — sharing the sticky preview, scope and
+/// save bar, so the two setting sets never mix in one long
+/// list. Picking a theme edits it directly (no 自定义编辑 /
+/// 从空白开始 gate); detail groups are collapsible with a
+/// 已改动 dot, and 保存当前设置为新模板 stores the current
+/// look as a named template (unlimited, rename/delete).
+/// Library changes are draft edits too: emitted on 保存.
 class CardStylePicker extends StatefulWidget {
   const CardStylePicker({
     super.key,
@@ -95,14 +92,12 @@ class _DraftSnapshot {
     required this.library,
     required this.scope,
     required this.previewKind,
-    required this.customStarted,
   });
 
   final CardStyleConfig config;
   final CardPresetLibrary? library;
   final CardStyleScope scope;
   final CardKind? previewKind;
-  final bool customStarted;
 }
 
 class _CardStylePickerState extends State<CardStylePicker> {
@@ -112,7 +107,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
   CardPresetLibrary? _draftLibrary;
   late CardStyleScope _scope;
   late bool _expanded;
-  bool _customStarted = false;
+  bool _showScrollSettings = false;
   final Set<String> _openGroups = <String>{'background'};
   final List<_DraftSnapshot> _undoStack = <_DraftSnapshot>[];
   CardKind? _previewKind;
@@ -182,7 +177,6 @@ class _CardStylePickerState extends State<CardStylePicker> {
       library: _draftLibrary,
       scope: _scope,
       previewKind: _previewKind,
-      customStarted: _customStarted,
     ));
     if (_undoStack.length > 50) _undoStack.removeAt(0);
   }
@@ -287,12 +281,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
       _draftLibrary = snapshot.library;
       _scope = snapshot.scope;
       _previewKind = snapshot.previewKind;
-      _customStarted = snapshot.customStarted;
       _status = context.pick('已撤销一步', 'Undid one step');
     });
   }
 
-  // ---- entries: template / blank ---------------------------------------
+  // ---- theme pick --------------------------------------------------------
 
   void _pickAppearance(BuildContext context, CardAppearance appearance) {
     // A template is a whole look: picking one must make the
@@ -314,30 +307,6 @@ class _CardStylePickerState extends State<CardStylePicker> {
         custom: CardTemplates.of(appearance, context.palette).custom,
       ),
     );
-  }
-
-  void _startFromTemplate() {
-    // Opening the editors writes nothing by itself: controls
-    // bind to the template's complete values and only fields
-    // the user then changes are stored.
-    setState(() {
-      _customStarted = true;
-      _openGroups.add('background');
-      _status = null;
-    });
-  }
-
-  void _startFromBlank(BuildContext context) {
-    final CardStylePatch blank = CardTemplates.blank(context.palette);
-    _setPatch(
-      context,
-      _patch.copyWith(appearance: blank.appearance, custom: blank.custom),
-      status: context.pick('已从空白开始，保存后生效', 'Blank start, save to apply'),
-    );
-    setState(() {
-      _customStarted = true;
-      _openGroups.add('background');
-    });
   }
 
   // ---- build -------------------------------------------------------------
@@ -567,170 +536,187 @@ class _CardStylePickerState extends State<CardStylePicker> {
               _draftConfig.hasOverride(slotId: widget.slotId)
                   ? '此处已单独设置，未设置项跟随作用范围与全局。'
                   : '此处暂跟随作用范围与全局，改动后只影响此处。'),
-        // 滚动卡设置第一屏常显（不藏进「以模板为起点」
-        // 的自定义分组）：默认全部卡滚动，关掉/改样式都
-        // 沿用上方作用范围分层——单张卡只影响该卡、类型
-        // 范围影响该类卡、全局影响全部卡。保存语义不变，
-        // 仍走 _editCustom 稀疏 diff，只存改过的项。
-        _scrollSection(context, resolved),
-        if (widget.slotId == null &&
-            _scope == CardStyleScope.strategy) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          for (final (String slot, String label) in const <(String, String)>[
-            ('strategy.scene', '场景条'),
-            ('strategy.flow', '流量走向与入口'),
-          ])
-            Material(
-              color: Colors.transparent,
-              child: ListTile(
-                key: ValueKey<String>('card-strategy-slot-$slot'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    Text(context.pick('$label · 单独设置', '$label · Individual')),
-                subtitle: Text(context.pick(
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? '已单独设置，未设置项跟随策略与全局'
-                      : '暂跟随策略与全局，点开单独改这一块',
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? 'Individually set; unset items follow Strategy and Global'
-                      : 'Follows Strategy and Global; tap to restyle only this block',
-                )),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showCardStyleEditorSheet(
-                  context,
-                  scope: CardStyleScope.strategy,
-                  slotId: slot,
-                  slotLabel: label,
+        const SizedBox(height: AppSpacing.md),
+        _editorPageSwitch(context),
+        if (!_showScrollSettings) ...<Widget>[
+          _sectionTitle(context, '主题', 'Themes'),
+          _hint(context, '选一个主题直接改下面的设置，改完可保存为新模板。'),
+          _appearanceGrid(context, resolved),
+          if (_hasCustom) _hint(context, '已改动：切换主题会清掉改动、跟随新主题（可撤销）。'),
+          if (_draftLibrary != null && widget.onLibraryChanged != null)
+            _presetSection(context, resolved),
+          _outerDetailSection(context, resolved),
+          _buttonControlsSection(context),
+          if (widget.slotId == null &&
+              _scope == CardStyleScope.strategy) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            for (final (String slot, String label) in const <(String, String)>[
+              ('strategy.scene', '场景条'),
+              ('strategy.flow', '流量走向与入口'),
+            ])
+              Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  key: ValueKey<String>('card-strategy-slot-$slot'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                      context.pick('$label · 单独设置', '$label · Individual')),
+                  subtitle: Text(context.pick(
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? '已单独设置，未设置项跟随策略与全局'
+                        : '暂跟随策略与全局，点开单独改这一块',
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? 'Individually set; unset items follow Strategy and Global'
+                        : 'Follows Strategy and Global; tap to restyle only this block',
+                  )),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showCardStyleEditorSheet(
+                    context,
+                    scope: CardStyleScope.strategy,
+                    slotId: slot,
+                    slotLabel: label,
+                  ),
                 ),
               ),
-            ),
-        ],
-        if (widget.slotId == null &&
-            _scope == CardStyleScope.insights) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          for (final (String slot, String label) in const <(String, String)>[
-            ('insights.now', '现在卡'),
-          ])
-            Material(
-              color: Colors.transparent,
-              child: ListTile(
-                key: ValueKey<String>('card-insights-slot-$slot'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    Text(context.pick('$label · 单独设置', '$label · Individual')),
-                subtitle: Text(context.pick(
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? '已单独设置，未设置项跟随洞察与全局'
-                      : '暂跟随洞察与全局，点开单独改这一块',
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? 'Individually set; unset items follow Insights and Global'
-                      : 'Follows Insights and Global; tap to restyle only this block',
-                )),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showCardStyleEditorSheet(
-                  context,
-                  scope: CardStyleScope.insights,
-                  slotId: slot,
-                  slotLabel: label,
+          ],
+          if (widget.slotId == null &&
+              _scope == CardStyleScope.insights) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            for (final (String slot, String label) in const <(String, String)>[
+              ('insights.now', '现在卡'),
+            ])
+              Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  key: ValueKey<String>('card-insights-slot-$slot'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                      context.pick('$label · 单独设置', '$label · Individual')),
+                  subtitle: Text(context.pick(
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? '已单独设置，未设置项跟随洞察与全局'
+                        : '暂跟随洞察与全局，点开单独改这一块',
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? 'Individually set; unset items follow Insights and Global'
+                        : 'Follows Insights and Global; tap to restyle only this block',
+                  )),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showCardStyleEditorSheet(
+                    context,
+                    scope: CardStyleScope.insights,
+                    slotId: slot,
+                    slotLabel: label,
+                  ),
                 ),
               ),
-            ),
-        ],
-        if (widget.slotId == null &&
-            _scope == CardStyleScope.tools) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          // Registry-driven: every registered tools group gets
-          // its own 单独设置 entry here automatically, so a
-          // future group joins the 工具 category with no
-          // editor change.
-          for (final ToolsCardGroup group in ToolsCardGroups.all)
-            Material(
-              color: Colors.transparent,
-              child: ListTile(
-                key: ValueKey<String>('card-tools-slot-${group.slotId}'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.pick(
-                    '${group.title} · 单独设置', '${group.titleEn} · Individual')),
-                subtitle: Text(context.pick(
-                  _draftConfig.hasOverride(slotId: group.slotId)
-                      ? '已单独设置，未设置项跟随工具与全局'
-                      : '暂跟随工具与全局，点开单独改这一组',
-                  _draftConfig.hasOverride(slotId: group.slotId)
-                      ? 'Individually set; unset items follow Tools and Global'
-                      : 'Follows Tools and Global; tap to restyle only this group',
-                )),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showCardStyleEditorSheet(
-                  context,
-                  scope: CardStyleScope.tools,
-                  slotId: group.slotId,
-                  slotLabel: group.title,
+          ],
+          if (widget.slotId == null &&
+              _scope == CardStyleScope.tools) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            // Registry-driven: every registered tools group gets
+            // its own 单独设置 entry here automatically, so a
+            // future group joins the 工具 category with no
+            // editor change.
+            for (final ToolsCardGroup group in ToolsCardGroups.all)
+              Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  key: ValueKey<String>('card-tools-slot-${group.slotId}'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(context.pick('${group.title} · 单独设置',
+                      '${group.titleEn} · Individual')),
+                  subtitle: Text(context.pick(
+                    _draftConfig.hasOverride(slotId: group.slotId)
+                        ? '已单独设置，未设置项跟随工具与全局'
+                        : '暂跟随工具与全局，点开单独改这一组',
+                    _draftConfig.hasOverride(slotId: group.slotId)
+                        ? 'Individually set; unset items follow Tools and Global'
+                        : 'Follows Tools and Global; tap to restyle only this group',
+                  )),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showCardStyleEditorSheet(
+                    context,
+                    scope: CardStyleScope.tools,
+                    slotId: group.slotId,
+                    slotLabel: group.title,
+                  ),
                 ),
               ),
-            ),
-        ],
-        if (widget.slotId == null && _scope == CardStyleScope.home) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          for (final (String slot, String label) in const <(String, String)>[
-            ('home.connection', '连接状态'),
-            ('home.traffic', '流量与会话'),
-            ('home.exit', '默认出口'),
-            ('home.otherRoutes', '其他路线'),
-            ('home.network', '网络出口'),
-          ])
-            Material(
-              color: Colors.transparent,
-              child: ListTile(
-                key: ValueKey<String>('card-home-slot-$slot'),
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title:
-                    Text(context.pick('$label · 单独设置', '$label · Individual')),
-                subtitle: Text(context.pick(
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? '已单独设置，未设置项跟随首页与全局'
-                      : '暂跟随首页与全局，点开单独改这一张',
-                  _draftConfig.hasOverride(slotId: slot)
-                      ? 'Individually set; unset items follow Home and Global'
-                      : 'Follows Home and Global; tap to restyle only this card',
-                )),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showCardStyleEditorSheet(
-                  context,
-                  scope: CardStyleScope.home,
-                  slotId: slot,
-                  slotLabel: label,
+          ],
+          if (widget.slotId == null &&
+              _scope == CardStyleScope.home) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            for (final (String slot, String label) in const <(String, String)>[
+              ('home.connection', '连接状态'),
+              ('home.traffic', '流量与会话'),
+              ('home.exit', '默认出口'),
+              ('home.otherRoutes', '其他路线'),
+              ('home.network', '网络出口'),
+            ])
+              Material(
+                color: Colors.transparent,
+                child: ListTile(
+                  key: ValueKey<String>('card-home-slot-$slot'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                      context.pick('$label · 单独设置', '$label · Individual')),
+                  subtitle: Text(context.pick(
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? '已单独设置，未设置项跟随首页与全局'
+                        : '暂跟随首页与全局，点开单独改这一张',
+                    _draftConfig.hasOverride(slotId: slot)
+                        ? 'Individually set; unset items follow Home and Global'
+                        : 'Follows Home and Global; tap to restyle only this card',
+                  )),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showCardStyleEditorSheet(
+                    context,
+                    scope: CardStyleScope.home,
+                    slotId: slot,
+                    slotLabel: label,
+                  ),
                 ),
               ),
-            ),
-        ],
-        _sectionTitle(context, '外观模板', 'Appearance Templates'),
-        _appearanceGrid(context, resolved),
-        if (_hasCustom) _hint(context, '已自定义：切换模板会清掉自定义数值，改回跟随新模板（可撤销）。'),
-        _hint(
-            context,
-            '流式卡排版固定：先排右侧开关再排左侧文字，文字距开关一个中文字符才换行、开关不随文字变动；'
-            '文字结束后剩余开关在下方右往左满排续排，按钮只显示文字（调色板/展开为图标锚点），展开同规则；'
-            '属性左到右满排换行、间距一字，标题在左、调色板与展开在右，摘要最多四事实，「更多」在最右下。'
-            '卡高随内容，旧的左右间距/固定高度/信息样式/徽标形/密度设置已停用。'),
-        if (_preview.fields.isEmpty)
-          _hint(
-              context,
-              _scope == CardStyleScope.strategy
-                  ? '策略区块只改外观与滚动卡，场景、走向与入口的真实内容不隐藏；规则表仍用规则范围。'
-                  : _scope == CardStyleScope.insights
-                      ? '洞察区块只改外观与滚动卡，占比条、页签、筛选与条目行的真实内容不隐藏。'
-                      : _scope == CardStyleScope.tools
-                          ? '工具分组卡只改外观与滚动卡，组内入口行的真实内容不隐藏；新加的工具分组会自动加入工具范围。'
-                          : '首页卡只改外观与滚动卡，卡内真实内容不隐藏。'),
-        _customSection(context, resolved),
-        if (_draftLibrary != null && widget.onLibraryChanged != null)
-          _presetSection(context, resolved),
+          ],
+        ] else
+          _scrollSection(context, resolved),
         const SizedBox(height: AppSpacing.lg),
         _resetRow(context),
+      ],
+    );
+  }
+
+  /// 外卡样式 / 滚动卡切换按键：两边设置整屏分开、各自
+  /// 独立滚动，预览与作用范围共用。以后再加卡样式，
+  /// 在这里加一个按键、设置仍与现有两边区分。
+  Widget _editorPageSwitch(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    Widget pageButton(bool scroll, String zh, String en, String keyName) {
+      final bool selected = _showScrollSettings == scroll;
+      return Expanded(
+        child: FilledButton(
+          key: ValueKey<String>(keyName),
+          style: FilledButton.styleFrom(
+            backgroundColor:
+                selected ? palette.primarySolid : palette.surfaceMuted,
+            foregroundColor: selected ? palette.onPrimary : palette.textPrimary,
+            elevation: 0,
+          ),
+          onPressed: () => setState(() => _showScrollSettings = scroll),
+          child: Text(context.pick(zh, en)),
+        ),
+      );
+    }
+
+    return Row(
+      children: <Widget>[
+        pageButton(false, '外卡样式', 'Outer Card', 'card-editor-page-outer'),
+        const SizedBox(width: AppSpacing.sm),
+        pageButton(true, '滚动卡', 'Scrolling Card', 'card-editor-page-scroll'),
       ],
     );
   }
@@ -761,7 +747,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
   ];
 
   /// 可拖拽排序的开关默认顺序：列表越靠上，卡上越靠右
-  /// （文字结束后剩余开关下方右往左满排续排，紧挨最右下
+  /// （开关在下区同行横排、填不下到上方行继续，紧挨最右下
   /// 「更多」）；历史固定左下、更多固定最右下，调色板在
   /// 标题左、展开在右，都不进排序列表。
   static const List<String> _defaultControlOrder = <String>[
@@ -803,23 +789,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
             ? 'Stops scrolling on all cards'
             : 'Stops scrolling on ${_scope.labelEn} cards only';
 
-    // 当前开关顺序：已存顺序在前（过滤未知 id），没存过
-    // 的默认项按默认顺序补在后面，拖拽后整表写入。
-    final List<String> order = <String>[
-      for (final String id in s.controlOrder)
-        if (_defaultControlOrder.contains(id)) id,
-      for (final String id in _defaultControlOrder)
-        if (!s.controlOrder.contains(id)) id,
-    ];
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _sectionTitle(context, '滚动卡', 'Scrolling Card'),
-        _hint(
-            context,
-            '默认全部卡的信息区都会滚动；这里改的按上方作用范围生效（单张卡只改该卡、类型范围改该类卡、全局改全部卡），没改的继续跟随上一层。'
-            '卡滚出屏幕外会自动停、回来继续，不用开关；按住信息区暂停，松开继续；编辑或拖拽时不滚，系统减弱动态时不滚。'),
+        _hint(context, '只改中间滚动屏；屏外自动停，按住暂停。'),
         _group(
           context,
           'scroll',
@@ -847,10 +821,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
               (ScrollCardMode m) =>
                   edit((CardCustomStyle v) => v.copyWith(scrollMode: m)),
             ),
-            _hint(
-                context,
-                '上下：逐行往上滚；左右：所有信息排成一条从右往左滚，短消息也滚，一条完接下一条循环；淡入淡出/翻页：整屏切换。'
-                '当前选中的永远在第一行，新变化优先显示一轮、只提醒一次。'),
+            _hint(context, '左右滚动时短消息也滚，一条接一条循环；当前选中永远第一行。'),
             Row(
               children: <Widget>[
                 SizedBox(
@@ -928,7 +899,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   edit((CardCustomStyle v) => v.copyWith(scrollShowAll: on)),
               keyName: 'card-scroll-show-all',
             ),
-            _hint(context, '信息比行数少时不滚、也不留空白；滚动本身不改变卡高，只有改行数才变高。'),
+            _hint(context, '信息比行数少时不滚、不留空白。'),
             _slider(
               context,
               '滚动间隔',
@@ -1012,7 +983,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   edit((CardCustomStyle v) => v.copyWith(screenColorMode: m)),
             ),
             if (s.screenColorMode == ScrollScreenColorMode.followTheme)
-              _hint(context, '跟随主题：滚动屏整块不单独设色，跟着卡片主题走；下面的信息颜色仍可单独改。'),
+              _hint(context, '跟随主题时整屏不单独设色，信息颜色仍可单独改。'),
             if (s.screenColorMode == ScrollScreenColorMode.builtin) ...<Widget>[
               const SizedBox(height: AppSpacing.sm),
               Wrap(
@@ -1028,7 +999,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     }),
                 ],
               ),
-              _hint(context, '内置屏色整套换：屏底色、信息标题、内容、状态色一起换；下面单独改过的颜色仍以单独设置为准。'),
+              _hint(context, '内置屏色整套换；单独改过的颜色优先。'),
             ],
             if (s.screenColorMode == ScrollScreenColorMode.custom)
               _scrollColorRow(
@@ -1119,55 +1090,147 @@ class _CardStylePickerState extends State<CardStylePicker> {
               () =>
                   edit((CardCustomStyle v) => v.copyWith(statusTextSize: null)),
             ),
-            _hint(context,
-                '默认标题加粗、内容正常色、状态色只给异常提醒；颜色点开有预设色，也可 RGB/HEX 自定义，「恢复默认」回到跟随主题/内置屏。'),
+            _hint(context, '状态色只给异常；颜色可预设或自定义。'),
           ],
         ),
+      ],
+    );
+  }
+
+  // ---- outer-card bottom buttons ----------------------------------------
+  //
+  // 底部按钮属于外卡，不属于滚动屏：一行一个开关的小菜单，
+  // 左拖拽把手图标（不再写「拖动」两字）、中名称、右它在
+  // 卡上的样子 + 展示开关；越靠上卡上越靠右紧挨「更多」，
+  // 历史固定左下、「更多」固定最右下不参与排序。展示可全
+  // 取消只留「更多」，调色板/展开也在列表里。
+
+  Widget _buttonControlsSection(BuildContext context) {
+    final CardCustomStyle c = _effectiveCustom(context);
+    final ScrollCardSettings s = c.scrollSettings;
+    final Set<String> written = _patch.custom?.setKeys ?? const <String>{};
+    final List<String> order = <String>[
+      for (final String id in s.controlOrder)
+        if (_defaultControlOrder.contains(id)) id,
+      for (final String id in _defaultControlOrder)
+        if (!s.controlOrder.contains(id)) id,
+    ];
+    void edit(CardCustomStyle Function(CardCustomStyle) fn) =>
+        _editCustom(context, fn);
+
+    Widget previewOf(String id) {
+      final SkyPalette palette = context.palette;
+      switch (id) {
+        case 'palette':
+          return Icon(Icons.palette_outlined,
+              size: 20, color: palette.textSecondary);
+        case 'expand':
+          return Icon(Icons.keyboard_arrow_down,
+              size: 20, color: palette.textSecondary);
+        case 'favorite':
+          return Icon(Icons.star_border,
+              size: 20, color: palette.textSecondary);
+        case 'drag':
+          return Icon(Icons.drag_indicator,
+              size: 20, color: palette.textSecondary);
+        case 'mainSwitch':
+          return Switch(
+            value: true,
+            onChanged: null,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          );
+        default:
+          return Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(color: palette.border),
+            ),
+            child: Text(
+              context.pick(_controlLabel(id).$1, _controlLabel(id).$2),
+              style: AppText.of(context).caption(),
+            ),
+          );
+      }
+    }
+
+    Widget row(String id, {int? dragIndex}) {
+      final SkyPalette palette = context.palette;
+      final bool shown = id == 'more' || !s.hiddenControls.contains(id);
+      return Container(
+        key: ValueKey<String>(dragIndex == null
+            ? 'card-control-row-$id'
+            : 'card-control-order-$id'),
+        margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          border: Border.all(color: palette.border),
+        ),
+        child: Row(
+          children: <Widget>[
+            if (dragIndex != null)
+              ReorderableDragStartListener(
+                index: dragIndex,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.xs),
+                  child: Icon(Icons.drag_handle,
+                      size: 20, color: palette.textSecondary),
+                ),
+              )
+            else
+              const SizedBox(width: 36),
+            Expanded(
+              child: Text(
+                context.pick(_controlLabel(id).$1, _controlLabel(id).$2),
+                style: AppText.of(context).bodySmall(),
+              ),
+            ),
+            previewOf(id),
+            const SizedBox(width: AppSpacing.sm),
+            Switch(
+              key: ValueKey<String>('card-control-show-$id'),
+              value: shown,
+              onChanged: id == 'more'
+                  ? null
+                  : (bool on) {
+                      final Set<String> next = Set<String>.of(s.hiddenControls);
+                      if (on) {
+                        next.remove(id);
+                      } else {
+                        next.add(id);
+                      }
+                      next.remove('more');
+                      edit((CardCustomStyle v) =>
+                          v.copyWith(hiddenControls: next.toList()..sort()));
+                    },
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _sectionTitle(context, '底部按钮', 'Bottom Buttons'),
         _group(
           context,
           'scrollControls',
-          '展示开关与开关顺序',
-          'Shown Controls & Control Order',
+          '展示与顺序',
+          'Shown & Order',
           modified: written.intersection(
               <String>{'hiddenControls', 'controlOrder'}).isNotEmpty,
           children: <Widget>[
-            Text(
-                context.pick('勾选要在卡上展示的开关（调色板、展开也可取消；「更多」固定最右下保留）',
-                    'Controls to show on the card (palette/expand can be hidden; More stays bottom-right)'),
-                style: AppText.of(context).caption()),
+            _hint(context, '拖把手排序，越靠上卡上越靠右；开关关掉就不展示，只留「更多」也可以。'),
             const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: <Widget>[
-                for (final (String id, String zh, String en) in _scrollControls)
-                  FilterChip(
-                    key: ValueKey<String>('card-control-show-$id'),
-                    label: Text(context.pick(zh, en)),
-                    selected: id == 'more' || !s.hiddenControls.contains(id),
-                    onSelected: id == 'more'
-                        ? null
-                        : (bool on) {
-                            final Set<String> next =
-                                Set<String>.of(s.hiddenControls);
-                            if (on) {
-                              next.remove(id);
-                            } else {
-                              next.add(id);
-                            }
-                            next.remove('more');
-                            edit((CardCustomStyle v) => v.copyWith(
-                                hiddenControls: next.toList()..sort()));
-                          },
-                  ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-                context.pick('开关顺序（拖拽排序，越靠上卡上越靠右、紧挨最右下「更多」；文字结束后剩余开关下方右往左满排续排）',
-                    'Control order (drag; top = rightmost, next to More at bottom-right)'),
-                style: AppText.of(context).caption()),
-            const SizedBox(height: AppSpacing.sm),
+            row('palette'),
+            row('expand'),
+            row('history'),
             ReorderableListView(
               key: const ValueKey<String>('card-control-order'),
               shrinkWrap: true,
@@ -1181,31 +1244,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
               },
               children: <Widget>[
                 for (int i = 0; i < order.length; i++)
-                  ListTile(
-                    key: ValueKey<String>('card-control-order-${order[i]}'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: ReorderableDragStartListener(
-                      index: i,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
-                        child: Text(context.pick('拖动', 'Drag'),
-                            style: AppText.of(context).caption()),
-                      ),
-                    ),
-                    title: Text(
-                      context.pick(_controlLabel(order[i]).$1,
-                          _controlLabel(order[i]).$2),
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                    trailing: s.hiddenControls.contains(order[i])
-                        ? Text(context.pick('已隐藏', 'Hidden'),
-                            style: AppText.of(context).caption())
-                        : null,
-                  ),
+                  row(order[i], dragIndex: i),
               ],
             ),
+            row('more'),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
@@ -1217,7 +1259,6 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 child: Text(context.pick('恢复默认顺序', 'Reset Order')),
               ),
             ),
-            _hint(context, '先排右侧开关再排左侧文字，开关不随文字变动；历史固定左下、「更多」固定最右下，按钮只显示文字。'),
           ],
         ),
       ],
@@ -1364,13 +1405,16 @@ class _CardStylePickerState extends State<CardStylePicker> {
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
-                    Text(
-                      value == null
-                          ? context.pick('跟随', 'Following')
-                          : _hexOf(current),
-                      style: AppText.of(context).mono(size: AppType.caption),
+                    Expanded(
+                      child: Text(
+                        value == null
+                            ? context.pick('跟随', 'Following')
+                            : _hexOf(current),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).mono(size: AppType.caption),
+                      ),
                     ),
-                    const Spacer(),
                     Text(context.pick('点选', 'Pick'),
                         style: AppText.of(context).caption()),
                   ],
@@ -1676,7 +1720,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                                 .body()
                                 .copyWith(fontWeight: FontWeight.w700)),
                         // Mirror the real node row: protocol
-                        // text + latency pill （流式卡字段全显，
+                        // text + latency pill （滚动卡字段全显，
                         // 旧信息四档不再改变预览）。
                         Wrap(
                           spacing: AppSpacing.sm,
@@ -1869,7 +1913,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
     return SkyCard(
       key: const ValueKey<String>('card-style-preview'),
       style: style,
-      // 卡高恒随内容（流式卡），预览与真卡一致；参数仅
+      // 卡高恒随内容（滚动卡），预览与真卡一致；参数仅
       // 兼容旧调用。
       ignoreFixedHeight: true,
       contentPadding: padding,
@@ -2041,46 +2085,23 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
-  // ---- custom editor: entries + collapsible groups -----------------------
+  // ---- outer-card details: collapsible groups --------------------------
 
-  Widget _customSection(BuildContext context, ResolvedCardStyle resolved) {
-    final String templateName =
-        context.pick(resolved.appearance.label, resolved.appearance.labelEn);
+  Widget _outerDetailSection(BuildContext context, ResolvedCardStyle resolved) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _sectionTitle(context, '自定义编辑', 'Customise'),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          children: <Widget>[
-            FilledButton.tonal(
-              key: const ValueKey<String>('card-start-custom'),
-              onPressed: _startFromTemplate,
-              child: Text(
-                  context.pick('以「$templateName」为起点', 'From $templateName')),
-            ),
-            OutlinedButton(
-              key: const ValueKey<String>('card-start-blank'),
-              onPressed: () => _startFromBlank(context),
-              child: Text(context.pick('从空白开始', 'From Blank')),
-            ),
-          ],
-        ),
-        _hint(
-            context,
-            _customStarted
-                ? '只保存你改过的项，没改的继续跟随模板与全局。点颜色行选色，分组可折叠。'
-                : '以模板为起点：数值从模板复制过来改；从空白开始：纯色底、无阴影无装饰。两种都只保存改过的项。'),
-        if (_customStarted) ...<Widget>[
-          ..._customGroups(context, resolved),
+        _sectionTitle(context, '外卡细节', 'Outer Card Details'),
+        _hint(context, '选主题后直接改这里，只保存改过的项。'),
+        ..._customGroups(context, resolved),
+        if (_hasCustom) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           OutlinedButton(
             key: const ValueKey<String>('card-clear-custom'),
             onPressed: () => _updatePatch(
                 context, (CardStylePatch p) => p.copyWith(custom: null)),
-            child: Text(context.pick(
-                '恢复模板默认（清除自定义）', 'Back to Template (Clear Custom)')),
+            child: Text(
+                context.pick('恢复主题默认（清除改动）', 'Back to Theme (Clear Changes)')),
           ),
         ],
       ],
@@ -2330,6 +2351,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
         <String>{
           'titleColor',
           'subtitleColor',
+          'titleFontSize',
+          'subtitleFontSize',
           'fontScale',
         },
         <Widget>[
@@ -2351,6 +2374,28 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   (CardCustomStyle s) => s.copyWith(subtitleColor: color))),
           _slider(
               context,
+              '标题字号',
+              'Title Size',
+              c.titleFontSize ?? AppType.title,
+              11,
+              26,
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(titleFontSize: v)),
+              format: (double v) => v.round().toString(),
+              keyName: 'card-title-font-size'),
+          _slider(
+              context,
+              '属性字号',
+              'Attribute Size',
+              c.subtitleFontSize ?? AppType.bodySmall,
+              9,
+              20,
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(subtitleFontSize: v)),
+              format: (double v) => v.round().toString(),
+              keyName: 'card-subtitle-font-size'),
+          _slider(
+              context,
               '整体字号',
               'Overall Font Scale',
               c.fontScale ?? 1,
@@ -2359,7 +2404,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
               (double v) =>
                   editSlider((CardCustomStyle s) => s.copyWith(fontScale: v)),
               format: (double v) => '${(v * 100).round()}%'),
-          _hint(context, '整体字号缩放卡内全部文字；流式卡间距固定（文字距开关一字、属性一字距），不再有密度/左右间距设置。'),
+          _hint(context, '标题/属性字号单独调，整体字号再一起缩放。'),
         ],
       ),
       (
@@ -2376,7 +2421,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
               c.badgeBackgroundColor,
               (Color color) => edit((CardCustomStyle s) =>
                   s.copyWith(badgeBackgroundColor: color))),
-          _hint(context, '小块底色是卡内展开胶囊、嵌套面等小块的底色；属性按流式卡规则左到右满排换行，徽标形设置已停用。'),
+          _hint(context, '小块底色是卡内胶囊、嵌套面等小块的底色。'),
         ],
       ),
       (
@@ -2670,9 +2715,13 @@ class _CardStylePickerState extends State<CardStylePicker> {
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
-                    Text(_hexOf(current),
-                        style: AppText.of(context).mono(size: AppType.caption)),
-                    const Spacer(),
+                    Expanded(
+                      child: Text(_hexOf(current),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              AppText.of(context).mono(size: AppType.caption)),
+                    ),
                     Text(context.pick('点选', 'Pick'),
                         style: AppText.of(context).caption()),
                   ],
@@ -2814,9 +2863,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _sectionTitle(context, '我的样式', 'My Styles'),
+        _sectionTitle(context, '我的模板', 'My Templates'),
         if (library.presets.isEmpty)
-          _hint(context, '还没有保存的样式。保存当前外观，或把内置模板复制进来再改。'),
+          _hint(context, '还没有保存的模板。选主题改好后，点下面保存为新模板。'),
         for (final CardStylePreset preset in library.presets)
           Padding(
             padding: const EdgeInsets.only(bottom: AppSpacing.sm),
@@ -2825,21 +2874,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 _presetSwatch(context, preset),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(preset.name,
-                          style: AppText.of(context)
-                              .body()
-                              .copyWith(fontWeight: FontWeight.w600)),
-                      if (preset.builtinOrigin != null)
-                        Text(
-                          context.pick('源自「${preset.builtinOrigin!.label}」模板',
-                              'From ${preset.builtinOrigin!.labelEn}'),
-                          style: AppText.of(context).caption(),
-                        ),
-                    ],
-                  ),
+                  child: Text(preset.name,
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w600)),
                 ),
                 TextButton(
                   key: ValueKey<String>('card-preset-apply-${preset.id}'),
@@ -2849,17 +2887,14 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   child: Text(context.pick('应用', 'Apply')),
                 ),
                 TextButton(
-                  key: ValueKey<String>('card-preset-copy-${preset.id}'),
+                  key: ValueKey<String>('card-preset-rename-${preset.id}'),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     minimumSize: const Size(0, 36),
                   ),
-                  child: Text(context.pick('复制', 'Duplicate')),
-                  onPressed: () => _editLibrary(
-                      library.duplicate(preset.id),
-                      context.pick('已复制「${preset.name}」，保存后生效',
-                          'Duplicated ${preset.name}, save to keep')),
+                  onPressed: () => _renamePreset(context, preset),
+                  child: Text(context.pick('重命名', 'Rename')),
                 ),
                 TextButton(
                   key: ValueKey<String>('card-preset-delete-${preset.id}'),
@@ -2876,35 +2911,49 @@ class _CardStylePickerState extends State<CardStylePicker> {
             ),
           ),
         const SizedBox(height: AppSpacing.sm),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          children: <Widget>[
-            FilledButton(
-              key: const ValueKey<String>('card-save-preset'),
-              onPressed: () => _saveCurrentPreset(context, resolved),
-              child: Text(context.pick('保存当前样式', 'Save Current Style')),
-            ),
-            OutlinedButton(
-              key: const ValueKey<String>('card-copy-builtin'),
-              onPressed: () {
-                final CardPresetLibrary next = library.copyBuiltin(
-                  resolved.appearance,
-                  CardTemplates.of(resolved.appearance, context.palette),
-                );
-                _editLibrary(
-                    next,
-                    context.pick(
-                        '已把「${resolved.appearance.label}」复制到我的样式，保存后生效',
-                        'Copied ${resolved.appearance.labelEn}, save to keep'));
-              },
-              child: Text(context.pick('复制「${resolved.appearance.label}」模板',
-                  'Copy ${resolved.appearance.labelEn} Template')),
-            ),
-          ],
+        FilledButton(
+          key: const ValueKey<String>('card-save-preset'),
+          onPressed: () => _saveCurrentPreset(context, resolved),
+          child: Text(context.pick(
+              '保存当前设置为新模板', 'Save Current Settings as New Template')),
         ),
       ],
     );
+  }
+
+  Future<void> _renamePreset(
+      BuildContext context, CardStylePreset preset) async {
+    final TextEditingController name = TextEditingController(text: preset.name);
+    final String? chosen = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick('重命名模板', 'Rename Template')),
+        content: TextField(
+          key: const ValueKey<String>('card-preset-rename-name'),
+          controller: name,
+          autofocus: true,
+          decoration: InputDecoration(labelText: context.pick('名称', 'Name')),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('card-preset-rename-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(name.text),
+            child: Text(context.pick('保存', 'Save')),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null || chosen.trim().isEmpty || !context.mounted) return;
+    final CardPresetLibrary next =
+        _draftLibrary!.rename(preset.id, chosen.trim());
+    _editLibrary(
+        next,
+        context.pick('已重命名为「${chosen.trim()}」，保存后生效',
+            'Renamed to ${chosen.trim()}, save to keep'));
   }
 
   Widget _presetSwatch(BuildContext context, CardStylePreset preset) {
@@ -2941,7 +2990,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
     final String? chosen = await showDialog<String>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        title: Text(context.pick('保存样式', 'Save Style')),
+        title: Text(context.pick('保存为新模板', 'Save as New Template')),
         content: TextField(
           key: const ValueKey<String>('card-preset-name'),
           controller: name,
@@ -2970,7 +3019,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
     _editLibrary(
         next,
-        context.pick('已保存「${next.presets.last.name}」到我的样式，点保存后写入',
+        context.pick('已保存「${next.presets.last.name}」到我的模板，点保存后写入',
             'Saved ${next.presets.last.name}, tap Save to write'));
   }
 
@@ -2979,7 +3028,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        title: Text(context.pick('删除样式', 'Delete Style')),
+        title: Text(context.pick('删除模板', 'Delete Template')),
         content: Text(context.pick('删除「${preset.name}」？已应用到卡片的外观不受影响。',
             'Delete ${preset.name}? Cards already using it keep their look.')),
         actions: <Widget>[
@@ -3095,18 +3144,6 @@ Future<void> showCardStyleEditorSheet(
                       .sectionTitle()
                       .copyWith(fontWeight: FontWeight.w800),
                 ),
-                const SizedBox(height: AppSpacing.xs),
-                Text(
-                  sheetContext.pick(
-                    '只改这一张卡的外观与滚动卡；改动先在预览里看，点保存才写入，'
-                        '取消不保存，恢复默认后重新跟随全局。'
-                        '全局与各范围的默认在「设置 → 显示与省电 → 卡片样式」里改。',
-                    'Restyles only this card; changes preview first and '
-                        'are written on Save, Cancel discards them. '
-                        'Global and scope defaults live in Settings.',
-                  ),
-                  style: AppText.of(sheetContext).bodySmall(),
-                ),
                 const SizedBox(height: AppSpacing.md),
                 Flexible(
                   child: CardStylePicker(
@@ -3139,7 +3176,7 @@ Future<void> showCardStyleEditorSheet(
   );
 }
 
-/// Small per-card style entry (「调色板」文字按钮）: opens
+/// Small per-card style entry (调色板图标锚点）: opens
 /// [showCardStyleEditorSheet] for this one card. Hidden when
 /// no provider is mounted (isolated tests), so it never
 /// promises an edit that cannot persist.
@@ -3161,8 +3198,9 @@ class CardStyleEntryButton extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!context.hasCardStyleProvider) return const SizedBox.shrink();
     final bool overridden = context.cardStyleConfig.hasOverride(slotId: slotId);
-    // 按钮只展示文字定版：调色板入口是文字按钮，已单独
-    // 设置时加粗变色区分，不再用图标。
+    // 按钮只展示文字定版的例外：调色板与展开是图标锚点，
+    // 调色板只留图标不写「调色板」三字；已单独设置时
+    // 实心图标 + 强调色区分（同首页样式按钮）。
     return TextButton(
       key: ValueKey<String>('card-style-entry-$slotId'),
       style: TextButton.styleFrom(
@@ -3181,11 +3219,12 @@ class CardStyleEntryButton extends StatelessWidget {
         slotId: slotId,
         slotLabel: slotLabel,
       ),
-      child: Text(
-        context.pick('调色板', 'Palette'),
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: overridden ? FontWeight.w700 : FontWeight.w500,
+      child: Tooltip(
+        message: context.pick('调色板', 'Palette'),
+        child: Icon(
+          overridden ? Icons.palette : Icons.palette_outlined,
+          size: 20,
+          semanticLabel: context.pick('调色板', 'Palette'),
         ),
       ),
     );

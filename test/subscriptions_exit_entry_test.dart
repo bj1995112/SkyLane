@@ -195,7 +195,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('订阅卡：折叠信息行露2行展开全显、测速在下方右往左', (WidgetTester tester) async {
+  testWidgets('订阅卡：折叠信息行露2行展开全显、下区同行测速更新拖拽开关更多右往左',
+      (WidgetTester tester) async {
     await _pumpPage(tester, withData: true);
     int scrollRowCount() => find
         .byWidgetPredicate((Widget w) =>
@@ -218,16 +219,31 @@ void main() {
     expect(speed, findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     // 按钮只展示文字：测速无闪电图标；拖拽把手是图标
-    // 控件，参与右侧开关列/续排。
+    // 控件，参与下区横排。
     expect(
         find.descendant(of: speed, matching: find.byIcon(Icons.bolt_outlined)),
         findsNothing);
     expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
     expect(find.text('拖动'), findsNothing);
-    // 精确右往左顺序由模板守；页面层守槽位齐全在右侧。
-    expect(tester.getCenter(speed).dx, greaterThan(195));
-    expect(tester.getCenter(update).dx, greaterThan(195));
-    expect(tester.getCenter(more).dx, greaterThan(195));
+    // 三区下区同一行、按序列主开关→拖拽→主操作
+    // 更新→附加测速从右往左填，更多最右下：左到
+    // 右为测速、更新、拖拽、主开关、更多，同行
+    // 不重叠（测速不再被要求挤进右半边）。
+    final Finder drag = find.byIcon(Icons.drag_indicator);
+    final Finder mainSwitch =
+        find.byKey(const ValueKey<String>('source-enabled-sub1'));
+    expect(mainSwitch, findsOneWidget);
+    for (final Finder f in <Finder>[update, drag, mainSwitch, more]) {
+      expect(tester.getCenter(f).dy, closeTo(tester.getCenter(speed).dy, 2));
+    }
+    expect(tester.getRect(speed).right,
+        lessThanOrEqualTo(tester.getRect(update).left + 0.5));
+    expect(tester.getRect(update).right,
+        lessThanOrEqualTo(tester.getRect(drag).left + 0.5));
+    expect(tester.getRect(drag).right,
+        lessThanOrEqualTo(tester.getRect(mainSwitch).left + 0.5));
+    expect(tester.getRect(mainSwitch).right,
+        lessThanOrEqualTo(tester.getRect(more).left + 0.5));
 
     await tester
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
@@ -253,6 +269,16 @@ void main() {
     expect(speed, findsOneWidget);
     expect(update, findsOneWidget);
     expect(more, findsOneWidget);
+    // 展开后下区沉到展开内容下方，仍同一行右往左。
+    expect(
+        tester.getRect(speed).top,
+        greaterThanOrEqualTo(
+            tester.getBottomLeft(find.text('example.com')).dy - 1));
+    expect(tester.getCenter(more).dy, closeTo(tester.getCenter(speed).dy, 2));
+    expect(tester.getRect(speed).right,
+        lessThanOrEqualTo(tester.getRect(update).left + 0.5));
+    expect(tester.getRect(mainSwitch).right,
+        lessThanOrEqualTo(tester.getRect(more).left + 0.5));
   });
 
   testWidgets('节点选中只用勾选表示：无当前文字、无右下空圈', (WidgetTester tester) async {
@@ -297,7 +323,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-selected-check-n3')),
         findsNothing);
     expect(find.byType(Checkbox), findsOneWidget);
-    // 没有续排操作区被空圈撑起来（三张卡都没有槽位）。
+    // 没有下区操作区被空圈撑起来（三张卡都没有槽位）。
     expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
         findsNothing);
     expect(find.byIcon(Icons.radio_button_unchecked), findsNothing);
@@ -350,7 +376,7 @@ void main() {
     );
   });
 
-  testWidgets('移出进模板槽位，文字后下方续排在更多左边', (WidgetTester tester) async {
+  testWidgets('移出进模板槽位，下区横排在更多左边', (WidgetTester tester) async {
     bool removed = false;
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light(),
@@ -373,7 +399,7 @@ void main() {
     final Finder more = find.byKey(const ValueKey<String>('node-menu-n1'));
     expect(remove, findsOneWidget);
     expect(more, findsOneWidget);
-    // 移出/更多都走模板槽位参与流式排布（精确顺序
+    // 移出/更多都走模板槽位参与下区横排（精确顺序
     // 更多最右下由模板守），不在卡外悬着。
     expect(tester.getCenter(remove).dx, greaterThan(200));
     expect(tester.getCenter(more).dx, greaterThan(200));

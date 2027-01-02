@@ -6,18 +6,17 @@ import 'card_style_picker.dart';
 import 'card_system.dart';
 import 'scroll_card.dart';
 
-/// 代理页标准卡（流式卡定版 2027-01-02，一种模板）:
+/// 代理页标准卡（滚动卡定版 2027-01-02，一种模板）:
 ///
 /// The proxy page's segments — 订阅 / 出口池 / 单一 /
 /// 全部节点 — all render through the one
-/// [SkyCardTemplate]: 先排右侧开关/控件，再排左侧
-/// 文字；标题左、调色板/展开右，属性紧接标题左到右
-/// 满排换行，摘要最多四事实、状态只说一次，文字排到
-/// 距开关一个中文字符才换行、开关不随文字变动，文字
-/// 结束后剩余开关/按钮在下方右往左满排续排、「更多」
+/// [SkyCardTemplate] 三区排布：标题左、调色板/展开右，
+/// 属性紧接标题与标题左对齐满排换行，中区滚动屏整宽，
+/// 下区历史/开关/更多同一行，摘要最多四事实、状态只说
+/// 一次，「更多」
 /// 最右下（规则见 [SkyCardTemplate]）。按钮只保留
 /// 文字（调色板/展开图标、收藏/拖拽图标控件除外）。
-/// 展开同规则：按钮从展开位置向下，文字结束后下方
+/// 展开同规则：下区在展开内容下方，按钮同行横排、
 /// 右往左；展开的 信息 / 内容 / 操作 sections
 /// ([ProxyCardSections]) 整宽在文字流里，信息段不再
 /// 重复摘要字段。The primary action and the 「更多」
@@ -32,7 +31,7 @@ import 'scroll_card.dart';
 /// style's settings, same layering: 单张卡/卡类型/
 /// 全部卡） are resolved here, so every proxy card
 /// follows the same appearance and flow rules. 文字与
-/// 开关的间距由模板定死（一字距），页面层不再传
+/// 开关的间距由模板定死，页面层不再传
 /// railGap。infoLines/history 等由调用方透传（见
 /// [ProxyStandardCard] 字段）。
 ///
@@ -214,7 +213,7 @@ List<Widget> proxySummaryFieldWidgets(
 }
 
 /// The primary-action button. One look everywhere;
-/// keyed for finders. 按钮只展示文字（流式卡定版）：
+/// keyed for finders. 按钮只展示文字（滚动卡定版）：
 /// busy 时文字后带省略号表示进行中。
 Widget proxyPrimaryActionButton(
   BuildContext context,
@@ -287,7 +286,7 @@ class ProxyFoldCapsule extends StatelessWidget {
 
 /// Template head for shells that cannot be one template
 /// card box (the all-nodes lazy sliver list): the same
-/// [SkyCardTemplate] 流式 layout, with the expanded
+/// [SkyCardTemplate] 三区 layout, with the expanded
 /// sections following as slivers below.
 /// Thin wrapper — all layout rules live in the template.
 class ProxyStandardCardHeader extends StatelessWidget {
@@ -371,7 +370,7 @@ class ProxyStandardCardHeader extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 流式文字：摘要字段展开保留（信息段只放调用方
+      // 中区信息：摘要字段展开保留（信息段只放调用方
       // info，不重复这些字段）。
       summary: proxySummaryFieldWidgets(
         context,
@@ -571,15 +570,15 @@ class ProxyCardSections extends StatelessWidget {
 }
 
 /// One standard proxy card: appearance shell + the one
-/// [SkyCardTemplate] 流式排版. 先排右侧开关/控件，
+/// [SkyCardTemplate] 三区排版. 下区横排开关/控件，
 /// 再排左侧文字：[leading] identity + full [title]
 /// 左，palette entry for [slotId] + fold capsule 右，
 /// 属性行紧接标题满排换行，摘要（[infoLines] 优先，
 /// 否则 [summaryFields]）最多四事实、状态一次，文字
-/// 距开关一字距换行。展开的 信息 / 内容 / 操作
+/// 滚动屏整宽。展开的 信息 / 内容 / 操作
 /// sections 整宽接在文字流后，never repeating the
 /// primary action or the 「更多」 entry；展开按钮从
-/// 展开位置向下、文字结束后下方右往左满排续排，
+/// 展开内容下方下区同行横排，
 /// 「更多」([headerExtra]) 最右下。[favoriteAction] /
 /// [dragHandle] / [statusControl] / [mainSwitch] /
 /// [switches] / [extraActions] / [primaryAction] /
@@ -684,17 +683,17 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget? dragHandle;
 
   /// 主开关，e.g. a subscription's enable switch，
-  /// 右侧先排、文字避开它换行。
+  /// 下区横排、序列第一紧挨更多。
   final Widget? mainSwitch;
 
-  /// 其余开关，右侧开关区，与 [extraActions] 同属
-  /// 'extra' 组；文字结束后剩余的在下方右往左续排。
+  /// 其余开关，下区横排，与 [extraActions] 同属
+  /// 'extra' 组。
   final List<Widget> switches;
 
-  /// 附加操作（只文字），文字结束后下方右往左续排。
+  /// 附加操作（只文字），下区横排。
   final List<Widget> extraActions;
 
-  /// 移出 entry （文字后下方续排，紧贴「更多」左边）.
+  /// 移出 entry （下区同行横排，紧贴「更多」左边）.
   final Widget? removeAction;
   final String sectionKeyPrefix;
   final String summaryFieldKeyPrefix;
@@ -713,7 +712,7 @@ class ProxyStandardCard extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 流式文字：摘要展开保留；信息段不再重复摘要
+      // 中区信息：摘要展开保留；信息段不再重复摘要
       // 字段（见 child）。
       summary: proxySummaryFieldWidgets(
         context,

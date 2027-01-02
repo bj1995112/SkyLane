@@ -37,9 +37,9 @@ import 'scroll_card.dart';
 /// into the config and blocks the layers below from showing
 /// through everywhere else.
 ///
-/// 流式卡定版（2027-01-02，旧卡规则全部作废）：先排右侧
-/// 开关再排左侧文字，文字距开关一个中文字符才换行，开关
-/// 不随文字变动；文字结束后剩余开关在下方右往左满排续排；
+/// 滚动卡定版（2027-01-02，旧卡规则全部作废）：先排右侧
+/// 开关再排左侧文字，滚动屏整宽，开关
+/// 不随文字变动；开关在下区同行横排、填不下到上方行继续；
 /// 按钮只显示文字（调色板/展开为图标锚点），展开同规则；
 /// 属性左到右满排换行、间距一字，标题左、调色板与展开在
 /// 右，摘要最多四事实，「更多」在最右下。排版由模板层
@@ -80,7 +80,7 @@ enum CardAppearance {
 }
 
 /// Legacy information-layout档位，兼容旧存档保留。
-/// 流式卡不再按四档排版：[CardStyleConfig.resolve] 一律
+/// 滚动卡不再按四档排版：[CardStyleConfig.resolve] 一律
 /// 解析为 [CardInfoStyle.detailed]（字段全显、展开左对齐
 /// 行），编辑器不再露出四档入口，旧存档的值不生效。
 enum CardInfoStyle {
@@ -104,7 +104,7 @@ enum CardInfoStyle {
 
 /// An information field a card can show. Callers supply values
 /// keyed by field; the resolved field set is the card kind's
-/// full set (流式卡摘要四事实由模板层截取，展开全显），旧的
+/// full set (滚动卡摘要四事实由模板层截取，展开全显），旧的
 /// 勾选字段集只兼容旧存档、不再决定显隐。
 enum CardInfoField {
   status('状态', 'Status'),
@@ -204,7 +204,7 @@ enum CardStyleScope {
 }
 
 /// Which real card a style lands on. Each kind renders its
-/// own [fields] in full （流式卡展开全显） and the editor
+/// own [fields] in full （滚动卡展开全显） and the editor
 /// previews that card (速度 / 连接数 / 时长 were removed from
 /// [CardInfoField] because no real card ever rendered them).
 enum CardKind {
@@ -400,7 +400,7 @@ enum CardGradientDirection {
   }
 }
 
-/// Legacy badge shape,兼容旧存档保留。流式卡属性左到右满排
+/// Legacy badge shape,兼容旧存档保留。滚动卡属性左到右满排
 /// 换行、一字间距，形状不再是用户设置：解析只取模板自带
 /// 值（见 card_system.dart），编辑器不再露出徽标形入口。
 enum CardBadgeShape {
@@ -430,8 +430,8 @@ enum CardBadgeShape {
   }
 }
 
-/// Legacy density档位，兼容旧存档保留。流式卡间距由定版
-/// 规则决定（一字距等），密度不再缩放内边距/行距：解析
+/// Legacy density档位，兼容旧存档保留。滚动卡间距由定版
+/// 规则决定（三区间距），密度不再缩放内边距/行距：解析
 /// 一律标准，编辑器不再露出密度入口。
 enum CardDensity {
   compact('紧凑', 'Compact', 0.75),
@@ -567,8 +567,8 @@ class CardCustomStyle {
     this.controlOrder,
   });
 
-  /// Legacy 左右间距 range/default,兼容旧存档保留。流式卡
-  /// 文字距开关固定一个中文字符，不再有 8–32 滑杆设置；
+  /// Legacy 左右间距 range/default,兼容旧存档保留。滚动卡
+  /// 三区排布固定，不再有 8–32 滑杆设置；
   /// 常量只供旧代码/存档兼容，解析不读用户存的值。
   static const double minRailGap = 8;
   static const double maxRailGap = 32;
@@ -664,7 +664,7 @@ class CardCustomStyle {
   /// Effect strength, 0..1 (highlight brightness / pulse depth).
   final double? borderEffectIntensity;
 
-  /// Legacy 自适应高度开关，兼容旧存档保留。流式卡高度一律
+  /// Legacy 自适应高度开关，兼容旧存档保留。滚动卡高度一律
   /// 随内容（滚动行数决定折叠高），解析恒为自适应，编辑器
   /// 不再露出开关，旧存档的关/固定值不生效。
   final bool? adaptiveHeight;
@@ -672,7 +672,7 @@ class CardCustomStyle {
   /// Legacy 固定高度，兼容旧存档保留，解析不读。
   final double? fixedHeight;
 
-  /// Legacy 左右间距，兼容旧存档保留。流式卡文字距开关
+  /// Legacy 左右间距，兼容旧存档保留。滚动卡文字距开关
   /// 固定一个中文字符，解析不读用户存的值，编辑器不再
   /// 露出滑杆。
   final double? railGap;
@@ -1393,7 +1393,7 @@ class CardCustomStyle {
             latencyFontSize != null && latencyFontSize != base.latencyFontSize
                 ? latencyFontSize
                 : null,
-        // 流式卡停用项（徽标形/密度/自适应·固定高度/左右
+        // 滚动卡停用项（徽标形/密度/自适应·固定高度/左右
         // 间距）永不写入：旧存档/旧预设带进来也在保存时
         // 被稀疏 diff 丢弃，不再复活成死设置。
         badgeShape: null,
@@ -1785,7 +1785,7 @@ class CardStylePatch {
 
 /// A fully layered style, ready to render: appearance is
 /// decided, [infoStyle] is always detailed and [fields] the
-/// kind's full field set （流式卡）, and [custom] carries the
+/// kind's full field set （滚动卡）, and [custom] carries the
 /// merged custom values
 /// (still sparse — the template fills the gaps at render time,
 /// see `ResolvedCardStyle.visual` in card_system.dart).
@@ -1818,7 +1818,7 @@ class ResolvedCardStyle {
   /// clipped to what that kind of card renders.
   final CardKind kind;
 
-  /// Legacy 左右间距兼容读数：恒为旧默认值。流式卡文字距
+  /// Legacy 左右间距兼容读数：恒为旧默认值。滚动卡文字距
   /// 开关固定一个中文字符，模板不再读这个值，用户旧存档
   /// 里存的间距也不再影响排版。
   double get railGap => CardCustomStyle.defaultRailGap;
@@ -1835,7 +1835,7 @@ class ResolvedCardStyle {
     if (kind == this.kind) return this;
     return ResolvedCardStyle(
       appearance: appearance,
-      // 流式卡：换卡种也恒详细 + 该卡种全字段，旧四档/勾选
+      // 滚动卡：换卡种也恒详细 + 该卡种全字段，旧四档/勾选
       // 不再改变显隐。
       infoStyle: CardInfoStyle.detailed,
       fields: kind.fields,
@@ -1871,7 +1871,7 @@ class CardStyleConfig {
   });
 
   /// Factory default: 奶油渐变， no custom values. （信息样式
-  /// 恒详细、卡高恒随内容、文字距开关恒一字——流式卡定版，
+  /// 恒详细、卡高恒随内容、三区排布固定——滚动卡定版，
   /// 不是可调设置，故不在出厂值里登记。）
   static const CardStylePatch factoryGlobal = CardStylePatch(
     appearance: CardAppearance.creamGradient,
@@ -2011,7 +2011,7 @@ class CardStyleConfig {
     final CardStylePatch? slotPatch =
         slotId == null ? null : _slotPatch(slotId);
     if (slotPatch != null) merged = slotPatch.mergeOver(merged);
-    // 流式卡：旧存档的信息样式四档/勾选字段一律停用，恒
+    // 滚动卡：旧存档的信息样式四档/勾选字段一律停用，恒
     // 详细 + 该卡种全字段（摘要四事实/展开全显由模板截取）。
     final Set<CardInfoField> checked =
         merged.fields ?? CardInfoField.customDefaults.toSet();

@@ -120,6 +120,14 @@ void main() {
     expect(
         find.byKey(const ValueKey<String>('home-other-routes-speed-refresh')),
         findsOneWidget);
+    // 一个功能只叫「测速」，不拼「测速刷新」；小文字按钮。
+    expect(find.text('测速刷新'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byKey(
+                const ValueKey<String>('home-other-routes-speed-refresh')),
+            matching: find.text('测速')),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
@@ -139,6 +147,10 @@ void main() {
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
         findsOneWidget);
+    expect(find.text('测速刷新'), findsNothing);
+    final Size speedSize = tester.getSize(
+        find.byKey(const ValueKey<String>('home-other-routes-speed-refresh')));
+    expect(speedSize.height, lessThanOrEqualTo(44));
 
     // 再点收起：只留展开行，状态回到折叠。
     await tester.tap(find.byKey(toggle));

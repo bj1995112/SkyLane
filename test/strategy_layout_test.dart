@@ -94,7 +94,9 @@ void main() {
         CardAppearance.creamGradient);
   });
 
-  testWidgets('tabs default and one-page scroll keep every entry',
+  testWidgets(
+      'tabs default and one-page scroll keep every entry; '
+      'expanded scene bottom row sinks below content',
       (WidgetTester tester) async {
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
@@ -191,10 +193,9 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // 流式卡定版（旧 F 底部一排作废）：先排右侧开关
-    // 再排左侧文字——主操作「切换场景」在右侧列
-    // （展开锚点下方、展开内容 QUIC 行上方），
-    // 「更多」是右下锚点在最后一行最右。
+    // 滚动卡三区：展开后下区沉到展开内容（QUIC
+    // 状态）下方，主操作「切换场景」与「更多」
+    // 下区同一行、「更多」最右下。
     final Finder expandedSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
@@ -204,14 +205,17 @@ void main() {
     expect(expandedSwitch, findsOneWidget);
     expect(quicStatus, findsOneWidget);
     expect(sceneMenu, findsOneWidget);
-    expect(tester.getCenter(expandedSwitch).dy,
-        lessThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getRect(expandedSwitch).top,
+        greaterThanOrEqualTo(tester.getRect(quicStatus).bottom - 1));
     expect(tester.getCenter(expandedSwitch).dx,
         greaterThan(tester.getSize(find.byType(StrategyPage)).width / 2));
+    expect(tester.getRect(sceneMenu).top,
+        greaterThanOrEqualTo(tester.getRect(quicStatus).bottom - 1));
+    // 下区同一行：切换场景在更多左边、不重叠。
     expect(tester.getCenter(sceneMenu).dy,
-        greaterThan(tester.getCenter(quicStatus).dy));
-    expect(tester.getRect(sceneMenu).right,
-        greaterThanOrEqualTo(tester.getRect(expandedSwitch).right - 0.5));
+        closeTo(tester.getCenter(expandedSwitch).dy, 2));
+    expect(tester.getRect(expandedSwitch).right,
+        lessThanOrEqualTo(tester.getRect(sceneMenu).left + 0.5));
     await tester.ensureVisible(expandedSwitch);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(expandedSwitch);

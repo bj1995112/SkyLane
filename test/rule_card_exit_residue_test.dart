@@ -363,8 +363,8 @@ void main() {
   });
 
   testWidgets(
-      'drag icon before main switch in right switch area, 编辑 '
-      'in flow slot; immediate drag (no long-press)', (tester) async {
+      'bottom row right-to-left: 编辑, drag, main switch '
+      'same row; immediate drag (no long-press)', (tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -381,8 +381,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // 右侧开关区：拖拽图标控件在主开关前，编辑只文字
-    // 参与流式排布不沉底不藏更多。
+    // 三区下区：编辑只文字参与下区横排不藏更多。
     final Finder moreFinder =
         find.byKey(const ValueKey<String>('policy-edit-rule-a'));
     expect(moreFinder, findsOneWidget);
@@ -391,14 +390,20 @@ void main() {
     final Offset switchC = tester.getCenter(switchFinder);
     final Offset dragC = tester.getCenter(dragFinder);
     final Offset moreC = tester.getCenter(moreFinder);
-    // 拖拽图标控件与主开关在右侧开关列（可上下排），
-    // 编辑槽位在右侧续排区；精确流式顺序由模板守。
-    expect(dragC.dx, greaterThan(195));
-    expect(switchC.dx, greaterThan(195));
-    expect(moreC.dx, greaterThan(195));
-    expect(tester.getTopRight(moreFinder).dx,
-        greaterThanOrEqualTo(tester.getTopRight(switchFinder).dx - 0.5),
-        reason: 'edit right edge aligns right switch column');
+    // 三区下区同一行、按序列主开关→拖拽→主操作
+    // 从右往左填（本卡无更多）：主开关最右，拖拽
+    // 在其左，编辑再左，三者同行不重叠、不再排
+    // 右侧开关列上下堆。
+    expect(dragC.dy, closeTo(switchC.dy, 2));
+    expect(moreC.dy, closeTo(switchC.dy, 2));
+    expect(tester.getRect(moreFinder).right,
+        lessThanOrEqualTo(tester.getRect(dragFinder).left + 0.5),
+        reason: '编辑 left of drag in bottom row');
+    expect(tester.getRect(dragFinder).right,
+        lessThanOrEqualTo(tester.getRect(switchFinder).left + 0.5),
+        reason: 'drag left of main switch in bottom row');
+    expect(switchC.dx, greaterThan(dragC.dx));
+    expect(dragC.dx, greaterThan(moreC.dx));
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(
@@ -423,8 +428,8 @@ void main() {
   });
 
   testWidgets(
-      'folded match line carries full detail single-line; '
-      'expanded shows the full detail', (tester) async {
+      'folded match line wraps full detail in full-width '
+      'scroll screen; expanded shows the full detail', (tester) async {
     final List<String> suffixes = <String>[
       for (int i = 0; i < 14; i++) 's$i.example.com',
     ];
@@ -440,14 +445,24 @@ void main() {
     }
     await tester.enterText(find.byType(TextField).first, '规则A');
     await tester.pump(const Duration(milliseconds: 300));
-    // 折叠滚动屏匹配行带全量明细、单行省略（视觉只露
-    // 开头，计数摘要不再出现）；出口行同屏第二行。
+    // 三区中区滚动屏整宽：折叠匹配行带全量明细、
+    // 长行换行全文不省略（计数摘要不再出现）；
+    // 出口行同屏其后。
     final Finder matchLine = find.textContaining(
         '匹配  后缀 s0.example.com、s1.example.com',
         findRichText: true);
     expect(matchLine, findsOneWidget);
-    expect(tester.widget<RichText>(matchLine).maxLines, 1);
-    expect(tester.widget<RichText>(matchLine).overflow, TextOverflow.ellipsis);
+    final RichText matchText = tester.widget<RichText>(matchLine);
+    expect(matchText.maxLines, isNull);
+    expect(matchText.overflow, isNot(TextOverflow.ellipsis));
+    expect(matchText.text.toPlainText(), contains('s13.example.com'));
+    // 整宽换行：行宽占满滚动屏内宽（只扣屏内边距），
+    // 高度超过单行，证明是换行全文而非单行裁切。
+    final Rect screen = tester.getRect(
+        find.byKey(const ValueKey<String>('scroll-info-screen')).first);
+    expect(tester.getSize(matchLine).width,
+        greaterThanOrEqualTo(screen.width - 32));
+    expect(tester.getSize(matchLine).height, greaterThan(40));
     expect(find.textContaining('等 14 项'), findsNothing);
     // 展开：滚动屏全显（匹配行仍在）+ 全量明细整宽换行。
     await _tapVisible(tester, find.text('规则A').last);

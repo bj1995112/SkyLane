@@ -394,15 +394,14 @@ List<ScrollInfoLine> nodeScrollInfoLines(
 /// 全部 / 未分组 / 分组展开， 策略 → 出口池 / 规则手动指定， 首页
 /// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
 /// 编辑多选， 池编辑成员勾选， 全局搜索定位）, rendered through
-/// the one [SkyCardTemplate] （流式卡定版 2027-01-02):
+/// the one [SkyCardTemplate] （滚动卡定版 2027-01-02):
 /// flag badge + bold full-wrapping name 左， 调色板/展开
 /// 右， attribute chips 紧接标题满排换行 (hop / other-pool
 /// chips capped, overflow counted; favorite state only on
 /// the star), summary hard-capped at four facts （协议 /
-/// 延迟 / 来源）, 状态只说一次；先排右侧开关/控件
-/// （收藏/拖拽图标控件除外按钮只文字），文字距开关一
-/// 字距换行、开关不随文字变动，剩余控件文字后下方
-/// 右往左满排续排 — 「更多」最右下， then [removeAction]
+/// 延迟 / 来源）, 状态只说一次；下区历史/开关/更多
+/// 同一行横排（收藏/拖拽图标控件除外按钮只文字）
+/// — 「更多」最右下， then [removeAction]
 /// (no ⓘ anywhere). Selected state is stated exactly
 /// once, by a check: the entrance's own checkbox
 /// ([memberChecked], 池编辑成员）, the hop chip
@@ -523,7 +522,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // Card style: global < 代理 scope < this node's slot.
     // Appearance paints the row shell; the info style gates
     // 协议 / 延迟 / 地区 / 状态 chips (name always shows);
-    // 文字与右侧开关一字距由模板定死，页面不传间距。
+    // 三区排布由模板定死，页面不传间距。
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
             scope: CardStyleScope.proxy,
@@ -864,7 +863,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
               favoriteAction: favoriteStar,
-              // 移出进模板槽位，文字后下方续排紧贴「更多」左边（模板
+              // 移出进模板槽位，下区同行横排紧贴「更多」左边（模板
               // remove 槽位右往左排第二），不在卡外悬着。
               removeAction: widget.removeAction,
               moreAction: moreTap == null

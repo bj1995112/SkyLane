@@ -1,7 +1,7 @@
 // Card system: layered style model (global < scope < slot),
 // fields clipped to the card kind, sparse-diff writes, built-in
 // templates + blank start, named preset library, legacy
-// info-style/height/gap settings retired by 流式卡，
+// info-style/height/gap settings retired by 滚动卡，
 // animated border effects and the draft picker (sticky real
 // preview, save / cancel / undo).
 import 'dart:math' as math;
@@ -855,7 +855,9 @@ void main() {
       await tester.ensureVisible(finder);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(finder);
-      await tester.pump(const Duration(milliseconds: 400));
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
 
     Future<void> save(WidgetTester tester) => tapVisible(
@@ -998,9 +1000,7 @@ void main() {
           },
         ),
       );
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-start-custom')));
-      // Groups are collapsible; only 背景 starts open.
+      // No gate: detail groups show directly; only 背景 starts open.
       expect(find.byKey(const ValueKey<String>('card-custom-group-accent')),
           findsOneWidget);
       expect(find.text('显示左边条'), findsNothing);
@@ -1029,7 +1029,7 @@ void main() {
       expect(config.global.appearance, CardAppearance.sakura);
     });
 
-    testWidgets('blank entry + colour point-select write only diffs',
+    testWidgets('no blank entry; colour point-select writes only diffs',
         (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
       await _pump(
@@ -1045,13 +1045,13 @@ void main() {
           },
         ),
       );
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-start-blank')));
-      await save(tester);
-      expect(config.resolve().appearance, CardAppearance.minimal);
-      expect(config.global.custom!.isComplete, isFalse);
-      expect(config.resolve().visual(SkyPalette.light).gradient, isNull);
+      expect(
+          find.byKey(const ValueKey<String>('card-start-blank')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('card-start-custom')),
+          findsNothing);
 
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-bg-solid')));
       // Colour rows are tap-to-pick: open, tap a swatch, done.
       final Finder colour =
           find.byKey(const ValueKey<String>('card-color-background'));
@@ -1061,13 +1061,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await save(tester);
       expect(config.global.custom!.backgroundColor, const Color(0xFFDB2777));
-      // gradientEnabled equals the minimal template's, so the
-      // diff drops it; the render is still solid.
-      expect(config.global.custom!.gradientEnabled, isNull);
-      expect(config.resolve().visual(SkyPalette.light).gradient, isNull);
+      expect(config.global.custom!.gradientEnabled, isFalse);
     });
 
-    testWidgets('流式卡旧入口已删：无信息四档/字段勾选/间距/高度', (WidgetTester tester) async {
+    testWidgets('滚动卡旧入口已删：无信息四档/字段勾选/间距/高度', (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
       await _pump(
         tester,
@@ -1102,11 +1099,10 @@ void main() {
       expect(find.text('信息样式'), findsNothing);
       expect(find.text('左右间距'), findsNothing);
       expect(find.text('卡片高度'), findsNothing);
-      // 滚动卡设置仍在第一屏。
-      expect(find.text('滚动卡'), findsWidgets);
-      // 自定义分组里密度/徽标形入口已删，小块底色保留。
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-start-custom')));
+      // 默认外卡页，滚动卡按键在顶部。
+      expect(find.byKey(const ValueKey<String>('card-editor-page-scroll')),
+          findsOneWidget);
+      // 外卡细节分组里密度/徽标形入口已删，小块底色保留。
       await tapVisible(
           tester, find.byKey(const ValueKey<String>('card-custom-group-text')));
       await tapVisible(tester,
@@ -1138,39 +1134,34 @@ void main() {
         ),
       );
 
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-copy-builtin')));
-      expect(library.presets, isEmpty); // draft
-      await save(tester);
-      expect(library.presets, hasLength(1));
-      expect(library.presets.single.name, '奶油渐变 副本');
-      expect(library.presets.single.patch.custom!.isComplete, isTrue);
-
+      expect(find.byKey(const ValueKey<String>('card-copy-builtin')),
+          findsNothing);
       await tapVisible(
           tester, find.byKey(const ValueKey<String>('card-save-preset')));
       await tester.enterText(
-          find.byKey(const ValueKey<String>('card-preset-name')), '我的样式');
+          find.byKey(const ValueKey<String>('card-preset-name')), '我的模板');
       await tester
           .tap(find.byKey(const ValueKey<String>('card-preset-save-confirm')));
       await tester.pump(const Duration(milliseconds: 400));
+      expect(library.presets, isEmpty); // draft until save
+      await save(tester);
       expect(library.presets, hasLength(1));
-      await save(tester);
-      expect(library.presets, hasLength(2));
-      expect(library.presets.last.name, '我的样式');
+      expect(library.presets.single.name, '我的模板');
+      expect(library.presets.single.patch.custom!.isComplete, isTrue);
 
-      final String savedId = library.presets.last.id;
+      final String savedId = library.presets.single.id;
+      expect(find.byKey(ValueKey<String>('card-preset-copy-$savedId')),
+          findsNothing);
       await tapVisible(
-          tester, find.byKey(ValueKey<String>('card-preset-copy-$savedId')));
-      await save(tester);
-      expect(library.presets, hasLength(3));
-      final String copyId = library.presets.last.id;
-      await tapVisible(
-          tester, find.byKey(ValueKey<String>('card-preset-delete-$copyId')));
+          tester, find.byKey(ValueKey<String>('card-preset-rename-$savedId')));
+      await tester.enterText(
+          find.byKey(const ValueKey<String>('card-preset-rename-name')),
+          '改名模板');
       await tester.tap(
-          find.byKey(const ValueKey<String>('card-preset-delete-confirm')));
+          find.byKey(const ValueKey<String>('card-preset-rename-confirm')));
       await tester.pump(const Duration(milliseconds: 400));
       await save(tester);
-      expect(library.presets, hasLength(2));
+      expect(library.presets.single.name, '改名模板');
 
       // Apply writes only the diff against the layer below.
       await tapVisible(

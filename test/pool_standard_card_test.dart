@@ -135,15 +135,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.textContaining('测速  08:00 已测 · 下次 08:15'), findsOneWidget);
     expect(find.textContaining('当前延迟'), findsNothing);
-    // 流式槽位：编辑/测速文字后下方右往左续排，更多
+    // 下区槽位：编辑/测速同行横排，更多
     // 最右下（dx 最大、dy 不高于其余）。按钮只文字：
     // 编辑无笔图标。
     expect(find.byIcon(Icons.edit_outlined), findsNothing);
     final Offset edit = tester.getCenter(find.text('编辑'));
     final Offset speed = tester.getCenter(find.text('测速'));
     final Offset more = tester.getCenter(find.text('更多'));
-    // 精确流式顺序（更多最右下）由模板定版守；页面层
-    // 守槽位齐全、都在右侧续排区、各只一份。
+    // 精确下区顺序（更多最右下）由模板定版守；页面层
+    // 守槽位齐全、都在下区同一行、各只一份。
     expect(edit.dx, greaterThan(195));
     expect(speed.dx, greaterThan(195));
     expect(more.dx, greaterThan(195));

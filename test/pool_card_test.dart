@@ -180,7 +180,7 @@ void main() {
     expect(
         find.descendant(of: firstLine, matching: find.textContaining(shown)),
         findsOneWidget);
-    // 流式卡：文字左到右满排换行，长值全文可见不截断
+    // 滚动卡：文字满排换行，长值全文可见不截断
     // （不单行省略），卡高随文字。
     final Text current = tester.widget<Text>(find.textContaining(shown));
     expect(current.maxLines, isNull);
@@ -210,7 +210,7 @@ void main() {
     expect(find.textContaining('当前  日本01'), findsOneWidget);
     final double shortHeight =
         tester.getSize(find.byType(PoolStandardCard)).height;
-    // 流式卡文字换行全文：长当前名让卡变高，不截断。
+    // 滚动卡文字换行全文：长当前名让卡变高，不截断。
     expect(longHeight, greaterThan(shortHeight));
     _expectCardElements(
       tester,
@@ -260,7 +260,7 @@ void main() {
       const String shown = '当前  日本高速02|BGP|流媒体';
       expect(find.textContaining(shown), findsOneWidget,
           reason: 'scale $scale');
-      // 流式文字任意字号换行全文，不单行截断。
+      // 滚动屏文字任意字号换行全文，不单行截断。
       expect(
         tester.widget<Text>(find.textContaining(shown)).maxLines,
         isNull,

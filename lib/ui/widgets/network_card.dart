@@ -1145,7 +1145,7 @@ class _NetworkCardState extends State<NetworkCard> {
         borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: context.palette.border),
       ),
-      // 流式卡展开区避让右侧开关后可能只剩窄宽，
+      // 展开区整宽，
       // 大字号时徽标+复制+箭头固定件本身就超宽：
       // 与 hero 同口径窄宽/大字号改上下排（徽标独行、
       // IP 与地区整宽、复制/箭头沉底行右对齐），不溢出

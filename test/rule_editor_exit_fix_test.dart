@@ -149,7 +149,7 @@ Future<void> _openRule(WidgetTester tester, String name) async {
 }
 
 Future<void> _openPanel(WidgetTester tester) async {
-  // 流式卡定版后规则卡的「编辑」常驻右侧列，编辑器
+  // 滚动卡定版后规则卡的「编辑」常驻下区，编辑器
   // 抽屉打开时也能找到，不能再拿它当面板已开的
   // 标志；面板开没开看面板自己的启用策略开关。
   if (find

@@ -242,14 +242,14 @@ void main() {
           HomeTrafficCollapsedStyle.fiveTiles);
       expect(find.text('流量与会话'), findsOneWidget);
       expect(find.text('收起'), findsOneWidget);
-      // 样式按钮只展示文字「调色板」，无图标、无样式胶囊。
+      // 样式按钮是调色板图标锚点，无文字、无样式胶囊。
       expect(find.text('样式'), findsNothing);
-      expect(find.byIcon(Icons.palette_outlined), findsNothing);
+      expect(find.text('调色板'), findsNothing);
       expect(
           find.descendant(
               of: find.byKey(
                   const ValueKey<String>('home-trafficSession-style-menu')),
-              matching: find.text('调色板')),
+              matching: find.byIcon(Icons.palette_outlined)),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-packet-river-panel')),
           findsOneWidget);

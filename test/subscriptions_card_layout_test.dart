@@ -231,12 +231,13 @@ void main() {
     // a readable width instead of squeezing to a stub.
     expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(110));
     // Protocol is the node scroll queue's first line
-    // （协议 → 延迟 → 来源 → 所属池当前）, one fixed row;
-    // the name above still wraps in full.
+    // （协议 → 延迟 → 来源 → 所属池当前）; long lines wrap
+    // in full, never ellipsis-cropped.
     expect(find.textContaining('协议  VLESS'), findsWidgets);
     final Text protocol =
         tester.widget<Text>(find.textContaining('协议  VLESS').first);
-    expect(protocol.maxLines, 1);
+    expect(protocol.maxLines, isNull);
+    expect(protocol.overflow, isNot(TextOverflow.ellipsis));
     expect(protocol.textSpan!.toPlainText(), '协议  VLESS');
   });
 }

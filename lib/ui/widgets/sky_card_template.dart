@@ -9,100 +9,68 @@ import '../../app/l10n.dart';
 import 'card_style.dart';
 import 'scroll_card.dart';
 
-/// SkyLane 卡片标准模板（流式卡唯一规则，
-/// 2027-01-02 用户最终定版；旧上中下三区/底部
-/// 一排收纳/左右列规则全部作废，不再并行保留）。
+/// SkyLane 卡片标准模板（滚动卡三区规则，
+/// 2027-01-02 用户定版；完整版见
+/// docs/scroll-card-rules.md。滚动卡的右侧开关
+/// 列绕排只属于主线，滚动卡不套用）。
 ///
-/// 排布顺序：先排右侧开关，再排左侧文字。
-/// 调色板/展开是右上图标锚点（标题左、锚点右，
-/// 第一行等高：标题单行矮于锚点时在锚点高内
-/// 居中，锚点顶与标题第一行顶齐平；长标题换行
-/// 不截断，锚点先收缩保标题最小宽，头部永不
-/// 重叠）。其余开关/按钮从展开（无展开时调色板，
-/// 都没有时卡顶）正下方起依次向下排右侧列、
-/// 右对齐；开关位置先定、不随文字换行变动。
-/// 左侧文字（标题→属性→滚动屏/摘要→展开内容）
-/// 从左到右排到距右侧开关一个中文字符才换行，
-/// 没排完从左侧下一行继续；一字距按该块当前
-/// 文字字号算（标题/属性/摘要/展开内容分别取
-/// 其字号×系统字号缩放），旧 railGap 8–32
-/// 可调间距不再决定文字-开关距离（[gap] 参数
-/// 保留兼容、明确废弃忽略）。每块文字的可用宽
-/// 按与其纵向跨度重叠的开关避让：块旁开关窄
-/// 时文字可排得更靠右，块旁无开关时整宽排满；
-/// 文字永不与开关重叠。
-///
-/// 属性紧接标题下，与标题文字左对齐（有
-/// leading 图标时属性左边缘对齐标题文字左边缘，
-/// 不对齐卡边、不缩进不居中），和文字一样从左
-/// 到右依次排列、与开关保持一个中文字符间距，
-/// 排不完下一行左到右且换行后仍左对齐；属性
-/// 可满屏排满再换行（仍避开右侧开关一字距），
+/// 上区：标题靠左，调色板图标+展开靠右上，
+/// 第一行等高（标题单行矮于锚点时在锚点高内
+/// 居中；长标题换行不截断，锚点先收缩保标题
+/// 最小宽，头部永不重叠）。属性紧跟标题、与
+/// 标题文字左对齐（有 leading 时对齐标题文字
+/// 左边缘），满屏排满才换行，换行后仍左对齐；
 /// 没有属性不渲染不占位。
 ///
-/// 开关多、文字少：文字结束后，剩余开关在最后
-/// 一行文字下方从右往左续排（同一条序列接着排，
-/// 先占最右、依次往左），满排后下一行继续从
-/// 右往左；不收进「更多」逃避续排。超宽开关
-/// （宽过卡内宽减一字距再减至少一字宽文字，
-/// 见 docs/flow-card-rules.md 第 8 节）不进
-/// 右列、改到续排区先占最右，后续窄开关仍可
-/// 回右侧列（不 latch）。「更多」汉字是右下
-/// 锚点、不在开关序列内，恒在最后一行最右；
-/// 只有 hiddenControls 主动取消展示的控件才进
-/// 「更多」单（仍可操作），装不下不再是进
-/// 「更多」的理由。无隐藏项、无原 moreAction
-/// 时不留「更多」。
+/// 中区：滚动屏整宽，不被任何开关挤窄。
+/// [infoLines] 优先；没给时 [summary] 字段逐个
+/// 转 [ScrollInfoLine]，[summaryWidget] 同理
+/// （多子容器逐字段转行，单个自绘块退化为
+/// 一行一块块滚动，不丢真实控件与键）。摘要
+/// 防御不变：最多四事实、去重、状态只说一次
+/// （[infoLines] 不受四字段上限）。默认上下
+/// 滚动露设定行数，长行换行全文不裁切；展开
+/// 默认全显不滚，settings.expandScroll 开则
+/// 展开也滚；settings.scrollEnabled 关时静止
+/// 显示设定行数（showAll 则全显）。全部卡默认
+/// 滚动、屏外停滚、单卡可停，由滚动屏组件与
+/// 设置负责。hideSummaryWhenExpanded 的存量卡
+/// 展开仍隐藏中区。展开内容整宽在中区下方。
+///
+/// 下区：历史、开关、更多同一行——历史左下，
+/// 开关/按钮横排，更多汉字最右下。开关按
+/// 序列从右往左填（序列第一个紧挨更多）；
+/// 一行填不下的开关到上方行继续右往左排，
+/// 满排再上一行，不收进「更多」逃避排布，
+/// 也不与历史/更多分两行留大空白。只有
+/// hiddenControls 主动取消展示的控件才进
+/// 「更多」单（仍可操作）；无隐藏项、无原
+/// moreAction 时不留「更多」。没有历史不占位，
+/// hiddenControls 含 'history' 时历史进更多。
+/// 展开/折叠下区位置与集合不变。
 ///
 /// 按钮只保留文字：主操作/附加/移出等普通操作
 /// 按钮不渲染图标（模板剥掉已知按钮类型的图标，
 /// 图标型移出钮按其 tooltip 转文字钮；自绘控件
 /// 内部图标模板拆不开，调用方须自备纯文字）；
-/// 调色板/展开保留图标锚点，收藏/拖拽为图标
-/// 控件可保留图标，开关/状态原样。
+/// 调色板/展开保留图标锚点，收藏/拖拽/主开关
+/// 保留图标/开关形态，在下区横排参与序列。
 ///
-/// 展开与折叠同一套规则：按钮/开关从展开按钮
-/// 位置依次向下排右侧列，左侧展开文字结束后
-/// 剩余开关在下面一行从右往左续排；展开不另设
-/// 底部沉底/上提特例，折叠也不另设。
-///
-/// 中区滚动屏保留：[infoLines] 优先；没给时
-/// [summary] 字段逐个转 [ScrollInfoLine]，
-/// [summaryWidget] 同理（多子容器逐字段转行，
-/// 单个自绘块退化为一行一块块滚动，不丢真实
-/// 控件与键）。摘要防御不变：最多四事实、去重、
-/// 状态只说一次（[infoLines] 不受四字段上限）。
-/// 展开默认全显不滚、长文本换行全文可见，
-/// settings.expandScroll 开则展开也滚且仍单行
-/// 省略；settings.scrollEnabled 关时静止显示
-/// 设定行数（showAll 则全显）。屏外停滚由滚动
-/// 屏组件负责。hideSummaryWhenExpanded 的存量
-/// 卡展开仍隐藏中区。
-///
-/// 历史保留滚动卡左下历史：与「更多」同在最后
-/// 一行，历史贴左、「更多」贴右，中间不放开关
-/// （续排在它们上方排完）；极窄同行放不下时
-/// 历史上一行靠左、「更多」下一行靠右。
-/// hiddenControls 含 'history' 时历史进「更多」。
-///
-/// 控件序列默认序（竖排自上而下、续排右往左
-/// 同一条序列）：主开关→收藏→拖拽→状态→其余
-/// 开关→主操作→附加→移出。编辑无论主操作还是
-/// 附加都是纯文字「编辑」参与同一流式排布，
-/// 不单独沉底、不藏更多；拖拽把手图标控件在
-/// 主开关后、收藏紧贴一带参与右列顺序，文字
-/// 绕排避开它一字距，文字结束后随剩余开关
-/// 右往左续排，不沉底部。controlOrder 定序时
-/// [0] 排最上（紧接展开下方），依次向下、再
-/// 右往左续排，未列出的按默认序跟在后面。
-/// hiddenControls/
-/// controlOrder 参数给了就覆盖 settings 对应
-/// 字段（空集/空表 = 不隐藏/默认序），一键推荐
-/// 经 settings 注入的隐藏/定序照常生效。
-/// 设置来源：[scrollSettings] > [ScrollCardScope]
-/// > 默认。历史来源：[historyEntries] > scope。
-/// 同一对象跨页一致由本模板层保证：各页只传
-/// 字段与控件，不自设布局口径。
+/// 控件序列默认序（下区右往左同一条序列）：
+/// 主开关→收藏→拖拽→状态→其余开关→主操作→
+/// 附加→移出。编辑无论主操作还是附加都是纯
+/// 文字「编辑」在下区横排，不藏更多。
+/// controlOrder 定序时 [0] 最靠右（紧挨更多），
+/// 依次往左、满排上一行继续，未列出的按默认
+/// 序跟在后面。hiddenControls/controlOrder
+/// 参数给了就覆盖 settings 对应字段（空集/
+/// 空表 = 不隐藏/默认序），一键推荐经 settings
+/// 注入的隐藏/定序照常生效。设置来源：
+/// [scrollSettings] > [ScrollCardScope] > 默认。
+/// 历史来源：[historyEntries] > scope。同一对象
+/// 跨页一致由本模板层保证：各页只传字段与
+/// 控件，不自设布局口径。旧 gap 参数保留兼容、
+/// 明确废弃忽略。
 ///
 /// Colours and type come from the ambient
 /// [SkyPalette] / [AppText]. The fold capsule
@@ -112,30 +80,30 @@ import 'scroll_card.dart';
 /// imports this template — a direct import would
 /// close a cycle).
 class SkyCardTemplate extends StatefulWidget {
-  /// 操作槽的高度上限：调色板/展开锚点与流式
+  /// 操作槽的高度上限：调色板/展开锚点与下区
   /// 开关/星标/把手/主操作/移出/「更多」/历史
   /// 都收进这一高，不被大按钮撑高。随系统字号
   /// 等比放大，大字不裁文字。
   static const double railSlotMaxHeight = 32;
 
   /// 控件之间的横间距（定版 8）：调色板与展开
-  /// 锚点、续排行内开关、历史与开关行同用。
+  /// 锚点、下区行内开关、历史与开关同用。
   static const double controlSpacing = AppSpacing.sm;
 
   /// 调色板与展开胶囊之间的横间距（同
   /// [controlSpacing]）。
   static const double railSpacing = controlSpacing;
 
-  /// 文字区与下方续排/历史行之间的竖间距
-  /// （定版 10）；无续排无历史时不占位。
+  /// 中区/展开内容与下区之间的竖间距
+  /// （定版 10）；无下区时不占位。
   static const double actionBarTopGap = AppSpacing.s10;
 
-  /// 旧每排上限已退役：流式卡续排行按宽度满排
-  /// 换行、无每排个数上限；保留常量兼容存量引用。
+  /// 旧每排上限已退役：下区按宽度满排换行、
+  /// 无每排个数上限；保留常量兼容存量引用。
   static const int maxPerRow = 3;
 
-  /// 右侧列开关之间、续排行之间、展开内容与
-  /// 上方文字之间的竖间距（定版 10）。
+  /// 下区行之间、展开内容与上方中区之间的
+  /// 竖间距（定版 10）。
   static const double layerRowGap = AppSpacing.s10;
 
   /// 展开/收起胶囊高（调色板 compact 钮同高并排）。
@@ -219,8 +187,8 @@ class SkyCardTemplate extends StatefulWidget {
 
   /// 属性行：紧接标题下的徽标/芯片行，左边缘与
   /// 标题文字左边缘对齐（有 leading 时亦然），
-  /// 左到右满排换行、换行后仍左对齐，右侧避开
-  /// 开关一字距；没有属性传 null，不占位。
+  /// 左到右满排换行、换行后仍左对齐；
+  /// 没有属性传 null，不占位。
   final Widget? attributeRow;
 
   /// 摘要字段，最多四个、去重，状态只说一次；
@@ -245,13 +213,13 @@ class SkyCardTemplate extends StatefulWidget {
   final Set<String>? hiddenControls;
 
   /// 控件定序，给了就覆盖 settings 的
-  /// controlOrder：[0] 排最上（紧接展开下方），
-  /// 依次向下、再右往左续排；未列出的按默认序
+  /// controlOrder：[0] 排最右（紧挨更多），
+  /// 依次往左、满排上一行继续；未列出的按默认序
   /// 跟在后面。
   final List<String>? controlOrder;
 
   /// 历史条目；null 时取 scope 的条目。非空且
-  /// settings.historyEnabled 时文字区下方左下出
+  /// settings.historyEnabled 时下区左下出
   /// 「历史」，否则不占位。
   final List<ScrollCardHistoryEntry>? historyEntries;
 
@@ -282,18 +250,17 @@ class SkyCardTemplate extends StatefulWidget {
   final Widget? favoriteAction;
 
   /// 状态指示（选中勾/已指定等，不是开关），
-  /// 流式开关列。主开关请用 [mainSwitch]。
+  /// 下区横排开关。主开关请用 [mainSwitch]。
   final Widget? statusControl;
 
-  /// 拖拽把手（图标控件），默认在主开关后、
-  /// 收藏紧贴一带参与右列顺序；文字绕排避开
-  /// 它一字距，文字结束后随剩余开关续排。
+  /// 拖拽把手（图标控件），默认在主开关、
+  /// 收藏之后参与下区横排顺序。
   final Widget? dragHandle;
 
-  /// 主开关，流式序列默认第一（展开正下方）。
+  /// 主开关，控件序列默认第一（下区紧挨更多）。
   final Widget? mainSwitch;
 
-  /// 其余开关，流式开关列，默认排在状态之后；
+  /// 其余开关，下区横排，默认排在状态之后；
   /// 与 [extraActions] 同属 'extra' 组
   /// （hiddenControls/controlOrder 一起管）。
   final List<Widget> switches;
@@ -303,7 +270,7 @@ class SkyCardTemplate extends StatefulWidget {
   final Widget? primaryAction;
 
   /// 附加操作，纯文字按钮，默认排在主操作之后；
-  /// 装不下时右往左续排、不收进「更多」。
+  /// 装不下时到上方行继续排、不收进「更多」。
   final List<Widget> extraActions;
 
   /// 移出，纯文字按钮，默认排在序列最后。
@@ -329,18 +296,18 @@ class SkyCardTemplate extends StatefulWidget {
   /// 状态只说一次；默认展开中区全显。
   final bool hideSummaryWhenExpanded;
 
-  /// 展开内容，左侧展开文字区（避开右侧开关
-  /// 一字距）；折叠时隐藏。展开/折叠同一套
-  /// 流式规则，不另设沉底/上提。
+  /// 展开内容，整宽在中区下方；折叠时隐藏。
+  /// 展开/折叠同一套
+  /// 三区规则，下区位置不变。
   final Widget? child;
 
   @override
   State<SkyCardTemplate> createState() => _SkyCardTemplateState();
 }
 
-/// 流式序列的一个控件：id 管 hiddenControls/
+/// 控件序列的一个控件：id 管 hiddenControls/
 /// controlOrder，label 进「更多」单，priority
-/// 是默认序（小 = 序列靠前、竖排靠上）。
+/// 是默认序（小 = 序列靠前、下区越靠右）。
 class _ControlEntry {
   const _ControlEntry(this.id, this.label, this.widget, this.priority);
   final String id;
@@ -360,7 +327,7 @@ class _MoreItem {
 class _SkyCardTemplateState extends State<SkyCardTemplate> {
   /// 最近一次 build 的「更多」单素材，点按时组装：
   /// 只有 hiddenControls 主动取消展示的控件进单，
-  /// 装不下续排、不进单。
+  /// 装不下到上方行继续排、不进单。
   List<_MoreItem> _lastHiddenItems = const <_MoreItem>[];
   List<ScrollCardHistoryEntry> _lastHistoryEntries =
       const <ScrollCardHistoryEntry>[];
@@ -606,11 +573,11 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
     final bool historyHidden = hasHistory && hidden.contains('history');
     final bool showHistoryButton = hasHistory && !historyHidden;
 
-    // ---- 流式控件条目（priority 小 = 序列靠前） ----
+    // ---- 下区控件条目（priority 小 = 序列靠前） ----
     // 普通操作按钮只保留文字：主操作/附加/移出先剥图标。
     // 默认序列：主开关→收藏→拖拽（主开关后、收藏
     // 紧贴一带）→状态→其余开关→主操作→附加→移出。
-    // 编辑在主操作/附加里都是纯文字参与同一流式排布。
+    // 编辑在主操作/附加里都是纯文字参与下区横排。
     final List<_ControlEntry> allEntries = <_ControlEntry>[
       if (widget.mainSwitch != null)
         _ControlEntry('mainSwitch', '主开关', widget.mainSwitch!, 0),
@@ -631,8 +598,8 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
       if (widget.removeAction != null)
         _ControlEntry('remove', '移出', _textOnlyButton(widget.removeAction!), 7),
     ];
-    // controlOrder 定序：[0] 排最上（紧接展开下方），
-    // 依次向下、再右往左续排；未列出的按默认序跟在
+    // controlOrder 定序：[0] 排最右（紧挨更多），
+    // 依次往左、满排上一行继续；未列出的按默认序跟在
     // 后面。同 id 组内按默认序（其余开关在附加前），
     // 再按原序稳定。
     final List<int> indexed = <int>[
@@ -665,7 +632,7 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
     final bool expandHidden =
         widget.expanded != null && hidden.contains('expand');
     _lastHiddenItems = <_MoreItem>[
-      // 隐藏项按流式序列序进单。
+      // 隐藏项按控件序列序进单。
       for (final _ControlEntry e in sorted)
         if (hidden.contains(e.id)) _MoreItem(e.id, e.label, e.widget),
       if (historyHidden)
@@ -792,25 +759,21 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
             ? capSlot(_synthesizedMoreButton())
             : null;
 
-    // 一字距按各块当前文字字号算（×系统字号缩放），
-    // 旧 gap/railGap 不参与。
+    // 标题与锚点间距按标题字号一字算（×系统
+    // 字号缩放），旧 gap/railGap 不参与。
     final TextScaler scaler = MediaQuery.textScalerOf(context);
     double charGap(double fontSize) => scaler.scale(fontSize);
 
-    final bool hasFlowControls = sequence.isNotEmpty || moreChild != null;
-    return _FlowCardLayout(
-      // 存量定位键：有流式控件/历史时挂整卡流式区，
+    final bool hasBottomControls = sequence.isNotEmpty || moreChild != null;
+    return _ScrollCardLayout(
+      // 存量定位键：有下区控件/历史时挂整卡，
       // 无控件无历史的卡不挂（不空占）。
-      key: hasFlowControls || showHistoryButton
+      key: hasBottomControls || showHistoryButton
           ? const ValueKey<String>('sky-card-action-bar')
           : null,
       titleMinWidth: SkyCardTemplate.titleMinWidth * textScale,
       titleCharGap: charGap(
           widget.titleWidget != null ? AppType.subtitle : AppType.title),
-      attributeCharGap: charGap(AppType.caption),
-      middleCharGap: charGap(
-          settings.infoContentSize ?? ScrollCardSettings.defaultContentSize),
-      childCharGap: charGap(AppType.body),
       title: titleRow,
       leading: widget.leading,
       attribute: widget.attributeRow == null
@@ -1320,36 +1283,26 @@ class _RenderMeasureSize extends RenderProxyBox {
   }
 }
 
-/// 流式卡布局：先排右侧开关，再排左侧文字。
+/// 滚动卡三区布局：上区标题+属性、中区滚动
+/// 屏整宽、下区历史/开关/更多同一行。
 ///
 /// 子件固定槽位：标题、leading、属性、滚动屏/
 /// 摘要、展开内容、历史、「更多」、调色板/展开
 /// 锚点、控件序列。算法：
-/// 1. 锚点右上，宽度封顶保标题最小宽（头部不
-///    重叠）；控件按自然宽量，超宽（宽过卡内宽
-///    减一字距再减至少一字宽文字）不进右列、改
-///    续排先占最右，后续窄开关仍回右列。
-/// 2. 其余控件从锚点正下方依次向下排右列、右
-///    对齐，位置先定、不随文字换行变动。
-/// 3. 左侧文字块逐块排：可用宽按与该块纵向跨度
-///    重叠的开关避让（块右缘距开关一个中文字符，
-///    字号各块分别算），块旁开关窄则排得更靠右、
-///    无开关则整宽排满；文字永不与开关重叠。
-/// 4. 右列控件底边超出文字底边的转入续排，
-///    文字按剩余右列重排至不动点（开关只出不进，
-///    必终止）；续排同一条序列从右往左排（先占
-///    最右、依次往左），满排下一行继续右往左。
-/// 5. 历史/「更多」最后一行锚点：历史贴左、
-///    「更多」贴右，中间不放开关；极窄同行放不
-///    下时历史上一行靠左、「更多」下一行靠右。
-class _FlowCardLayout extends MultiChildRenderObjectWidget {
-  _FlowCardLayout({
+/// 1. 标题左、锚点右上（宽度封顶保标题最小宽，
+///    头部不重叠），第一行等高。
+/// 2. 属性紧跟标题、与标题文字左对齐，满屏
+///    排满才换行。
+/// 3. 滚动屏与展开内容整宽，不被开关挤窄。
+/// 4. 下区：历史贴左、更多贴右，开关按序列
+///    从右往左填同一行（序列第一个紧挨更多）；
+///    填不下的到上方行继续右往左，满排再上
+///    一行。卡高随内容，无撑高空白。
+class _ScrollCardLayout extends MultiChildRenderObjectWidget {
+  _ScrollCardLayout({
     super.key,
     required this.titleMinWidth,
     required this.titleCharGap,
-    required this.attributeCharGap,
-    required this.middleCharGap,
-    required this.childCharGap,
     required Widget title,
     required Widget? leading,
     required Widget? attribute,
@@ -1381,9 +1334,6 @@ class _FlowCardLayout extends MultiChildRenderObjectWidget {
 
   final double titleMinWidth;
   final double titleCharGap;
-  final double attributeCharGap;
-  final double middleCharGap;
-  final double childCharGap;
   final bool hasLeading;
   final bool hasAttribute;
   final bool hasMiddle;
@@ -1395,12 +1345,9 @@ class _FlowCardLayout extends MultiChildRenderObjectWidget {
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderFlowCardLayout(
+      _RenderScrollCardLayout(
         titleMinWidth: titleMinWidth,
         titleCharGap: titleCharGap,
-        attributeCharGap: attributeCharGap,
-        middleCharGap: middleCharGap,
-        childCharGap: childCharGap,
         hasLeading: hasLeading,
         hasAttribute: hasAttribute,
         hasMiddle: hasMiddle,
@@ -1413,13 +1360,10 @@ class _FlowCardLayout extends MultiChildRenderObjectWidget {
 
   @override
   void updateRenderObject(
-      BuildContext context, _RenderFlowCardLayout renderObject) {
+      BuildContext context, _RenderScrollCardLayout renderObject) {
     renderObject
       ..titleMinWidth = titleMinWidth
       ..titleCharGap = titleCharGap
-      ..attributeCharGap = attributeCharGap
-      ..middleCharGap = middleCharGap
-      ..childCharGap = childCharGap
       ..hasLeading = hasLeading
       ..hasAttribute = hasAttribute
       ..hasMiddle = hasMiddle
@@ -1431,18 +1375,15 @@ class _FlowCardLayout extends MultiChildRenderObjectWidget {
   }
 }
 
-class _FlowParentData extends ContainerBoxParentData<RenderBox> {}
+class _ScrollParentData extends ContainerBoxParentData<RenderBox> {}
 
-class _RenderFlowCardLayout extends RenderBox
+class _RenderScrollCardLayout extends RenderBox
     with
-        ContainerRenderObjectMixin<RenderBox, _FlowParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _FlowParentData> {
-  _RenderFlowCardLayout({
+        ContainerRenderObjectMixin<RenderBox, _ScrollParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _ScrollParentData> {
+  _RenderScrollCardLayout({
     required double titleMinWidth,
     required double titleCharGap,
-    required double attributeCharGap,
-    required double middleCharGap,
-    required double childCharGap,
     required bool hasLeading,
     required bool hasAttribute,
     required bool hasMiddle,
@@ -1453,9 +1394,6 @@ class _RenderFlowCardLayout extends RenderBox
     required int controlCount,
   })  : _titleMinWidth = titleMinWidth,
         _titleCharGap = titleCharGap,
-        _attributeCharGap = attributeCharGap,
-        _middleCharGap = middleCharGap,
-        _childCharGap = childCharGap,
         _hasLeading = hasLeading,
         _hasAttribute = hasAttribute,
         _hasMiddle = hasMiddle,
@@ -1476,27 +1414,6 @@ class _RenderFlowCardLayout extends RenderBox
   set titleCharGap(double value) {
     if (_titleCharGap == value) return;
     _titleCharGap = value;
-    markNeedsLayout();
-  }
-
-  double _attributeCharGap;
-  set attributeCharGap(double value) {
-    if (_attributeCharGap == value) return;
-    _attributeCharGap = value;
-    markNeedsLayout();
-  }
-
-  double _middleCharGap;
-  set middleCharGap(double value) {
-    if (_middleCharGap == value) return;
-    _middleCharGap = value;
-    markNeedsLayout();
-  }
-
-  double _childCharGap;
-  set childCharGap(double value) {
-    if (_childCharGap == value) return;
-    _childCharGap = value;
     markNeedsLayout();
   }
 
@@ -1558,8 +1475,8 @@ class _RenderFlowCardLayout extends RenderBox
 
   @override
   void setupParentData(RenderBox child) {
-    if (child.parentData is! _FlowParentData) {
-      child.parentData = _FlowParentData();
+    if (child.parentData is! _ScrollParentData) {
+      child.parentData = _ScrollParentData();
     }
   }
 
@@ -1587,338 +1504,191 @@ class _RenderFlowCardLayout extends RenderBox
     final RenderBox more = children[6];
     final RenderBox anchors = children[7];
     final List<RenderBox> controls = children.sublist(8);
-    final double width = constraints.maxWidth;
+    final List<Offset> offsets =
+        List<Offset>.filled(children.length, Offset.zero);
 
-    if (!width.isFinite) {
-      // 无界宽（intrinsic 探询）：文字自然宽、开关
-      // 右列，不崩、不无限。
-      final Size titleSize = layoutChild(title, const BoxConstraints());
-      final Size leadingSize = layoutChild(leading, const BoxConstraints());
-      final double inset = _hasLeading ? leadingSize.width + AppSpacing.md : 0;
-      final Size attributeSize = layoutChild(attribute, const BoxConstraints());
-      final Size middleSize = layoutChild(middle, const BoxConstraints());
-      final Size childSize = layoutChild(expandedChild, const BoxConstraints());
-      final Size historySize = layoutChild(history, const BoxConstraints());
-      final Size moreSize = layoutChild(more, const BoxConstraints());
-      final Size anchorsSize = layoutChild(anchors, const BoxConstraints());
-      final List<Size> controlSizes = <Size>[
-        for (final RenderBox c in controls)
-          layoutChild(c, const BoxConstraints()),
-      ];
-      double textWidth = inset + titleSize.width;
-      if (inset + attributeSize.width > textWidth) {
-        textWidth = inset + attributeSize.width;
-      }
-      for (final Size s in <Size>[middleSize, childSize]) {
-        if (s.width > textWidth) textWidth = s.width;
-      }
-      double rightWidth = anchorsSize.width;
-      for (final Size s in controlSizes) {
-        if (s.width > rightWidth) rightWidth = s.width;
-      }
-      final double totalWidth =
-          textWidth + (rightWidth > 0 ? _titleCharGap + rightWidth : 0);
-      final List<Offset> offsets =
-          List<Offset>.filled(children.length, Offset.zero);
-      double y = 0;
-      offsets[0] = Offset(inset, 0);
-      offsets[1] = Offset.zero;
-      y += math.max(titleSize.height, leadingSize.height);
-      if (_hasAttribute) {
-        y += AppSpacing.s6;
-        offsets[2] = Offset(inset, y);
-        y += attributeSize.height;
-      }
-      if (_hasMiddle) {
-        y += AppSpacing.sm;
-        offsets[3] = Offset(0, y);
-        y += middleSize.height;
-      }
-      if (_hasChild) {
-        y += SkyCardTemplate.layerRowGap;
-        offsets[4] = Offset(0, y);
-        y += childSize.height;
-      }
-      double height = y;
-      offsets[7] = Offset(totalWidth - anchorsSize.width, 0);
-      double controlY =
-          _hasAnchors ? anchorsSize.height + SkyCardTemplate.layerRowGap : 0;
-      for (int i = 0; i < controls.length; i++) {
-        offsets[8 + i] = Offset(totalWidth - controlSizes[i].width, controlY);
-        controlY += controlSizes[i].height + SkyCardTemplate.layerRowGap;
-      }
-      if (controls.isNotEmpty) {
-        final double columnBottom = controlY - SkyCardTemplate.layerRowGap;
-        if (columnBottom > height) height = columnBottom;
-      }
-      if (anchorsSize.height > height) height = anchorsSize.height;
-      if (_hasHistory || _hasMore) {
-        final double rowY = height + SkyCardTemplate.actionBarTopGap;
-        final double rowHeight = math.max(historySize.height, moreSize.height);
-        if (_hasHistory) {
-          offsets[5] = Offset(0, rowY + (rowHeight - historySize.height) / 2);
-        }
-        if (_hasMore) {
-          offsets[6] = Offset(totalWidth - moreSize.width,
-              rowY + (rowHeight - moreSize.height) / 2);
-        }
-        height = rowY + rowHeight;
-      }
-      return (
-        size: constraints.constrain(Size(totalWidth, height)),
-        offsets: offsets,
-      );
-    }
-
-    // leading 先量：标题文字与属性左边缘同在
-    // inset 处（属性与标题左对齐，不对齐卡边）。
+    // 滚动卡三区排布（2027-01-02 定版）：上区
+    // 标题+属性、中区滚动屏整宽、下区历史/开关/
+    // 更多同一行。开关不再排右侧列、不挤窄文字
+    // 与滚动屏；流式卡的右列绕排只属于主线，
+    // 滚动卡分支不套用。
     final Size leadingSize = _hasLeading
-        ? layoutChild(leading, BoxConstraints(maxWidth: width))
+        ? layoutChild(leading, const BoxConstraints())
         : layoutChild(leading, const BoxConstraints());
     final double inset = _hasLeading ? leadingSize.width + AppSpacing.md : 0;
-    // ---- 先排右侧开关 ----
+
+    // 无界宽（intrinsic 探询）：先量自然宽定卡宽，
+    // 再按同一三区算法排，不崩、不无限。
+    double width = constraints.maxWidth;
+    Size? anchorsNatural;
+    if (!width.isFinite) {
+      anchorsNatural = _hasAnchors
+          ? layoutChild(anchors, const BoxConstraints())
+          : Size.zero;
+      final Size titleNatural = layoutChild(title, const BoxConstraints());
+      width = inset +
+          titleNatural.width +
+          (anchorsNatural.width > 0 ? _titleCharGap + anchorsNatural.width : 0);
+      // 其余子件在下方按定宽正式量（title/anchors
+      // 会按正式约束重量一次，dry/perform 均可）。
+    }
+
+    // ---- 上区：标题左、调色板/展开右上 ----
     final double reserve = inset + math.min(_titleMinWidth, width * 0.6);
     final double anchorCap = math.max(0, width - _titleCharGap - reserve);
     final Size anchorsSize = _hasAnchors
         ? layoutChild(anchors, BoxConstraints(maxWidth: anchorCap))
         : layoutChild(anchors, const BoxConstraints());
-    final List<Size> controlSizes = <Size>[
-      for (final RenderBox c in controls)
-        layoutChild(c, BoxConstraints(maxWidth: width)),
-    ];
+    final double titleWidth = math.max(
+      0,
+      width -
+          inset -
+          (anchorsSize.width > 0 ? _titleCharGap + anchorsSize.width : 0),
+    );
+    final Size titleSize =
+        layoutChild(title, BoxConstraints(maxWidth: titleWidth));
+    // 第一行等高：标题单行矮于锚点时在锚点高内
+    // 居中；有 leading 时标题与 leading 顶对齐
+    // （色条/图标与标题第一行同起）。
+    final double headerHeight = math.max(
+      math.max(titleSize.height, anchorsSize.height),
+      _hasLeading ? leadingSize.height : 0,
+    );
+    final double titleTop = _hasLeading
+        ? 0
+        : math.max(0, (anchorsSize.height - titleSize.height) / 2);
+    offsets[0] = Offset(inset, titleTop);
+    offsets[1] = Offset.zero;
+    offsets[7] = Offset(width - anchorsSize.width, 0);
+    double y = headerHeight;
+
+    // 属性紧跟标题、与标题文字左对齐，满屏排满
+    // 才换行（右侧不再有开关列避让）。
+    if (_hasAttribute) {
+      y += AppSpacing.s6;
+      final Size attributeSize = layoutChild(
+        attribute,
+        BoxConstraints.tightFor(width: math.max(0, width - inset)),
+      );
+      offsets[2] = Offset(inset, y);
+      y += attributeSize.height;
+    } else {
+      layoutChild(attribute, const BoxConstraints());
+    }
+
+    // ---- 中区：滚动屏整宽 ----
+    if (_hasMiddle) {
+      y += AppSpacing.sm;
+      final Size middleSize =
+          layoutChild(middle, BoxConstraints.tightFor(width: width));
+      offsets[3] = Offset(0, y);
+      y += middleSize.height;
+    } else {
+      layoutChild(middle, const BoxConstraints());
+    }
+
+    // 展开内容整宽，位置在滚动屏下方、下区上方；
+    // 展开/折叠下区位置与集合不变。
+    if (_hasChild) {
+      y += SkyCardTemplate.layerRowGap;
+      final Size childSize =
+          layoutChild(expandedChild, BoxConstraints.tightFor(width: width));
+      offsets[4] = Offset(0, y);
+      y += childSize.height;
+    } else {
+      layoutChild(expandedChild, const BoxConstraints());
+    }
+
+    // ---- 下区：历史左下、开关横排、更多最右下 ----
     final Size historySize = _hasHistory
         ? layoutChild(history, BoxConstraints(maxWidth: width))
         : layoutChild(history, const BoxConstraints());
     final Size moreSize = _hasMore
         ? layoutChild(more, BoxConstraints(maxWidth: width))
         : layoutChild(more, const BoxConstraints());
-    // 超宽：宽过卡内宽减一字距再减至少一字宽文字
-    // 时不进右列（定版文档第 8 节），改续排。
-    final List<bool> superWide = <bool>[
-      for (final Size s in controlSizes)
-        s.width > width - _middleCharGap * 2 + 0.5,
+    final List<Size> controlSizes = <Size>[
+      for (final RenderBox c in controls)
+        layoutChild(c, BoxConstraints(maxWidth: width)),
     ];
-    // 右列位置先定：超宽跳过（改续排先占最右），
-    // 后续窄开关回右列顶上，不留空位、不 latch。
-    final List<Offset?> columnOffsets =
-        List<Offset?>.filled(controls.length, null);
-    double columnY =
-        _hasAnchors ? anchorsSize.height + SkyCardTemplate.layerRowGap : 0;
-    for (int i = 0; i < controls.length; i++) {
-      if (superWide[i]) continue;
-      columnOffsets[i] = Offset(width - controlSizes[i].width, columnY);
-      columnY += controlSizes[i].height + SkyCardTemplate.layerRowGap;
-    }
 
-    // ---- 再排左侧文字（不动点：右列只出不进） ----
-    Set<int> retained = <int>{
-      for (int i = 0; i < controls.length; i++)
-        if (!superWide[i]) i,
-    };
-    List<Offset> textOffsets = List<Offset>.filled(5, Offset.zero);
-    double textBottom = 0;
-    for (int round = 0; round <= controls.length; round++) {
-      final List<Rect> obstacles = <Rect>[
-        if (_hasAnchors)
-          Rect.fromLTWH(width - anchorsSize.width, 0, anchorsSize.width,
-              anchorsSize.height),
-        for (final int i in retained)
-          Rect.fromLTWH(columnOffsets[i]!.dx, columnOffsets[i]!.dy,
-              controlSizes[i].width, controlSizes[i].height),
+    if (controls.isNotEmpty || _hasHistory || _hasMore) {
+      y += SkyCardTemplate.actionBarTopGap;
+      const double gap = SkyCardTemplate.controlSpacing;
+      // 最后一行先留历史（左）与更多（右）的位置，
+      // 开关按序列从右往左填（序列第一个紧挨
+      // 更多）；填不下的开关到上方行继续右往左
+      // 排，满排再上一行。历史/更多/开关尽量
+      // 同一行，不再分两行留大空白。
+      final double lastRowReserved =
+          (_hasHistory ? historySize.width + gap : 0) +
+              (_hasMore ? moreSize.width + gap : 0);
+      final List<List<int>> rows = <List<int>>[<int>[]];
+      double rowUsed = 0;
+      for (int i = 0; i < controls.length; i++) {
+        final double w = controlSizes[i].width;
+        final double available =
+            rows.length == 1 ? width - lastRowReserved : width;
+        final double needed = (rows.last.isEmpty ? 0 : gap) + w;
+        if (rows.last.isNotEmpty && rowUsed + needed > available + 0.5) {
+          rows.add(<int>[]);
+          rowUsed = 0;
+        }
+        // 单个开关宽过最后一行可用宽：独占上方一行
+        // （整宽内右对齐），不挤历史/更多。
+        if (rows.length == 1 &&
+            rows.last.isEmpty &&
+            w > width - lastRowReserved + 0.5 &&
+            (_hasHistory || _hasMore)) {
+          rows.add(<int>[]);
+          rowUsed = 0;
+        }
+        rows.last.add(i);
+        rowUsed += (rows.last.length > 1 ? gap : 0) + w;
+      }
+      // rows[0] 是最后一行，其余依次向上；渲染时
+      // 从最上行排到最后一行。
+      final List<double> rowHeights = <double>[
+        for (int r = 0; r < rows.length; r++)
+          math.max(
+            r == 0
+                ? math.max(
+                    _hasHistory ? historySize.height : 0,
+                    _hasMore ? moreSize.height : 0,
+                  )
+                : 0,
+            rows[r].fold<double>(
+              0,
+              (double m, int i) => math.max(m, controlSizes[i].height),
+            ),
+          ),
       ];
-
-      // 一块文字：可用宽按重叠开关避让一字距，
-      // 窄了变高、可能跨到更多开关，迭代至稳定。
-      ({Size size, double top}) layoutBlock(
-        RenderBox block,
-        double y,
-        double charGap, {
-        required bool tightWidth,
-        bool isTitle = false,
-        double x = 0,
-      }) {
-        double blockWidth = math.max(0, width - x);
-        Size size = Size.zero;
-        double top = y;
-        for (int iter = 0; iter < 8; iter++) {
-          size = layoutChild(
-            block,
-            tightWidth
-                ? BoxConstraints.tightFor(width: blockWidth)
-                : BoxConstraints(maxWidth: blockWidth),
-          );
-          // 第一行等高：无 leading 且标题矮于锚点时
-          // 标题在锚点高内居中；有 leading 时标题与
-          // leading 顶对齐。
-          top = isTitle && !_hasLeading && size.height < anchorsSize.height
-              ? (anchorsSize.height - size.height) / 2
-              : y;
-          double allowed = width;
-          for (final Rect obstacle in obstacles) {
-            final bool overlaps = obstacle.top < top + size.height - 0.5 &&
-                obstacle.bottom > top + 0.5;
-            if (overlaps) {
-              allowed = math.min(allowed, obstacle.left - charGap);
-            }
-          }
-          allowed = allowed.clamp(0, width);
-          if (x + size.width <= allowed + 0.5) break;
-          blockWidth = math.max(0, allowed - x);
-        }
-        return (size: size, top: top);
-      }
-
-      final ({Size size, double top}) titleBlock = layoutBlock(
-          title, 0, _titleCharGap,
-          tightWidth: false, isTitle: true, x: inset);
-      textOffsets[0] = Offset(inset, titleBlock.top);
-      textOffsets[1] = Offset(0, titleBlock.top);
-      double bottom =
-          titleBlock.top + math.max(titleBlock.size.height, leadingSize.height);
-      if (_hasAttribute) {
-        // 属性左边缘与标题文字左边缘对齐，满排
-        // 换行后仍左对齐，右侧避开关一字距。
-        final ({Size size, double top}) block = layoutBlock(
-            attribute, bottom + AppSpacing.s6, _attributeCharGap,
-            tightWidth: true, x: inset);
-        textOffsets[2] = Offset(inset, block.top);
-        bottom = block.top + block.size.height;
-      } else {
-        layoutChild(attribute, const BoxConstraints());
-      }
-      if (_hasMiddle) {
-        final ({Size size, double top}) block = layoutBlock(
-            middle, bottom + AppSpacing.sm, _middleCharGap,
-            tightWidth: true);
-        textOffsets[3] = Offset(0, block.top);
-        bottom = block.top + block.size.height;
-      } else {
-        layoutChild(middle, const BoxConstraints());
-      }
-      if (_hasChild) {
-        final ({Size size, double top}) block = layoutBlock(
-            expandedChild, bottom + SkyCardTemplate.layerRowGap, _childCharGap,
-            tightWidth: true);
-        textOffsets[4] = Offset(0, block.top);
-        bottom = block.top + block.size.height;
-      } else {
-        layoutChild(expandedChild, const BoxConstraints());
-      }
-      textBottom = bottom;
-
-      final Set<int> next = <int>{
-        for (final int i in retained)
-          if (columnOffsets[i]!.dy + controlSizes[i].height <= textBottom + 0.5)
-            i,
-      };
-      if (next.length == retained.length) break;
-      retained = next;
-    }
-
-    // ---- 剩余开关右往左续排 + 历史/更多最后一行 ----
-    final List<Offset> controlOffsets =
-        List<Offset>.filled(controls.length, Offset.zero);
-    double retainedBottom = 0;
-    for (final int i in retained) {
-      controlOffsets[i] = columnOffsets[i]!;
-      final double bottom = columnOffsets[i]!.dy + controlSizes[i].height;
-      if (bottom > retainedBottom) retainedBottom = bottom;
-    }
-    final List<int> remaining = <int>[
-      for (int i = 0; i < controls.length; i++)
-        if (!retained.contains(i)) i,
-    ];
-    double height =
-        math.max(textBottom, math.max(anchorsSize.height, retainedBottom));
-    if (remaining.isNotEmpty) {
-      double rowTop = textBottom + SkyCardTemplate.actionBarTopGap;
-      if (_hasAnchors) {
-        rowTop =
-            math.max(rowTop, anchorsSize.height + SkyCardTemplate.layerRowGap);
-      }
-      // 同一条序列从右往左续排：先占最右、依次往
-      // 左，满排下一行继续右往左。超宽开关先占
-      // 最右，同排剩余够放下一个才继续往左。
-      final List<List<int>> rows = <List<int>>[];
-      int index = 0;
-      while (index < remaining.length) {
-        final List<int> row = <int>[];
-        double rowWidth = 0;
-        while (index < remaining.length) {
-          final int i = remaining[index];
-          final double w = controlSizes[i].width;
-          if (row.isNotEmpty &&
-              rowWidth + SkyCardTemplate.controlSpacing + w > width + 0.5) {
-            break;
-          }
-          rowWidth += (row.isEmpty ? 0 : SkyCardTemplate.controlSpacing) + w;
-          row.add(i);
-          index++;
-        }
-        rows.add(row);
-      }
-      double y = rowTop;
-      for (final List<int> row in rows) {
-        double rowHeight = 0;
-        for (final int i in row) {
-          rowHeight = math.max(rowHeight, controlSizes[i].height);
-        }
-        double x = width;
-        for (final int i in row) {
+      double rowY = y;
+      for (int r = rows.length - 1; r >= 0; r--) {
+        final double rowHeight = rowHeights[r];
+        double x = width - (r == 0 && _hasMore ? moreSize.width + gap : 0);
+        for (final int i in rows[r]) {
           x -= controlSizes[i].width;
-          controlOffsets[i] =
-              Offset(x, y + (rowHeight - controlSizes[i].height) / 2);
-          x -= SkyCardTemplate.controlSpacing;
+          offsets[8 + i] =
+              Offset(x, rowY + (rowHeight - controlSizes[i].height) / 2);
+          x -= gap;
         }
-        y += rowHeight + SkyCardTemplate.layerRowGap;
+        if (r == 0) {
+          if (_hasHistory) {
+            offsets[5] = Offset(0, rowY + (rowHeight - historySize.height) / 2);
+          }
+          if (_hasMore) {
+            offsets[6] = Offset(width - moreSize.width,
+                rowY + (rowHeight - moreSize.height) / 2);
+          }
+        }
+        rowY += rowHeight + SkyCardTemplate.layerRowGap;
       }
-      height = math.max(height, y - SkyCardTemplate.layerRowGap);
-    }
-    // 历史/「更多」最后一行锚点：历史贴左、更多
-    // 贴右，中间不放开关；极窄同行放不下时历史
-    // 上一行靠左、更多下一行靠右，保证更多最右下。
-    Offset historyOffset = Offset.zero;
-    Offset moreOffset = Offset.zero;
-    if (_hasHistory || _hasMore) {
-      final double rowY = height + SkyCardTemplate.actionBarTopGap;
-      final bool shareRow = !_hasHistory ||
-          !_hasMore ||
-          historySize.width + SkyCardTemplate.controlSpacing + moreSize.width <=
-              width + 0.5;
-      if (shareRow) {
-        final double rowHeight = math.max(_hasHistory ? historySize.height : 0,
-            _hasMore ? moreSize.height : 0);
-        if (_hasHistory) {
-          historyOffset =
-              Offset(0, rowY + (rowHeight - historySize.height) / 2);
-        }
-        if (_hasMore) {
-          moreOffset = Offset(
-              width - moreSize.width, rowY + (rowHeight - moreSize.height) / 2);
-        }
-        height = rowY + rowHeight;
-      } else {
-        historyOffset = Offset(0, rowY);
-        final double moreY =
-            rowY + historySize.height + SkyCardTemplate.layerRowGap;
-        moreOffset = Offset(width - moreSize.width, moreY);
-        height = moreY + moreSize.height;
-      }
+      y = rowY - SkyCardTemplate.layerRowGap;
     }
 
     return (
-      size: constraints.constrain(Size(width, height)),
-      offsets: <Offset>[
-        textOffsets[0],
-        textOffsets[1],
-        textOffsets[2],
-        textOffsets[3],
-        textOffsets[4],
-        historyOffset,
-        moreOffset,
-        Offset(width - anchorsSize.width, 0),
-        ...controlOffsets,
-      ],
+      size: constraints.constrain(Size(width, y)),
+      offsets: offsets,
     );
   }
 
@@ -1943,7 +1713,7 @@ class _RenderFlowCardLayout extends RenderBox
     });
     final List<RenderBox> children = _children;
     for (int i = 0; i < children.length; i++) {
-      (children[i].parentData! as _FlowParentData).offset = result.offsets[i];
+      (children[i].parentData! as _ScrollParentData).offset = result.offsets[i];
     }
     size = result.size;
   }
@@ -2352,7 +2122,7 @@ class _ExpandCapsule extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: AppSpacing.xs),
-                // 展开保留图标锚点（流式卡定版）：箭头
+                // 展开保留图标锚点（滚动卡定版）：箭头
                 // 随展开状态转半圈，减弱动态时直达。
                 AnimatedRotation(
                   turns: expanded ? 0.5 : 0,

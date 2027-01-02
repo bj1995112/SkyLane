@@ -906,15 +906,12 @@ class _ScreenColors {
   final Color? status;
 }
 
-/// The middle zone of a scroll card: a fixed-height information
+/// The middle zone of a scroll card: an information
 /// screen cycling [lines] in the configured mode.
 ///
-/// Height never changes while scrolling — only [settings.lines]
-/// (or show-all / expanded-all) changes it. Expanded-all
-/// (expanded and not [ScrollCardSettings.expandScroll]) wraps
-/// long lines in full and the screen grows with the text;
-/// collapsed scrolling and expand-scroll stay single-line
-/// ellipsis at a fixed row height. Fewer lines than
+/// Long lines wrap in full in every mode (never ellipsis /
+/// cropped): a wrapped line's row grows and the screen height
+/// follows the visible window. Fewer lines than
 /// the visible count render statically with no blank rows.
 /// Holding a finger on the screen pauses it; scrolling the card
 /// off-screen stops both the dwell timer and any running
@@ -995,11 +992,6 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
         _count > _visibleCount &&
         _visibleCount > 0;
   }
-
-  /// 展开全显且不滚动：长文本换行全文显示，行高与
-  /// 屏高随内容长。折叠滚动、expandScroll 展开滚动
-  /// 都不走这里，仍单行省略、行高固定不跳。
-  bool get _wrapFullText => widget.expanded && !_settings.expandScroll;
 
   bool get _running =>
       _canScroll &&
@@ -1315,69 +1307,66 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
     ];
   }
 
+  /// Wrapped height of one info line at [width]: at least one
+  /// fixed row, taller when the text wraps. Measured with the
+  /// same spans / scaler the row renders with.
+  double _rowHeight(int lineIndex, _ScreenColors colors, double width) {
+    if (!width.isFinite || width <= 0) return _lineHeight;
+    final ScrollInfoLine line = widget.lines[lineIndex % _count];
+    final TextPainter painter = TextPainter(
+      text: TextSpan(children: _lineSpans(line, colors)),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: width);
+    final double height = math.max(_lineHeight, painter.height.ceilToDouble());
+    painter.dispose();
+    return height;
+  }
+
   Widget _row(int slot, int lineIndex, _ScreenColors colors) {
     final ScrollInfoLine line = widget.lines[lineIndex % _count];
-    if (_wrapFullText) {
-      // 展开全显：允许换行、全文可见。minHeight 保住
-      // 单行时与滚动行同高，长文本行按实际行数长高，
-      // 不截断、不省略。
-      return ConstrainedBox(
-        key: ValueKey<String>('scroll-info-line-$slot'),
-        constraints: BoxConstraints(minHeight: _lineHeight),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text.rich(
-            TextSpan(children: _lineSpans(line, colors)),
-            softWrap: true,
-            overflow: TextOverflow.visible,
-          ),
-        ),
-      );
-    }
-    return SizedBox(
+    // 长行换行全文显示，不单行省略裁切：上下滚动时
+    // 后半截信息也要看得见。minHeight 保住单行时
+    // 与普通行同高，长文本按实际行数长高。
+    return ConstrainedBox(
       key: ValueKey<String>('scroll-info-line-$slot'),
-      height: _lineHeight,
+      constraints: BoxConstraints(minHeight: _lineHeight),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Text.rich(
           TextSpan(children: _lineSpans(line, colors)),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          softWrap: false,
+          softWrap: true,
+          overflow: TextOverflow.visible,
         ),
       ),
     );
   }
 
-  Widget _window(int start, _ScreenColors colors, {int extra = 0}) {
-    if (_wrapFullText) {
-      // 展开换行行高不定，不能再套固定高 OverflowBox
-      // 裁剪；整列按内容自然长高（此时不滚动、无过渡
-      // 额外行，extra 恒为 0）。
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          for (int slot = 0; slot < _visibleCount; slot++)
-            _row(slot, start + slot, colors),
-        ],
-      );
+  Widget _window(int start, _ScreenColors colors, double width,
+      {int extra = 0}) {
+    final Column column = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (int slot = 0; slot < _visibleCount + extra; slot++)
+          _row(slot, start + slot, colors),
+      ],
+    );
+    if (extra == 0) return column;
+    // Vertical transition: one extra entering row below the
+    // visible window, clipped to the window's wrapped height
+    // instead of the flex reporting an overflow.
+    double windowHeight = 0;
+    for (int slot = 0; slot < _visibleCount; slot++) {
+      windowHeight += _rowHeight(start + slot, colors, width);
     }
-    // OverflowBox: the vertical transition renders one extra
-    // entering row inside the fixed screen height; ClipRect
-    // (vertical) / the screen bounds hide the excess instead
-    // of the flex reporting an overflow.
-    return OverflowBox(
-      alignment: Alignment.topCenter,
-      minHeight: 0,
-      maxHeight: (_visibleCount + extra) * _lineHeight,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          for (int slot = 0; slot < _visibleCount + extra; slot++)
-            _row(slot, start + slot, colors),
-        ],
+    return SizedBox(
+      height: windowHeight,
+      child: OverflowBox(
+        alignment: Alignment.topCenter,
+        minHeight: 0,
+        maxHeight: double.infinity,
+        child: column,
       ),
     );
   }
@@ -1454,7 +1443,7 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
       if (s.mode == ScrollCardMode.horizontal && _canScroll) {
         return _horizontal(colors, width);
       }
-      return _window(_index, colors);
+      return _window(_index, colors, width);
     }
     final AnimationController controller = _controller!;
     return AnimatedBuilder(
@@ -1464,27 +1453,30 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
         return switch (s.mode) {
           ScrollCardMode.vertical => ClipRect(
               child: Transform.translate(
-                offset: Offset(0, -phase * _lineHeight),
-                child: _window(_fromIndex, colors, extra: 1),
+                offset:
+                    Offset(0, -phase * _rowHeight(_fromIndex, colors, width)),
+                child: _window(_fromIndex, colors, width, extra: 1),
               ),
             ),
           ScrollCardMode.fade => Stack(
               children: <Widget>[
-                Opacity(opacity: 1 - phase, child: _window(_fromIndex, colors)),
+                Opacity(
+                    opacity: 1 - phase,
+                    child: _window(_fromIndex, colors, width)),
                 Opacity(
                   opacity: phase,
-                  child: _window((_fromIndex + 1) % _count, colors),
+                  child: _window((_fromIndex + 1) % _count, colors, width),
                 ),
               ],
             ),
-          ScrollCardMode.flip => _flipWindow(colors, phase),
+          ScrollCardMode.flip => _flipWindow(colors, phase, width),
           ScrollCardMode.horizontal => _horizontal(colors, width),
         };
       },
     );
   }
 
-  Widget _flipWindow(_ScreenColors colors, double phase) {
+  Widget _flipWindow(_ScreenColors colors, double phase, double width) {
     final bool firstHalf = phase < 0.5;
     final double angle = firstHalf ? phase * math.pi : (phase - 1) * math.pi;
     final int start =
@@ -1494,7 +1486,7 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
       transform: Matrix4.identity()
         ..setEntry(3, 2, 0.0015)
         ..rotateX(angle),
-      child: _window(start, colors),
+      child: _window(start, colors, width),
     );
   }
 
@@ -1511,10 +1503,7 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
           key: ValueKey<String>('scroll-info-screen'), height: 0);
     }
     final _ScreenColors colors = _colors(context);
-    // 滚动/折叠：屏高固定（行数 × 固定行高），滚动
-    // 不跳高。展开全显换行：不锁高，屏随全文长高。
-    final double? height =
-        _wrapFullText ? null : _visibleCount * _lineHeight + 12;
+    // 屏高随可见窗口的换行全文长高，长行不裁切。
     return Semantics(
       container: true,
       label: widget.lines
@@ -1533,16 +1522,13 @@ class _ScrollInfoScreenState extends State<ScrollInfoScreen>
             color: colors.background,
             borderRadius: BorderRadius.circular(10),
           ),
-          child: SizedBox(
-            height: height,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  _viewportWidth = constraints.maxWidth;
-                  return _animatedWindow(colors, constraints.maxWidth);
-                },
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                _viewportWidth = constraints.maxWidth;
+                return _animatedWindow(colors, constraints.maxWidth);
+              },
             ),
           ),
         ),

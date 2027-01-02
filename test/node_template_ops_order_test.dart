@@ -158,8 +158,8 @@ void main() {
         .getTopLeft(
             find.byKey(const ValueKey<String>('pool-card-section-pool-a-内容')))
         .dy;
-    // 流式卡展开文字流：信息 → 内容（只信息）→ 操作；
-    // 编辑/测速走模板槽位参与流式排布（不沉底、不藏
+    // 滚动卡展开：信息 → 内容（只信息）→ 操作；
+    // 编辑/测速走模板槽位参与下区横排（不藏
     // 更多、不上移操作段），各只出现一次，编辑无笔图标。
     expect(infoY, lessThan(contentY));
     expect(contentY, lessThan(opsY));

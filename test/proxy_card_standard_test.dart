@@ -1,8 +1,8 @@
-// 代理页标准卡（流式卡）：三段（订阅 / 出口 /
+// 代理页标准卡（滚动卡）：三段（订阅 / 出口 /
 // 全部节点）标题左+属性紧接标题左对齐+调色板/展开右，
-// 摘要 ≤4 事实、状态只说一次，先排右侧开关、文字距
-// 开关一字距换行，剩余控件文字后下方右往左续排、
-// 更多最右下；展开信息/内容/操作三段整宽在文字流里；
+// 摘要 ≤4 事实、状态只说一次，中区滚动屏整宽，
+// 下区历史/开关/更多同一行、更多最右下；
+// 展开信息/内容/操作三段整宽；
 // 存量外观旧 slot 与旧折叠键迁移不丢失且幂等。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -218,7 +218,7 @@ void main() {
     });
   });
 
-  testWidgets('订阅卡：标题调色板展开、信息行、右侧开关拖拽图标控件', (WidgetTester tester) async {
+  testWidgets('订阅卡：标题调色板展开、信息行、下区开关拖拽同行', (WidgetTester tester) async {
     await _pump(tester);
     expect(tester.takeException(), isNull);
     // 标题行：调色板（标准 slot）+ 展开胶囊在最上。
@@ -251,14 +251,14 @@ void main() {
         const ValueKey<String>('card-style-entry-proxy.subscription.sub1'));
     expect(tester.getCenter(paletteBtn).dx,
         lessThan(tester.getCenter(foldBtn).dx));
-    // Same title row: the text-only 调色板 button and the
+    // Same title row: the palette icon anchor and the
     // 展开 capsule overlap vertically (top-aligned row).
     expect(tester.getRect(paletteBtn).overlaps(tester.getRect(foldBtn)),
         isFalse); // side by side, no overlap
     expect(tester.getTopLeft(paletteBtn).dy,
         closeTo(tester.getTopLeft(foldBtn).dy, 6));
-    // 下方续排从右往左：更多最右、主操作、主开关、
-    // 把手依次往左，同行间距 8。
+    // 下区同一行从右往左：更多最右、主开关、把手、
+    // 主操作依次往左。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
@@ -267,8 +267,7 @@ void main() {
         find.byKey(const ValueKey<String>('source-enabled-sub1'));
     expect(moreBtn, findsOneWidget);
     expect(enableSwitch, findsOneWidget);
-    // 拖拽把手是图标控件（流式卡例外），参与右侧
-    // 开关列/续排，不沉续排区。
+    // 拖拽把手是图标控件（滚动卡例外），参与下区横排。
     expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
     expect(find.text('拖动'), findsNothing);
     expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
@@ -277,16 +276,16 @@ void main() {
     final Offset switchC = tester.getCenter(enableSwitch);
     final Offset updateC = tester.getCenter(updateBtn);
     final Offset moreC = tester.getCenter(moreBtn);
-    // 流式排布精确顺序由模板守；页面层守：拖拽图标
-    // 控件与主开关都在右侧开关区（不沉底），主操作/
-    // 更多在右侧续排区、各只一份。
-    expect(dragC.dx, greaterThan(195),
-        reason: 'drag handle in right switch area');
-    expect(switchC.dx, greaterThan(195),
-        reason: 'main switch in right switch area');
-    expect(updateC.dx, greaterThan(195));
-    expect(moreC.dx, greaterThan(195));
-    // 状态只说一次：开关在右侧开关，摘要/操作段不重复已启用。
+    // 三区精确顺序由模板守；页面层守：拖拽/主开关/
+    // 主操作/更多都在下区同一行、各只一份，更多最右，
+    // 主开关紧挨更多、把手在主开关左、主操作再左。
+    expect(dragC.dy, closeTo(moreC.dy, 1));
+    expect(switchC.dy, closeTo(moreC.dy, 1));
+    expect(updateC.dy, closeTo(moreC.dy, 1));
+    expect(moreC.dx, greaterThan(switchC.dx));
+    expect(switchC.dx, greaterThan(dragC.dx));
+    expect(dragC.dx, greaterThan(updateC.dx));
+    // 状态只说一次：开关在下区，摘要/操作段不重复已启用。
     expect(find.text('已启用'), findsNothing);
     // 折叠时三段不出现。
     expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
@@ -295,16 +294,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
-    // 展开同规则：按钮从展开位置向下、文字结束后下方
-    // 右往左续排；开关在右侧列不随文字变动、不沉底。
+    // 展开同规则：下区沉到展开内容下方同一行；
     // 主操作/开关/更多各只出现一次，操作段不重复。
     expect(updateBtn, findsOneWidget);
-    expect(tester.getCenter(updateBtn).dx, greaterThan(195));
+    expect(tester.getCenter(updateBtn).dy,
+        closeTo(tester.getCenter(moreBtn).dy, 1));
     expect(find.text('更新'), findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(enableSwitch, findsOneWidget);
-    expect(tester.getCenter(enableSwitch).dx, greaterThan(195),
-        reason: 'switch stays in right switch area');
+    expect(tester.getCenter(enableSwitch).dy,
+        closeTo(tester.getCenter(moreBtn).dy, 1),
+        reason: 'switch stays in bottom row');
+    expect(tester.getCenter(moreBtn).dx,
+        greaterThan(tester.getCenter(enableSwitch).dx));
     expect(find.textContaining('流量  无流量配额信息'), findsOneWidget);
     // 展开去重：到期只在信息行到期行说一次，信息段不
     // 再单独重复；含策略/格式只在属性行，不在信息段重复。
@@ -313,7 +315,6 @@ void main() {
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(moreBtn, findsOneWidget);
-    expect(tester.getCenter(moreBtn).dx, greaterThan(195));
   });
 
   testWidgets('出口池卡：标题调色板展开、信息行、槽位操作，展开三段', (WidgetTester tester) async {
@@ -355,7 +356,7 @@ void main() {
     expect(_summaryFieldCount('proxy-section-pool-pool-main-summary'), 0);
     expect(find.textContaining('当前  香港 01'), findsOneWidget);
     expect(find.textContaining('测速'), findsWidgets);
-    // 展开后测速/编辑仍走模板槽位参与流式排布，仍只出现一次。
+    // 展开后测速/编辑仍走模板槽位参与下区横排，仍只出现一次。
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
     // 信息段：当前延迟在这里说一次。

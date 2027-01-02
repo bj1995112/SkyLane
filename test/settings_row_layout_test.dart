@@ -185,7 +185,7 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
-    // 流式卡：先排右侧开关再排左侧文字，宽 trailing
+    // 滚动卡三区：宽 trailing
     // 在右侧列不挤爆标题；副标题在左侧文字区完整
     // 折行显示，不省略截断。
     expect(_exceeded(tester, '卡片标题'), isFalse);

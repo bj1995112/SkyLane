@@ -532,7 +532,7 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     en: 'Card style',
     keywords: 'card style appearance template cream gradient flow scroll '
         'preset 卡片 外观 模板 奶油渐变 流式卡 滚动卡 滚动屏 开关顺序 '
-        '自定义 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
+        '自定义 我的模板 我的样式 外卡 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -2288,7 +2288,7 @@ class _SettingsContentState extends State<_SettingsContent>
               _onOff(true)),
           item('圆环测速时间', _onOff(s.connectionOrbShowProbeTime), _onOff(true)),
           // 卡片样式推荐 = 出厂默认（奶油渐变、无覆盖）；
-          // 流式卡排版固定不是设置，不登记；旧的左右间距/
+          // 滚动卡三区排版固定不是设置，不登记；旧的左右间距/
           // 固定高度/信息四档/徽标形/密度已停用，不登记。
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
@@ -3064,7 +3064,7 @@ class _SettingsContentState extends State<_SettingsContent>
       ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
       (
         '显示与省电',
-        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 流式卡 滚动卡 我的样式',
+        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 流式卡 滚动卡 我的模板 我的样式 外卡',
         _displayPowerGroup
       ),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
@@ -4697,7 +4697,7 @@ class _SettingsContentState extends State<_SettingsContent>
   }
 
   /// 卡片样式摘要：全局外观，另有范围/单卡覆盖时一并报数，
-  /// 差异预览与行值共用同一口径。流式卡排版固定、旧信息
+  /// 差异预览与行值共用同一口径。滚动卡三区排版固定、旧信息
   /// 四档/固定高度已停用，摘要不再报它们。
   /// 滚动卡摘要：任一层（全局/范围/单卡）的滚动设置偏离
   /// 默认即报出偏离项与处数；推荐值是默认（上下滚动 ·
@@ -4885,16 +4885,8 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页五卡、策略区块、洞察、工具分组、规则、代理、订阅卡片的外观与滚动卡：先选全局默认，'
-            '再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖（可在各自范围里单独改每一块，'
-            '工具新加的分组会自动加入工具范围；规则表仍用规则范围）；'
-            '单张卡点卡上的「调色板」单独改，优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
-            '也可自定义主题并保存到我的样式；点保存后生效。'
-            '流式卡排版固定：先排右侧开关再排左侧文字（距开关一个中文字符才换行、开关不随文字变动），'
-            '剩余开关下方右往左满排续排，按钮只显示文字，属性左到右满排换行，摘要最多四事实，「更多」最右下，卡高随内容；'
-            '滚动卡默认全部卡上下滚动 2 行、屏色跟随主题，'
-            '在编辑器里可改方式/行数/间隔/速度/屏色/信息色/展示开关与顺序，单张卡可单独停滚；'
-            '恢复推荐回到奶油渐变 · 滚动卡默认（我的样式不删）。',
+        subtitle: '外卡样式与滚动卡分开改：外卡选主题直接改细节，可保存为新模板；滚动卡只改中间滚动屏。'
+            '单张卡点调色板图标单独改；恢复推荐回默认（我的模板不删）。',
         panel: false,
         children: <Widget>[
           CardStylePicker(

@@ -113,7 +113,7 @@ void main() {
     final List<SkyCard> cards =
         tester.widgetList<SkyCard>(find.byType(SkyCard)).toList();
     expect(cards, hasLength(2));
-    // 节点行高度随内容（流式卡卡高恒随内容）。
+    // 节点行高度随内容（滚动卡卡高恒随内容）。
     expect(cards.every((SkyCard c) => c.ignoreFixedHeight), isTrue);
     expect(
       cards.every(
@@ -311,7 +311,8 @@ void main() {
     // Same collapsible editor template as settings, slot-pinned.
     expect(find.byType(CardStylePicker), findsOneWidget);
     expect(find.textContaining('香港池'), findsWidgets);
-    expect(find.textContaining('只改这一张卡'), findsOneWidget);
+    expect(find.text('外卡样式'), findsWidgets);
+    expect(find.textContaining('只改这一张卡'), findsNothing);
     // Picking a template is a draft: nothing persists until
     // 保存， which writes only this slot (debounced) and closes
     // the sheet.
@@ -649,7 +650,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('旧入口已删，滚动卡第一屏常显', (WidgetTester tester) async {
+  testWidgets('旧入口已删，外卡/滚动卡切换分开', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -678,15 +679,21 @@ void main() {
     expect(find.text('左右间距'), findsNothing);
     expect(find.text('信息样式'), findsNothing);
     expect(find.text('卡片高度'), findsNothing);
-    // 滚动卡设置第一屏常显，在自定义编辑入口上方。
-    final Finder scroll = find.text('滚动卡').first;
-    expect(scroll, findsOneWidget);
+    // 默认外卡页：主题与细节直显，无自定义编辑/空白入口；
+    // 点滚动卡按键才整屏换成滚动设置。
     expect(
-      tester.getTopLeft(scroll).dy,
-      lessThan(tester
-          .getTopLeft(find.byKey(const ValueKey<String>('card-start-custom')))
-          .dy),
-    );
+        find.byKey(const ValueKey<String>('card-start-custom')), findsNothing);
+    expect(
+        find.byKey(const ValueKey<String>('card-start-blank')), findsNothing);
+    expect(find.text('外卡细节'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('card-custom-group-scroll')),
+        findsNothing);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('card-editor-page-scroll')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('card-custom-group-scroll')),
+        findsOneWidget);
+    expect(find.text('外卡细节'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

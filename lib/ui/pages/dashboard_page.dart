@@ -964,12 +964,12 @@ class _DashboardPageState extends State<DashboardPage>
   /// folds the card to preview it; picking an expanded density
   /// unfolds it. Both persist via the controller.
   ///
-  /// Buttons show text only （定版）: the entry reads 「调色板」
-  /// exactly like the exit-pool card's CardStyleEntryButton
-  /// (bold + accent when this card's slot is individually
-  /// set), never a palette glyph. The menu below mirrors
-  /// HomeCardStyleButton's three sections; it lives here
-  /// because that widget still renders the icon child.
+  /// 按钮只展示文字定版的例外：调色板与展开是图标锚点，
+  /// 入口只留调色板图标、不写「调色板」三字，与出口池卡
+  /// CardStyleEntryButton 一致（已单独设置时实心 + 强调色）。
+  /// The menu below mirrors HomeCardStyleButton's three
+  /// sections; it lives here because the home cards also
+  /// persist collapsed/expanded picks via the controller.
   Widget _homeStyleButton(
     BuildContext context, {
     required String cardId,
@@ -1046,28 +1046,20 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         ],
       ],
-      // Fixed slot width + scale-down (same trick as the
-      // expand capsule): 「Palette」 at large text scales on
-      // a narrow card shrinks instead of overflowing the
-      // title row; at normal scale it renders full size.
+      // Icon only （定版锚点）: palette glyph, no text.
+      // Filled + accent marks a card whose slot is
+      // individually set, same signal as
+      // CardStyleEntryButton.
       child: SizedBox(
-        width: 52,
+        width: 40,
         height: 40,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              context.pick('调色板', 'Palette'),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: overridden ? FontWeight.w700 : FontWeight.w500,
-                color: overridden
-                    ? context.palette.primarySolid
-                    : context.palette.textMuted,
-              ),
-            ),
-          ),
+        child: Icon(
+          overridden ? Icons.palette : Icons.palette_outlined,
+          size: 20,
+          color: overridden
+              ? context.palette.primarySolid
+              : context.palette.textMuted,
+          semanticLabel: context.pick('调色板', 'Palette'),
         ),
       ),
     );
@@ -4075,13 +4067,29 @@ class _DashboardPageState extends State<DashboardPage>
   /// Other routes (below the default exit card, above
   /// network; hidden while empty). Folded it is its own home
   /// card — summary counts within four fields, palette+
-  /// expand right, then the one primary action （测速刷新）.
+  /// expand right, then the one primary action （测速）.
   /// Expanded there is no outer card shell （定版：不要卡中卡
   /// 套层）: a plain section header, then each pool as the
   /// exact proxy-page PoolStandardCard at the same full width
   /// and with the same functions （节点/更多一致）, rule-pinned
   /// and direct rows at that same width. Home-card edit mode
   /// (drag/remove) keeps the shell so cards stay grabbable.
+  /// 其他路线「测速」：一个功能（全部节点延迟测速并刷新
+  /// 显示），名字只写测速。按钮只文字、小尺寸，不用大
+  /// 填充块挤标题行；展开/折叠两态共用同一按钮。
+  Widget _otherRoutesSpeedButton(BuildContext context) {
+    return OutlinedButton(
+      key: const ValueKey<String>('home-other-routes-speed-refresh'),
+      onPressed: widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(context.pick('测速', 'Speed')),
+    );
+  }
+
   Widget _otherRoutesCard(BuildContext context,
       {Widget? dragHandle, Widget? removeAction}) {
     final ExitPool? primary = _primaryPool;
@@ -4141,14 +4149,7 @@ class _DashboardPageState extends State<DashboardPage>
                     style: AppText.of(context).sectionTitle(),
                   ),
                 ),
-                FilledButton.tonal(
-                  key:
-                      const ValueKey<String>('home-other-routes-speed-refresh'),
-                  onPressed: widget.exits.isEmpty
-                      ? null
-                      : () => _showSpeedTest(context),
-                  child: Text(context.pick('测速刷新', 'Speed refresh')),
-                ),
+                _otherRoutesSpeedButton(context),
                 const SizedBox(width: AppSpacing.sm),
                 _homeStyleButton(
                   context,
@@ -4226,14 +4227,8 @@ class _DashboardPageState extends State<DashboardPage>
         onExpansionChanged: (bool expanded) =>
             widget.controller.setHomeOtherRoutesCollapsed(!expanded),
         dragHandle: dragHandle,
-        primaryAction: dragHandle == null
-            ? FilledButton.tonal(
-                key: const ValueKey<String>('home-other-routes-speed-refresh'),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                child: Text(context.pick('测速刷新', 'Speed refresh')),
-              )
-            : null,
+        primaryAction:
+            dragHandle == null ? _otherRoutesSpeedButton(context) : null,
         removeAction: removeAction,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4283,7 +4278,7 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   /// Rule-pinned / direct route card in the exact pool-card
-  /// format （流式卡：与代理出口池卡同宽、同标题大小、同
+  /// format （滚动卡：与代理出口池卡同宽、同标题大小、同
   /// 属性徽标、同摘要字段口径，不另造变体）: identity tile
   /// + title 左满宽换行，属性紧接标题，摘要（节点 / 延迟）
   /// 左到右满排，detail 整宽在文字流里 — 没有右侧延迟列
@@ -4386,7 +4381,7 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           if (onTap != null) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
-            // 文字结束后按钮下方右往左续排（只文字）。
+            // 按钮在下区同行横排（只文字）。
             Align(
               alignment: Alignment.centerRight,
               child: OutlinedButton(
@@ -4404,7 +4399,17 @@ class _DashboardPageState extends State<DashboardPage>
         ],
       ),
     );
-    final Widget card = _exitCardShell(key: key, child: body);
+    // 直连/规则指定与池卡同壳同色：跟随其他路线卡样式，
+    // 不用无样式的纯白 surface 壳混排。
+    final Widget card = _exitCardShell(
+      key: key,
+      style: context.hasCardStyleProvider
+          ? context.resolvedCardStyle(
+              scope: CardStyleScope.home,
+              slotId: HomeCards.slotId(HomeCards.otherRoutes))
+          : null,
+      child: body,
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: Semantics(
@@ -4667,7 +4672,7 @@ class _DashboardPageState extends State<DashboardPage>
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
-        // 文字结束后按钮下方右往左续排（只文字）。
+        // 按钮在下区同行横排（只文字）。
         Align(
           alignment: Alignment.centerRight,
           child: OutlinedButton(
@@ -4929,7 +4934,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// attribute badges 紧接标题满排，当前 / 成员 / 测速
   /// summary 四事实内，expanded 信息 / 内容 / 操作
   /// （展开只信息、无节点列表）, slot 测速 (primary) with
-  /// 编辑 / 设为默认出口文字后下方右往左续排. The 内容
+  /// 编辑 / 设为默认出口下区同行横排. The 内容
   /// panel is embedded, so it repeats neither the summary
   /// nor the slot actions.
   /// 首页默认出口与其它路线池共用这一个构造，大小功能全

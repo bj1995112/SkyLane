@@ -71,16 +71,14 @@ void main() {
     expect(find.text('评分'), findsNothing);
     expect(find.text('当前'), findsNothing);
     // Source line is the scroll screen's third line;
-    // folded rotation brings it in. Scroll lines are
-    // single-line by design （折叠露设定行数滚动）, so a
-    // long source ellipsizes on its line instead of
-    // wrapping the card taller.
+    // folded rotation brings it in. Long scroll lines
+    // wrap in full instead of ellipsizing.
     await tester.pump(const Duration(seconds: 3));
     await tester.pump(const Duration(milliseconds: 600));
     final Text subtitle = tester
         .widget<Text>(find.textContaining('A Very Long Fake Subscription'));
-    expect(subtitle.maxLines, 1);
-    expect(subtitle.overflow, TextOverflow.ellipsis);
+    expect(subtitle.maxLines, isNull);
+    expect(subtitle.overflow, isNot(TextOverflow.ellipsis));
   });
 
   testWidgets('app picker shows long name and package in full at 2x',

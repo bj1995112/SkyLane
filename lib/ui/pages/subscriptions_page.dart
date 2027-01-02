@@ -2971,11 +2971,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 index: i,
                 child: Tooltip(
                   message: context.pick('拖动排序', 'Drag to reorder'),
-                  // 拖拽把手是图标控件（流式卡例外）：参与
-                  // 右侧开关列/续排，不沉底部行。
+                  // 拖拽把手是图标控件（滚动卡例外）：参与
+                  // 下区横排。
                   child: SizedBox(
-                    width: 40,
-                    height: 44,
+                    width: 32,
+                    height: 32,
                     child: Icon(
                       Icons.drag_indicator,
                       size: 20,
@@ -2991,12 +2991,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// One subscription as a proxy standard card （流式卡
+  /// One subscription as a proxy standard card （滚动卡
   /// 一种模板）: status dot + full name 左， 调色板/展开右，
   /// 属性行紧接标题满排（含策略 / 格式）, summary at most
   /// four facts （节点 / 更新）, 状态只说一次；先排右侧
-  /// 开关（启用主开关+拖拽图标控件），文字距开关一字距
-  /// 换行，剩余按钮文字后下方右往左续排：「更多」最右下，
+  /// 开关（启用主开关+拖拽图标控件），三区排布距
+  /// 换行，剩余按钮下区同行横排：「更多」最右下，
   /// then 更新主操作， then 测速 extra (手动添加's primary
   /// is 测速 itself, so no extra copy). Expanding shows
   /// every info line （节点数 / 更新 / 流量 / 到期 / 最近
@@ -3068,12 +3068,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         expanded: expanded,
         onToggle: () => _toggleCard(ProxyCardKind.subscription, source.id),
-        // 先排右侧开关（启用主开关+拖拽图标控件），文字
-        // 距开关一字距换行；主操作/「更多」文字后下方
-        // 右往左续排、「更多」最右下。
+        // 三区：滚动屏整宽，主开关+拖拽与主操作/
+        // 「更多」在下区同一行横排、「更多」最右下。
         mainSwitch: Switch(
           key: ValueKey<String>('source-enabled-${source.id}'),
           value: source.enabled,
+          // Bottom-row control: shrink tap target so the
+          // whole row fits on one line.
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           onChanged: (bool value) => _setSourceEnabled(source, value),
         ),
         dragHandle: dragHandle,
@@ -3190,7 +3192,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 测速走模板槽位、文字后下方右往左续排：更多（最右下）→ 更新主操作
+        // 测速走模板槽位、下区同行横排：更多（最右下）→ 更新主操作
         // → 测速附加操作，折叠展开都在，不再只藏在操作段。
         // 手动添加主操作就是测速，不再加一份。测速在停用时
         // 仍可用（手动测速/更新不受停用影响）。
@@ -3571,7 +3573,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
-  /// 文字胶囊按钮（流式卡定版：按钮只保留文字，
+  /// 文字胶囊按钮（滚动卡定版：按钮只保留文字，
   /// 不带图标）。
   Widget _capsuleAction(
     String label,
@@ -4291,7 +4293,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
-        // 文字结束后按钮下方右往左续排（只文字）。
+        // 按钮在下区同行横排（只文字）。
         Align(
           alignment: Alignment.centerRight,
           child: OutlinedButton(
@@ -4314,7 +4316,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     if (pool == null || engine == null) return const SizedBox.shrink();
     final List<core.FlowPolicy> bound =
         engine.profile.policiesUsingPool(pool.id);
-    // 展开文字结束后按钮下方右往左满排续排（流式卡）。
+    // 展开后按钮在下区同行横排（滚动卡）。
     return Wrap(
       spacing: AppSpacing.sm,
       runSpacing: AppSpacing.sm,
@@ -4476,7 +4478,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         actions: Wrap(
           spacing: AppSpacing.sm,
           runSpacing: AppSpacing.sm,
-          // 文字结束后按钮下方右往左满排续排（流式卡）。
+          // 下区按钮右往左横排（滚动卡）。
           textDirection: TextDirection.rtl,
           children: <Widget>[
             _capsuleAction('换节点', () => _pickSingleNode(policy)),
@@ -5498,7 +5500,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// 链接保留，筛选收纳已选 × 标签。本页不再自绘筛选
   /// 抽屉/列表/定位。
   /// 定位+下滑悬浮胶囊悬浮在节点卡上面、遮挡没关系
-  /// （流式卡定版）：不再为胶囊预留占位挤窄节点，节点框
+  /// （滚动卡定版）：不再为胶囊预留占位挤窄节点，节点框
   /// 铺满到右边距、与搜索框/筛选行同宽，标题不被挤成
   /// 三行。页面层段内只留 sm 内边距且左右对称，节点
   /// 列表本身的右内边距归模板（node_template）清零。

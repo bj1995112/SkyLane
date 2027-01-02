@@ -310,9 +310,10 @@ void main() {
           find.textContaining('下次 ', findRichText: true)),
       findsOneWidget,
     );
-    // 滚动屏每行单行省略，行高固定、滚动不改变卡高。
-    expect(tester.widget<RichText>(autoDetail).maxLines, 1);
-    expect(tester.widget<RichText>(autoDetail).overflow, TextOverflow.ellipsis);
+    // 滚动屏长行换行全文显示，不再单行省略裁切。
+    expect(tester.widget<RichText>(autoDetail).maxLines, isNull);
+    expect(tester.widget<RichText>(autoDetail).overflow,
+        isNot(TextOverflow.ellipsis));
 
     // Manual other-route card: 同为未使用残留，测速行
     // 只说不测速，no 下次 anywhere in the card.

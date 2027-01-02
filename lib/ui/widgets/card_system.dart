@@ -32,10 +32,9 @@ export 'sky_card_template.dart';
 /// Either way only the fields the user actually changes are
 /// written, as a sparse diff — see card_style.dart.
 ///
-/// 流式卡定版：先排右侧开关再左侧文字（距开关一字才换行、
-/// 开关不随文字变动），剩余开关下方右往左满排续排，按钮
+/// 滚动卡定版：上区标题+属性、中区滚动屏整宽、下区历史/开关/更多同一行，按钮
 /// 只文字（调色板/展开图标锚点），展开同规则，属性左到右
-/// 满排换行一字距，标题左、调色板/展开右，摘要四事实，
+/// 满排换行，标题左、调色板/展开右，摘要四事实，
 /// 「更多」最右下。本层解析停用旧设置：左右间距/固定高度/
 /// 信息四档/徽标形/密度只兼容旧存档，不再影响排版。
 
@@ -549,14 +548,14 @@ class CardVisualSpec {
   /// derived text / shadow choices).
   final bool isDark;
 
-  /// Always true: 流式卡高度随内容，旧固定高度设置已停用。
+  /// Always true: 滚动卡高度随内容，旧固定高度设置已停用。
   final bool adaptiveHeight;
 
   /// Legacy fixed-height value, kept for API compatibility;
   /// never applied.
   final double fixedHeight;
 
-  /// Legacy 左右间距兼容读数，恒旧默认值。流式卡文字距开关
+  /// Legacy 左右间距兼容读数，恒旧默认值。滚动卡文字距开关
   /// 固定一个中文字符，模板不再读这个值。
   final double railGap;
 
@@ -1267,7 +1266,7 @@ class CardVisualSpec {
       borderEffectSpeed: c.borderEffectSpeed ?? 1,
       borderEffectIntensity: c.borderEffectIntensity ?? 0.7,
       isDark: isDark,
-      // 流式卡停用项：卡高恒随内容、文字距开关恒一字，
+      // 滚动卡停用项：卡高恒随内容、三区排布固定，
       // 旧存档的固定高度/左右间距解析时不读。
       adaptiveHeight: true,
       fixedHeight: 168,
@@ -1458,7 +1457,7 @@ class CardInfoItem {
 
 /// Renders [items] as expanded information rows: label column
 /// left-aligned, value following it and wrapping in full
-/// （流式卡展开同规则）. The legacy 简洁/徽标/自定义 layouts are
+/// （滚动卡展开同规则）. The legacy 简洁/徽标/自定义 layouts are
 /// retired — every style renders these rows. Items outside
 /// the effective field set are dropped; latency always uses
 /// its own colour/size.
@@ -1537,7 +1536,7 @@ class CardInfoView extends StatelessWidget {
         color: visual.subtitleColor,
       );
 
-  /// 展开信息行（流式卡展开左对齐）：标签定宽一列——列宽取
+  /// 展开信息行（滚动卡展开左对齐）：标签定宽一列——列宽取
   /// 本卡最长标签的实测宽（随样式字号与系统字号），每行
   /// 同宽；值紧跟标签左对齐、长值在值列内整宽换行。
   /// 不标签贴左值贴右成墙、不两端对齐。任一行有图标时
@@ -2169,7 +2168,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         child: card,
       );
     }
-    // 卡高恒随内容（流式卡）：旧固定高度分支已删，
+    // 卡高恒随内容（滚动卡）：旧固定高度分支已删，
     // spec.adaptiveHeight 恒真、ignoreFixedHeight 仅兼容。
     if (widget.margin != null) {
       card = Padding(padding: widget.margin!, child: card);

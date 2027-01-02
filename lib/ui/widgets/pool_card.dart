@@ -291,7 +291,7 @@ List<CardBadge> subscriptionAttributeBadges({
 /// Attribute row紧接标题：no own left indent, centering
 /// or right alignment — left edge aligns with the title
 /// text left edge, wrapped rows stay left-aligned, and
-/// placement is the template's （流式卡定版）. Wraps on
+/// placement is the template's （滚动卡定版）. Wraps on
 /// narrow screens instead of squeezing the name.
 class AttributeBadgeRow extends StatelessWidget {
   const AttributeBadgeRow({super.key, required this.badges});
@@ -860,7 +860,7 @@ List<ProxySummaryField> poolSummaryFields(
 }
 
 // ---------------------------------------------------------------------------
-// 流式卡信息行 + 历史接入（定版 2027-01-02）。
+// 滚动卡信息行 + 历史接入（定版 2027-01-02）。
 //
 // 信息行顺序全站同一对象一致，组装只在这里（池/规则/
 // 订阅）与 node_picker（节点）两处，页面只传真实值：
@@ -870,7 +870,7 @@ List<ProxySummaryField> poolSummaryFields(
 //   规则：匹配 → 出口（含当前节点）→ 命中 → 最近变化。
 //   订阅：节点数 → 更新 → 流量 → 到期 → 最近变化。
 //   节点：协议 → 延迟 → 来源 → 所属池当前（node_picker）。
-// 文字左到右满排、距右侧开关一字距换行由模板管；
+// 属性满排换行、滚动屏整宽由模板管；
 // 这里只给真实字段，不拼多事实进一行。
 //
 // 历史：状态变化没有单一落点（编辑保存、订阅更新、内核
@@ -1355,8 +1355,8 @@ List<ScrollInfoLine> subscriptionScrollInfoLines({
 /// button, outlined so the primary stays the one filled
 /// action. 按钮只保留文字（「编辑」就是两个字，没有
 /// 笔图标）。折叠与展开都走模板槽位：先排右侧开关，
-/// 文字结束后剩余按钮在下方右往左满排续排、「更多」
-/// 最右下；展开时从展开位置向下续排 — 同一批操作，
+/// 按钮在下区同行横排、填不下到上方行继续、「更多」
+/// 最右下；展开时下区沉到展开内容下方 — 同一批操作，
 /// 不上移操作段、不重复一份。
 class PoolBottomAction extends StatelessWidget {
   const PoolBottomAction({
@@ -1391,7 +1391,7 @@ class PoolBottomAction extends StatelessWidget {
 /// field, at most four), expanded 信息 / 内容 / 操作
 /// sections in the text flow （展开只留信息、无节点
 /// 列表，选节点走「编辑」）, switches/buttons in the
-/// template slots （文字后下方右往左续排、「更多」最
+/// template slots （下区同行横排、「更多」最
 /// 右下）. Same slot id as the proxy page
 /// (`proxy.pool.<id>` / `proxy.single.<id>`), so one pool
 /// has one appearance, one size and the same operations
@@ -1452,7 +1452,7 @@ class PoolStandardCard extends StatelessWidget {
   final ProxyCardPrimaryAction? primaryAction;
 
   /// 附加操作 （编辑 / 设为默认出口…，只文字）, most
-  /// frequent first; 文字结束后下方右往左续排.
+  /// frequent first; 下区同行横排.
   final List<Widget> extraActions;
 
   /// 「更多」 entry; the template pins it 最右下.
@@ -1559,9 +1559,9 @@ class PoolStandardCard extends StatelessWidget {
       onHistoryTap: onHistoryTap,
       onClearHistory: () => tracker.clear(historyKey),
       // 折叠展开同一批槽位操作（测速/编辑/设为默认）：
-      // 流式规则由模板排（右侧开关先排、文字一字距
-      // 换行、剩余按钮文字后下方右往左续排、展开从
-      // 展开位置向下），页面层不把操作上移操作段、
+      // 三区规则由模板排（上区标题属性、中区整宽、
+      // 下区同行横排、展开下区沉底），页面层不把
+      // 操作上移操作段、
       // 不另造展开变体。
       primaryAction: primaryAction,
       extraActions: extraActions,

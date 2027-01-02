@@ -1621,8 +1621,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
           memberChecked: widget.isEdit ? checked : null,
           onMemberCheckedChanged:
               widget.isEdit ? (_) => _toggleNode(node) : null,
-          memberCheckKey:
-              ValueKey<String>('node-template-check-${node.id}'),
+          memberCheckKey: ValueKey<String>('node-template-check-${node.id}'),
           onTap: widget.isEdit
               ? () {
                   if (checked && widget.onCurrentChanged != null) {
@@ -1914,10 +1913,10 @@ class _NodeTemplateState extends State<NodeTemplate> {
                 ListView.builder(
                   key: const ValueKey<String>('node-template-list'),
                   controller: _scrollController,
-                  // Room on the right for the floating capsule
-                  // so it never covers row content.
+                  // Floating locate/jump capsule overlays the
+                  // rows (covering is fine); node cards fill
+                  // to the right margin, no reserved rail.
                   padding: const EdgeInsets.only(
-                    right: AppSpacing.s52,
                     bottom: AppSpacing.md,
                   ),
                   itemCount: entries.length,

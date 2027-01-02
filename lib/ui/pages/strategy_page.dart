@@ -2095,7 +2095,7 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// 当前场景区块卡（流式卡标准模板）。文字
+  /// 当前场景区块卡（滚动卡标准模板）。文字
   /// 场景名（+已修改徽标）/ 启用条数 / 兜底三字段摘要；
   /// 调色板/展开在标题右、主操作「切换场景」、「更多」菜单
   /// （复制为新模板/重命名/导出/导入/恢复内置原版）；
@@ -2920,7 +2920,7 @@ class _StrategyPageState extends State<StrategyPage> {
         isRoute && exitPool != null ? poolScrollHistoryKey(exitPool.id) : null;
     final ScrollCardHistoryTracker historyTracker =
         ScrollCardHistoryTracker.instance;
-    // 流式卡标准模板: name left (never truncated, no
+    // 滚动卡标准模板: name left (never truncated, no
     // sequence number), palette/expand right, attribute
     // badges紧接标题满排， summary 四事实内；先排右侧
     // 开关（启用主开关+拖拽图标控件），文字距开关一
@@ -2970,7 +2970,7 @@ class _StrategyPageState extends State<StrategyPage> {
             : _expandedPolicies.add(policy.id)),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
+              AppSpacing.lg, AppSpacing.s13, AppSpacing.lg, AppSpacing.s13),
           // Narrow cards (320px): controls compact so the
           // name keeps the larger share; no sequence number
           // at any width.
@@ -3084,14 +3084,14 @@ class _StrategyPageState extends State<StrategyPage> {
                 onExpansionChanged: (bool e) => setState(() => e
                     ? _expandedPolicies.add(policy.id)
                     : _expandedPolicies.remove(policy.id)),
-                // 先排右侧开关（主开关+拖拽图标控件），文字
-                // 距开关一字距换行；主操作只文字「编辑」
-                // 无笔图标，参与流式排布不沉底不藏更多。
+                // 三区：滚动屏整宽，主开关+拖拽与主操作
+                // 只文字「编辑」在下区同一行横排，
+                // 无笔图标，参与下区横排不藏更多。
                 mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
                   // Same width as the drag handle slot.
                   child: SizedBox(
-                    width: narrow ? 40 : 44,
+                    width: 36,
                     child: Center(
                       child: skyIosSwitch(
                         context,
@@ -3115,8 +3115,8 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
                   ),
                 ),
-                // Drag handle (icon control) in the right-side
-                // switch area (catch-all lock / search-disabled
+                // Drag handle (icon control) in the bottom
+                // control row (catch-all lock / search-disabled
                 // handle take the same slot). Handle style and
                 // drag mode unchanged (immediate
                 // ReorderableDragStartListener, no long-press).
@@ -3124,8 +3124,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   key: ValueKey<String>('policy-drag-${policy.id}'),
                   child: catchAll
                       ? SizedBox(
-                          width: narrow ? 40 : 44,
-                          height: 44,
+                          width: 36,
+                          height: 36,
                           child: Icon(
                             Icons.lock_outline,
                             size: 18,
@@ -3137,7 +3137,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               tooltip: context.pick(
                                   '搜索时不可拖拽', 'Dragging is off while searching'),
                               constraints: const BoxConstraints(
-                                  minWidth: 44, minHeight: 44),
+                                  minWidth: 36, minHeight: 36),
                               onPressed: () => showSkySnackBar(
                                 context,
                                 context.pick('搜索时不可拖拽，清空搜索后恢复调序',
@@ -3153,8 +3153,8 @@ class _StrategyPageState extends State<StrategyPage> {
                           : ReorderableDragStartListener(
                               index: index,
                               child: SizedBox(
-                                width: narrow ? 40 : 44,
-                                height: 44,
+                                width: 36,
+                                height: 36,
                                 child: Icon(
                                   Icons.drag_indicator,
                                   size: 22,
@@ -3178,74 +3178,68 @@ class _StrategyPageState extends State<StrategyPage> {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
-                child: Padding(
-                  // Full card width below the template head:
-                  // the outer right padding is sm, so sm more
-                  // aligns fields with the left lg inset.
-                  padding: const EdgeInsets.only(right: AppSpacing.sm),
-                  child: Column(
-                    key: ValueKey<String>('policy-fields-${policy.id}'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Text(context.tr('信息'),
-                          style: AppText.of(context)
-                              .caption()
-                              .copyWith(fontWeight: FontWeight.w700)),
-                      Opacity(
-                        opacity: policy.enabled ? 1 : 0.45,
-                        child: style == null
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
+                child: Column(
+                  key: ValueKey<String>('policy-fields-${policy.id}'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(context.tr('信息'),
+                        style: AppText.of(context)
+                            .caption()
+                            .copyWith(fontWeight: FontWeight.w700)),
+                    Opacity(
+                      opacity: policy.enabled ? 1 : 0.45,
+                      child: style == null
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                fieldRow(
+                                  context.pick('匹配', 'Match'),
+                                  matchLabel,
+                                ),
+                                if (isRoute || frontLabel.isNotEmpty)
                                   fieldRow(
-                                    context.pick('匹配', 'Match'),
-                                    matchLabel,
+                                    context.pick('出口', 'Exit'),
+                                    isRoute
+                                        ? '$exitLabel$frontLabel'
+                                        : frontLabel.replaceFirst(' · ', ''),
                                   ),
-                                  if (isRoute || frontLabel.isNotEmpty)
-                                    fieldRow(
-                                      context.pick('出口', 'Exit'),
-                                      isRoute
-                                          ? '$exitLabel$frontLabel'
-                                          : frontLabel.replaceFirst(' · ', ''),
-                                    ),
-                                  if (isRoute)
-                                    fieldRow(
-                                      context.pick('当前', 'Current'),
-                                      currentLabel,
-                                    ),
-                                ],
-                              )
-                            // 信息样式：匹配/出口是走向字段，
-                            // 当前是节点字段；简洁/徽标只留走向，
-                            // 详细全显，自定义按勾选。状态只由
-                            // 右侧开关说一次，不进字段区。
-                            : CardInfoView(
-                                style: style,
-                                items: <CardInfoItem>[
+                                if (isRoute)
+                                  fieldRow(
+                                    context.pick('当前', 'Current'),
+                                    currentLabel,
+                                  ),
+                              ],
+                            )
+                          // 信息样式：匹配/出口是走向字段，
+                          // 当前是节点字段；简洁/徽标只留走向，
+                          // 详细全显，自定义按勾选。状态只由
+                          // 右侧开关说一次，不进字段区。
+                          : CardInfoView(
+                              style: style,
+                              items: <CardInfoItem>[
+                                CardInfoItem(
+                                  field: CardInfoField.route,
+                                  label: context.pick('匹配', 'Match'),
+                                  value: matchLabel,
+                                ),
+                                if (isRoute || frontLabel.isNotEmpty)
                                   CardInfoItem(
                                     field: CardInfoField.route,
-                                    label: context.pick('匹配', 'Match'),
-                                    value: matchLabel,
+                                    label: context.pick('出口', 'Exit'),
+                                    value: isRoute
+                                        ? '$exitLabel$frontLabel'
+                                        : frontLabel.replaceFirst(' · ', ''),
                                   ),
-                                  if (isRoute || frontLabel.isNotEmpty)
-                                    CardInfoItem(
-                                      field: CardInfoField.route,
-                                      label: context.pick('出口', 'Exit'),
-                                      value: isRoute
-                                          ? '$exitLabel$frontLabel'
-                                          : frontLabel.replaceFirst(' · ', ''),
-                                    ),
-                                  if (isRoute)
-                                    CardInfoItem(
-                                      field: CardInfoField.node,
-                                      label: context.pick('当前', 'Current'),
-                                      value: currentLabel,
-                                    ),
-                                ],
-                              ),
-                      ),
-                    ],
-                  ),
+                                if (isRoute)
+                                  CardInfoItem(
+                                    field: CardInfoField.node,
+                                    label: context.pick('当前', 'Current'),
+                                    value: currentLabel,
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ],
                 ),
               );
             },
@@ -5142,7 +5136,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// 调色板/展开右， attribute badges 紧接标题满排，
   /// 当前 / 成员 / 测速 summary, expanded 信息 / 内容 /
   /// 操作 （展开只信息、无节点列表）, slot 测速 (primary)
-  /// with 编辑 / 设为默认出口文字后下方右往左续排. The
+  /// with 编辑 / 设为默认出口下区同行横排. The
   /// 内容 panel is embedded, so it repeats neither the
   /// summary (no current banner), the scope note (stated
   /// once in the panel) nor the slot actions.
@@ -5297,7 +5291,7 @@ class _StrategyPageState extends State<StrategyPage> {
               ),
         extraActions: <Widget>[
           PoolBottomAction(
-            // 「编辑」只文字、无笔图标（流式卡定版）; chain
+            // 「编辑」只文字、无笔图标（滚动卡定版）; chain
             // hop order shows in the panel information.
             label: '编辑',
             onTap: () => _editPool(pool),
@@ -10735,7 +10729,7 @@ class _StrategyPageState extends State<StrategyPage> {
         selection.selected < selection.total;
     final DateTime? updated = _engine.sourceUpdatedAt(source.id);
     final String host = customRulesetTemplateHost(source.urlTemplate);
-    // 按钮只保留文字（流式卡定版），不带图标。
+    // 按钮只保留文字（滚动卡定版），不带图标。
     Widget action({
       required String label,
       required VoidCallback? onPressed,

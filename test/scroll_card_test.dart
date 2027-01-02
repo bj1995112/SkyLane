@@ -361,9 +361,8 @@ void main() {
     });
 
     testWidgets(
-        'expanded-all wraps long text in full; folded and '
-        'expandScroll stay single-line ellipsis at fixed height',
-        (WidgetTester tester) async {
+        'long text wraps in full in folded, expanded-all and '
+        'expandScroll; never ellipsis-cropped', (WidgetTester tester) async {
       const String longValue = '香港高速专线节点名称很长很长很长很长很长很长'
           '很长很长很长很长很长很长很长很长';
       const List<ScrollInfoLine> lines = <ScrollInfoLine>[
@@ -381,12 +380,13 @@ void main() {
           .getSize(find.byKey(const ValueKey<String>('scroll-info-line-0')))
           .height;
 
-      // 折叠滚动：单行省略、行高/屏高固定。
+      // 折叠上下滚动：长行换行全文，不省略裁切，
+      // 行与屏随换行长高。
       await _pumpScreen(tester, lines: lines);
       Text text = tester.widget<Text>(longText());
-      expect(text.maxLines, 1);
-      expect(text.softWrap, isFalse);
-      expect(text.overflow, TextOverflow.ellipsis);
+      expect(text.maxLines, isNull);
+      expect(text.softWrap, isTrue);
+      expect(text.overflow, isNot(TextOverflow.ellipsis));
       final double foldedScreenHeight = screenHeight();
       final double foldedRowHeight = firstRowHeight();
 
@@ -397,20 +397,20 @@ void main() {
       expect(text.maxLines, isNull);
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
-      expect(firstRowHeight(), greaterThan(foldedRowHeight));
+      expect(firstRowHeight(), greaterThanOrEqualTo(foldedRowHeight));
       expect(screenHeight(), greaterThan(foldedScreenHeight));
       expect(find.textContaining('45节点'), findsOneWidget);
       expect(find.textContaining('38 ms'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // expandScroll 开：展开仍滚动口径，单行省略、
-      // 行高/屏高与折叠一致不跳。
+      // expandScroll 开：展开仍滚动口径，长行同样
+      // 换行全文，行高/屏高与折叠一致。
       await _pumpScreen(tester,
           lines: lines, settings: _fast(expandScroll: true), expanded: true);
       text = tester.widget<Text>(longText());
-      expect(text.maxLines, 1);
-      expect(text.softWrap, isFalse);
-      expect(text.overflow, TextOverflow.ellipsis);
+      expect(text.maxLines, isNull);
+      expect(text.softWrap, isTrue);
+      expect(text.overflow, isNot(TextOverflow.ellipsis));
       expect(firstRowHeight(), foldedRowHeight);
       expect(screenHeight(), foldedScreenHeight);
       expect(tester.takeException(), isNull);

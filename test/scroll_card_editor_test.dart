@@ -57,6 +57,14 @@ Future<void> _pumpFrames(WidgetTester tester, int ms) async {
 }
 
 Future<void> _openGroup(WidgetTester tester, String id) async {
+  // 外卡/滚动卡切换：滚动组在滚动卡页，按钮组在外卡页。
+  final Finder page = _key(id == 'scrollControls'
+      ? 'card-editor-page-outer'
+      : 'card-editor-page-scroll');
+  await tester.ensureVisible(page);
+  await tester.pump();
+  await tester.tap(page);
+  await _pumpFrames(tester, 300);
   final Finder header = _key('card-custom-group-$id');
   expect(header, findsOneWidget, reason: '分组 $id 常显');
   await tester.ensureVisible(header);
@@ -79,12 +87,17 @@ void main() {
     CardStyleConfig? saved;
     await _pumpPicker(tester, onChanged: (CardStyleConfig c) => saved = c);
 
-    // 不用点「以模板为起点」：三组与滚动屏真实预览都在。
+    // 默认外卡页：主题/细节/底部按钮在，滚动组不在同一屏。
+    expect(_key('card-editor-page-outer'), findsOneWidget);
+    expect(_key('card-editor-page-scroll'), findsOneWidget);
+    expect(_key('card-custom-group-scroll'), findsNothing);
+    expect(_key('card-custom-group-scrollControls'), findsOneWidget);
+    await _tapVisible(tester, _key('card-editor-page-scroll'));
     expect(_key('card-custom-group-scroll'), findsOneWidget);
     expect(_key('card-custom-group-scrollScreen'), findsOneWidget);
-    expect(_key('card-custom-group-scrollControls'), findsOneWidget);
+    expect(_key('card-custom-group-scrollControls'), findsNothing);
     expect(_key('card-scroll-preview'), findsOneWidget);
-    expect(find.textContaining('屏幕外'), findsWidgets, reason: '屏外自动停只写说明，不加开关');
+    expect(find.textContaining('屏外自动停'), findsWidgets, reason: '屏外自动停只写说明，不加开关');
 
     await _openGroup(tester, 'scroll');
     // 全局范围停滚文案写清停全部卡。
@@ -173,10 +186,10 @@ void main() {
     // 调色板、展开都可取消展示；更多固定保留不可取消。
     await _tapVisible(tester, _key('card-control-show-palette'));
     await _tapVisible(tester, _key('card-control-show-expand'));
-    final FilterChip moreChip =
-        tester.widget<FilterChip>(_key('card-control-show-more'));
-    expect(moreChip.onSelected, isNull);
-    expect(moreChip.selected, isTrue);
+    final Switch moreSwitch =
+        tester.widget<Switch>(_key('card-control-show-more'));
+    expect(moreSwitch.onChanged, isNull);
+    expect(moreSwitch.value, isTrue);
     expect(_key('card-control-order'), findsOneWidget);
 
     await _tapVisible(tester, _key('card-editor-save'));
@@ -200,7 +213,7 @@ void main() {
     await tester.pump();
     // 长按拖拽把手把主操作往下拖两行。
     final Offset start = tester.getCenter(
-      find.descendant(of: first, matching: find.text('拖动')),
+      find.descendant(of: first, matching: find.byIcon(Icons.drag_handle)),
     );
     final TestGesture gesture = await tester.startGesture(start);
     await _pumpFrames(tester, 700);
@@ -222,13 +235,14 @@ void main() {
     await _pumpPicker(tester, onChanged: (_) {});
     expect(find.byType(IconButton), findsNothing);
     // 定版：展开/收起与主题保留图标，其余按钮只文字；
-    // 编辑器预览不渲染调色板文字按钮。
+    // 编辑器预览不渲染调色板文字。
     expect(find.text('调色板'), findsNothing);
     await _openGroup(tester, 'scroll');
     await _openGroup(tester, 'scrollScreen');
     await _openGroup(tester, 'scrollControls');
     expect(find.byType(IconButton), findsNothing);
-    expect(find.text('拖动'), findsWidgets);
+    expect(find.text('拖动'), findsNothing);
+    expect(find.byIcon(Icons.drag_handle), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -285,8 +299,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('单卡样式真机高度：预览卡整张可见不裁切，状态标签不竖排',
-      (WidgetTester tester) async {
+  testWidgets('单卡样式真机高度：预览卡整张可见不裁切，状态标签不竖排', (WidgetTester tester) async {
     // 复刻真机底部抽屉：标题+说明占一截，编辑器 Flexible
     // 拿剩余有限高度（旧公式把示例卡压到约 56dp 内滚裁切）。
     tester.view.physicalSize = const Size(390, 844);
