@@ -4831,10 +4831,6 @@ class _DashboardPageState extends State<DashboardPage>
       return exit != null && exit.latencyMs > 0 && exit.score >= 70;
     }).length;
     final timing = engine.poolProbeTiming(pool);
-    final ManualFailoverEvent? failoverEvent =
-        pool.selectorType == SelectorType.manual
-            ? engine.latestManualFailoverForPool(pool.id)
-            : null;
     final bool speedTesting = _poolSpeedTestingId == pool.id;
     final bool isDefault = poolIsDefaultExit(engine.profile, pool);
     final PoolCardFields fields = PoolCardFields.forPool(
