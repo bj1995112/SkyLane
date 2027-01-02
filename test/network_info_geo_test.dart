@@ -337,7 +337,11 @@ void main() {
       get: http.call,
       cache: ExitGeoCache(),
       now: () => t0,
-      raceDelay: const Duration(milliseconds: 10),
+      // 50ms: enough slack for the instant winner to be
+      // processed before the next hedge arms on a loaded CI
+      // host (10ms flaked: country.is joined before the win
+      // landed and the zero-hit assertions failed).
+      raceDelay: const Duration(milliseconds: 50),
     );
     expect(d?.source, 'ipquery.io');
     expect(d?.country, 'Japan');
@@ -590,7 +594,7 @@ void main() {
       get: http.call,
       cache: ExitGeoCache(),
       now: () => t0,
-      raceDelay: const Duration(milliseconds: 10),
+      raceDelay: const Duration(milliseconds: 50),
     );
     expect(d?.country, 'Japan');
     expect(d?.source, 'geojs.io');
@@ -1211,8 +1215,16 @@ void main() {
       now: () => t0,
       raceDelay: const Duration(milliseconds: 5),
     );
-    // Long enough for every minute-tier hedge to fire.
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    // Wait until every minute-tier hedge has fired. Poll
+    // instead of a fixed sleep: on a loaded CI host the 5ms
+    // hedge timers can lag well past any fixed window
+    // (80ms flaked in CI), while the condition itself is
+    // what this test actually asserts.
+    final Stopwatch hedgeWait = Stopwatch()..start();
+    while (gates.keys.any((String m) => http.hitsContaining(m) == 0) &&
+        hedgeWait.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     for (final String minute in gates.keys) {
       expect(http.hitsContaining(minute), 1, reason: '$minute hedged in');
     }
