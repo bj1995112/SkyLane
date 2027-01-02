@@ -29,8 +29,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    final double oneTapY =
-        tester.getTopLeft(find.text('一键启用推荐规则集')).dy;
+    final double oneTapY = tester.getTopLeft(find.text('一键启用推荐规则集')).dy;
     final double sourceY = tester.getTopLeft(find.text('规则集来源')).dy;
     final double catalogY = tester.getTopLeft(find.text('推荐规则集')).dy;
     expect(oneTapY < sourceY, isTrue, reason: '一键推荐在来源之上');
@@ -39,9 +38,23 @@ void main() {
 
     // Catalog collapsed by default: no per-item add buttons yet.
     expect(find.text('添加'), findsOneWidget); // only header button
+    // 粘贴链接添加只留分区头一个入口：无大按钮、无推荐链接。
+    expect(find.text('粘贴链接添加'), findsNothing);
+    expect(find.textContaining('没找到？粘贴链接'), findsNothing);
     await tester.tap(find.text('推荐规则集'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('添加').evaluate().length, greaterThan(1));
+    expect(find.textContaining('没找到？粘贴链接'), findsNothing);
+    // 分区头「添加」功能保留：打开粘贴链接添加 sheet。
+    final Finder headerAdd =
+        find.byKey(const ValueKey<String>('strategy-section-new-规则集'));
+    expect(headerAdd, findsOneWidget);
+    await tester.ensureVisible(headerAdd);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(headerAdd);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('粘贴链接添加规则集'), findsOneWidget);
+    expect(find.textContaining('支持 .srs'), findsOneWidget);
   });
 
   test('inspectRulesetBytesAsync parses a large text list', () async {

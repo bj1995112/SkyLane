@@ -254,7 +254,8 @@ void main() {
     // The rule cloned its own dedicated pool; the original
     // auto pool is stock residue: 未被使用 badge once, 测速
     // field only 不测速 (status stated once), and the
-    // dedicated clone carries 已测/下次 in its summary.
+    // dedicated clone carries the 已测 head in its summary;
+    // 下次/健康 are expanded-信息 detail, not summary facts.
     final Finder autoDetail =
         inRow('exit-route-pool-pool-auto', find.textContaining('测速 不测速'));
     expect(autoDetail, findsOneWidget);
@@ -264,15 +265,19 @@ void main() {
     );
     expect(
       inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('下次 ')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('已测')),
       findsOneWidget,
     );
     expect(
-      inRow('exit-route-pool-pool-auto', find.textContaining('2节点 · 健康')),
+      inRow('exit-route-pool-pool-auto', find.textContaining('成员 2节点')),
       findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-auto', find.textContaining('健康')),
+      findsNothing,
     );
     // 当前延迟 is expanded-信息 only (proxy caliber), never
     // in the folded summary.

@@ -55,6 +55,7 @@ ExitNode _exit(String id, String name) => ExitNode(
 Future<void> _pumpPage(
   WidgetTester tester, {
   required bool withData,
+  bool withSingle = false,
 }) async {
   final AppController app = AppController();
   if (!withData) {
@@ -80,6 +81,17 @@ Future<void> _pumpPage(
           nodeIds: <String>['n1', 'n2'],
           selectedNodeId: 'n1',
         ),
+      ],
+      policies: <FlowPolicy>[
+        if (withSingle)
+          FlowPolicy(
+            id: 'pol1',
+            name: '单一规则',
+            flowClass: FlowClass(id: 'fc1', name: '单一规则'),
+            poolId: 'pool-main',
+            selectorType: SelectorType.manual,
+            selectedNodeId: 'n1',
+          ),
       ],
     );
   }
@@ -351,5 +363,79 @@ void main() {
     await tester.tap(remove);
     await tester.pump(const Duration(milliseconds: 300));
     expect(removed, isTrue);
+  });
+
+  testWidgets('单一卡：测速文案写清测全部，展开隐藏摘要移信息段', (WidgetTester tester) async {
+    await _pumpPage(tester, withData: true, withSingle: true);
+    await tester.tap(find.text('出口 · 2'));
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder singleChip =
+        find.byKey(const ValueKey<String>('exit-kind-单一'));
+    await tester.ensureVisible(singleChip);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(singleChip);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    // 名实：测的是全部候选节点，文案写清，不冒充测本节点。
+    expect(find.text('测速全部节点'), findsOneWidget);
+    int summaryCount(String prefix) => find
+        .byWidgetPredicate((Widget w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith('$prefix-'))
+        .evaluate()
+        .length;
+    final int folded = summaryCount('proxy-summary-single-pol1');
+    expect(folded, greaterThan(0));
+    expect(folded, lessThanOrEqualTo(4));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    // 展开隐藏卡头摘要，字段移进信息段，不丢失不重复。
+    expect(summaryCount('proxy-summary-single-pol1'), 0);
+    expect(summaryCount('proxy-section-single-pol1-summary'), folded);
+    expect(find.text('测速全部节点'), findsOneWidget);
+  });
+
+  testWidgets('节点行：收藏芯片与星标去重、多池当前芯片封顶、地区进展开', (WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: NodePickerRow(
+          node: _exit('n1', '香港 01'),
+          selected: false,
+          favoriteScope: FavoriteScope.global,
+          onFavoriteTap: () {},
+          otherPoolNames: const <String>['池A', '池B', '池C', '池D'],
+          detourName: '上游 01',
+          extraDetail: '中国香港 · 测试订阅',
+          onTap: () {},
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    // 收藏只看星标，无收藏芯片；语义标签带作用域。
+    expect(find.text('全局收藏'), findsNothing);
+    expect(find.byIcon(Icons.star), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('全局收藏')), findsOneWidget);
+    // 多池当前芯片封顶两枚 + 一枚计数。
+    expect(find.text('池A 当前'), findsOneWidget);
+    expect(find.text('池B 当前'), findsOneWidget);
+    expect(find.text('+2 个池当前'), findsOneWidget);
+    expect(find.text('池C 当前'), findsNothing);
+    // 摘要协议只说协议，地区/来源不拼进协议行；
+    // 来源是摘要自己的字段。
+    expect(find.text('VLESS'), findsOneWidget);
+    expect(find.textContaining('中国香港 · 测试订阅'), findsNothing);
+    expect(find.textContaining('来源 测试订阅'), findsOneWidget);
+    expect(find.textContaining('中转'), findsNothing);
+
+    await tester.tap(find.text('展开'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 展开详情：地区、中转、封顶外的其余池名单。
+    expect(find.textContaining('中国香港'), findsOneWidget);
+    expect(find.textContaining('经 上游 01 中转'), findsOneWidget);
+    expect(find.textContaining('另有 2 个池当前：池C、池D'), findsOneWidget);
   });
 }

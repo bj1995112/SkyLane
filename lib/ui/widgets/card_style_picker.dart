@@ -438,8 +438,12 @@ class _CardStylePickerState extends State<CardStylePicker> {
           // available height, controls take the rest and
           // scroll, save bar pinned at the bottom — always
           // visible and hittable, never under the preview.
+          // The always-on rail-gap strip below the sample
+          // card counts against the same share, so the
+          // sample cap shrinks by the strip's height and
+          // the controls keep their room on short screens.
           final double previewMax =
-              (constraints.maxHeight * 0.30).clamp(72, 210);
+              (constraints.maxHeight * 0.30 - 104).clamp(48, 210);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
@@ -538,6 +542,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
               _draftConfig.hasOverride(slotId: widget.slotId)
                   ? '此处已单独设置，未设置项跟随作用范围与全局。'
                   : '此处暂跟随作用范围与全局，改动后只影响此处。'),
+        // 左右间距上浮第一屏常显：不用先点「以模板为
+        // 起点」再展开文字与间距分组才找得到。保存语义
+        // 不变——仍走 _editCustom 稀疏 diff，只存改过的
+        // railGap 一项，点保存才生效。
+        _railGapSection(context),
         if (widget.slotId == null &&
             _scope == CardStyleScope.strategy) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -695,10 +704,16 @@ class _CardStylePickerState extends State<CardStylePicker> {
                       : _scope == CardStyleScope.tools
                           ? '工具分组卡只改外观，组内入口行的真实内容不按字段隐藏；新加的工具分组会自动加入工具范围。'
                           : '首页卡只改外观，卡内真实内容不按字段隐藏。'),
-        if (_preview.fields.isNotEmpty) ...<Widget>[
+        // 卡片高度只在真生效的层显示：代理/订阅/节点卡
+        // 忽略固定高度（展开三段/成员列表不能定高），
+        // 在那些层放开关是死设置；全局/规则层能改到
+        // 规则卡的固定高度，保留。已存的高度值不删，
+        // 切回全局/规则仍可调。
+        if (_kind == CardKind.all || _kind == CardKind.rule) ...<Widget>[
           _sectionTitle(context, '卡片高度', 'Card Height'),
           _adaptiveHeightRow(context, resolved),
-        ],
+        ] else if (_preview.fields.isNotEmpty)
+          _hint(context, '本层卡片高度随内容增减（展开内容不能定高），固定高度只对规则卡生效，可在全局/规则范围里调。'),
         _customSection(context, resolved),
         if (_draftLibrary != null && widget.onLibraryChanged != null)
           _presetSection(context, resolved),
@@ -708,9 +723,69 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
+  /// 左右间距（8–32，默认 14）: first-screen, always
+  /// visible — the one spacing every template card follows,
+  /// so it must not hide behind 以模板为起点 + the 文字与
+  /// 间距 group. Same write path as every custom control
+  /// (_editCustom sparse diff, save to apply); the sticky
+  /// preview strip above follows the slider tick by tick.
+  Widget _railGapSection(BuildContext context) {
+    final CardCustomStyle c = _effectiveCustom(context);
+    final double gap = c.railGap ?? CardCustomStyle.defaultRailGap;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _sectionTitle(context, '左右间距', 'Rail Gap'),
+        _slider(
+          context,
+          '左右间距',
+          'Rail Gap',
+          gap,
+          CardCustomStyle.minRailGap,
+          CardCustomStyle.maxRailGap,
+          (double v) => _editCustom(
+            context,
+            (CardCustomStyle s) => s.copyWith(railGap: v),
+            pushUndo: false,
+          ),
+          format: (double v) => v.round().toString(),
+          keyName: 'card-rail-gap',
+        ),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.pick(
+                  '标题与右上角调色板/展开按钮之间的最小距离（8–32，默认 14），拖动时上方预览实时变化。',
+                  'Minimum gap between the title and the palette/expand buttons (8-32, default 14); the preview above follows live.',
+                ),
+                style: AppText.of(context).caption(),
+              ),
+            ),
+            TextButton(
+              key: const ValueKey<String>('card-rail-gap-reset'),
+              onPressed: gap == CardCustomStyle.defaultRailGap
+                  ? null
+                  : () => _editCustom(
+                        context,
+                        (CardCustomStyle s) =>
+                            s.copyWith(railGap: CardCustomStyle.defaultRailGap),
+                      ),
+              child: Text(context.pick('恢复默认 14', 'Reset to 14')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   /// 自适应高度开关（默认开，推荐）：开 = 高度随内容；
   /// 关 = 固定高度布局，每张卡同一高度、内容在卡内滚动。
-  /// Editing it writes only the height fields.
+  /// Editing it writes only the height fields. Only shown
+  /// for layers that can reach a card honouring fixed
+  /// height （全局 / 规则）: proxy / subscription / node
+  /// cards ignore it (ignoreFixedHeight), so offering it
+  /// there would be a dead setting.
   Widget _adaptiveHeightRow(BuildContext context, ResolvedCardStyle resolved) {
     final CardCustomStyle c = _effectiveCustom(context);
     final bool adaptive = c.adaptiveHeight ?? true;
@@ -743,6 +818,17 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   'Off: fixed-height layout, content scrolls inside.'),
           style: AppText.of(context).caption(),
         ),
+        // 全局层预览默认是池卡（忽略固定高）：说明固定
+        // 高度对谁生效，切到规则卡预览即可看到效果，
+        // 预览与真卡一致、不假装池卡会定高。
+        if (_preview != CardKind.rule)
+          Text(
+            context.pick(
+              '固定高度只对规则卡生效；当前预览的卡高度随内容，切到规则卡预览可看定高效果。',
+              'Fixed height applies to rule cards only; the previewed card fits its content — switch to the rule-card preview to see it.',
+            ),
+            style: AppText.of(context).caption(),
+          ),
         if (!adaptive)
           _slider(
             context,
@@ -806,10 +892,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
             ),
           ),
           // 左右间距 has no rail in the sample cards above, so
-          // while the 文字与间距 group is open the sticky
-          // preview carries a standard-template strip whose
-          // gap follows the draft slider tick by tick.
-          if (_openGroups.contains('text')) ...<Widget>[
+          // the sticky preview always carries a standard-
+          // template strip whose gap follows the first-screen
+          // slider tick by tick (the slider is always visible,
+          // so its preview is too).
+          ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
             Text(
               '${context.pick('左右间距预览', 'Rail Gap Preview')} · '
@@ -1194,6 +1281,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
     return SkyCard(
       key: const ValueKey<String>('card-style-preview'),
       style: style,
+      // 预览与真卡一致：池/节点/订阅等真卡忽略固定
+      // 高度，预览也忽略；规则卡（及首页默认出口壳）
+      // 真卡定高，预览才定高。
+      ignoreFixedHeight: kind != CardKind.rule && kind != CardKind.homeExit,
       contentPadding: padding,
       child: child,
     );
@@ -1712,12 +1803,13 @@ class _CardStylePickerState extends State<CardStylePicker> {
         'text',
         '文字与间距',
         'Text & Spacing',
+        // railGap 不在此组：滑杆已上浮第一屏常显
+        // （_railGapSection），分组已改动点不重复记它。
         <String>{
           'titleColor',
           'subtitleColor',
           'fontScale',
           'density',
-          'railGap',
         },
         <Widget>[
           _colorRow(
@@ -1757,31 +1849,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 edit((CardCustomStyle s) => s.copyWith(density: d)),
             'card-density',
           ),
-          _slider(
-              context,
-              '左右间距',
-              'Rail Gap',
-              c.railGap ?? CardCustomStyle.defaultRailGap,
-              CardCustomStyle.minRailGap,
-              CardCustomStyle.maxRailGap,
-              (double v) =>
-                  editSlider((CardCustomStyle s) => s.copyWith(railGap: v)),
-              format: (double v) => v.round().toString(),
-              keyName: 'card-rail-gap'),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-              key: const ValueKey<String>('card-rail-gap-reset'),
-              onPressed: (c.railGap ?? CardCustomStyle.defaultRailGap) ==
-                      CardCustomStyle.defaultRailGap
-                  ? null
-                  : () => edit((CardCustomStyle s) =>
-                      s.copyWith(railGap: CardCustomStyle.defaultRailGap)),
-              child: Text(context.pick('恢复默认 14', 'Reset to 14')),
-            ),
-          ),
-          _hint(context,
-              '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距；左右间距是标题与右上角调色板/展开按钮之间的最小距离（8–32，默认 14），拖动时上方预览实时变化。'),
+          _hint(context, '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距；左右间距在编辑器第一屏常显，不用展开本组。'),
         ],
       ),
       (

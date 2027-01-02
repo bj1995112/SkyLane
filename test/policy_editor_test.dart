@@ -51,30 +51,26 @@ Future<EngineController> _pumpStrategy(
   }
   await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  // Rule cards are collapsed by default (one line of 走向）:
-  // tap expands, then 编辑规则 in the ⋯ menu opens the
-  // unified editor — there is no separate 编辑条件 entry.
+  // Rule cards are collapsed by default: 编辑规则 is the
+  // bottom primary action (only operation, no 更多 menu)
+  // and opens the unified editor — no 编辑条件 entry.
   await tester.ensureVisible(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 400));
   expect(find.text('编辑条件'), findsNothing);
-  expect(find.text('编辑规则'), findsNothing);
+  expect(find.text('编辑规则'), findsWidgets);
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+      w.key is ValueKey<String> &&
+      (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
   await tester.ensureVisible(ruleActions.last);
   await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(ruleActions.last);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 700));
-  await tester.tap(find.text('编辑规则').last);
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
-  // The ⋯ menu's edit entry opens the unified editor.
+  // The bottom 编辑规则 primary opens the unified editor.
   expect(find.text('1 匹配什么'), findsOneWidget);
   expect(find.text('2 怎么处置'), findsOneWidget);
   return engine;
@@ -237,6 +233,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(jpCard);
     await tester.pump(const Duration(milliseconds: 400));
+    // 展开三段无真功能的操作段不写占位句。
+    expect(find.textContaining('暂无额外操作'), findsNothing);
     // Bottom-bar edit on the 日本 card itself (every pool card
     // carries one now, folded and expanded).
     final Finder edit = find.descendant(

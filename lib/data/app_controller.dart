@@ -568,7 +568,7 @@ class AppController extends ChangeNotifier {
         expanded: Map<String, String>.of(_state.homeCardExpandedStyles),
       );
 
-  /// Recommended home-card styles: traffic 五格小卡， connection
+  /// Recommended home-card styles: traffic 四格小卡， connection
   /// 状态主行， every other card 单行摘要， all cards 标准密度.
   /// Fold state itself is
   /// not a style and is left alone.

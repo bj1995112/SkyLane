@@ -8,21 +8,28 @@
 // summary fills the left column avoiding the right
 // switches at the fixed gap, capped at four deduped
 // fields (summaryWidget whole-block replacement
-// asserts the same cap); a long summary never pushes
+// same defence: debug asserts + logs, release
+// dedupes/truncates); a long summary never pushes
 // the switches down (switch top = expand bottom +
-// 10). Expanded content full-width under both
-// columns, bottom actions sunk below it. The middle
-// switch layer (main switch top-right under the
-// expand capsule, 收藏/拖拽 immediately before
-// it, 状态/其余开关 right-to-left below, at most three
-// per row, two items right-anchored not evenly split)
-// when the card has a switch,
-// then the bottom actions hugging the right edge
-// (fixed 8 spacing, no equal-width cells) allocated
-// from the bottom-right corner by priority
-// （「更多」最右下，其次移出、主操作，再附加/收藏/状态/
-// 拖拽； switch-less cards排 their 收藏/状态/拖拽 there
-// too), three per row continuing right-to-left on the
+// 10). Palette/expand align with the title's first
+// line. Expanded content full-width under both
+// columns, bottom actions sunk below it; folded,
+// the bottom bar hugs the left column's bottom
+// (+10) instead of sinking below a taller right
+// column (no blank stretch; if the bar row would
+// overlap the right layer it right-aligns left of
+// it). The right layer under the expand capsule:
+// with a main switch it sits top-right, 收藏/拖拽
+// immediately before it, 状态/其余开关 right-to-left
+// below, at most three per row, two items
+// right-anchored not evenly split; without a main
+// switch 收藏/拖拽/状态 take that row in that order
+// (never the bottom bar), remaining switches below.
+// Bottom actions hug the right edge (fixed 8
+// spacing, no equal-width cells) allocated from
+// the bottom-right corner by priority （「更多」最右下，
+// 其次移出、主操作，再附加）, three per row
+// continuing right-to-left on the
 // row above, never into 「更多」; two actions hug the
 // right together, never an even split. Control rows
 // use fixed 8 horizontal / 10 vertical spacing; a
@@ -128,41 +135,41 @@ void main() {
       expect(_dy(tester, 'summary-a'),
           greaterThan(tester.getBottomLeft(_capsule).dy));
       expect(_dy(tester, 'summary-a'), _dy(tester, 'summary-b'));
-      // No switch on this card: no switch layer, 状态/把手
-      //排 in the bottom actions. Five actions allocated
-      // from the bottom-right by priority （更多 > 移出 >
-      // 主操作 > 状态 > 把手）, hugging the right edge
-      // with fixed 8 spacing (no equal cells): bottom row
-      // 主操作/移出/更多 tight together, 更多 at the right
-      // edge; row above 把手/状态 tight at the right.
-      expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
-          findsNothing);
+      // No main switch: 拖拽/状态 do not sink into the
+      // bottom bar; they take the right column directly
+      // under the expand capsule (dy = expand bottom
+      // + 10, order 拖拽 then 状态， tight at the right
+      // edge with fixed 8 spacing, no equal cells).
+      expect(_switchLayer, findsOneWidget);
+      expect(_dy(tester, 'handle'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(_dy(tester, 'status'), _dy(tester, 'handle'));
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
+      expect(_dx(tester, 'status') - _right(tester, 'handle'),
+          SkyCardTemplate.controlSpacing);
+      // Bottom bar: 主操作/移出/更多 one row by priority
+      // （更多 > 移出 > 主操作） tight at the right edge,
+      // 更多 bottom-right. Folded, the bar hugs the
+      // left column: top = summary bottom + 10.
       expect(_bar, findsOneWidget);
       expect(tester.getTopLeft(_bar).dx, 0);
       expect(tester.getSize(_bar).width, 400);
-      expect(tester.getTopLeft(_bar).dy,
-          greaterThan(_dy(tester, 'summary-a') + 18));
+      expect(tester.getTopLeft(_bar).dy, _dy(tester, 'summary-a') + 18 + 10);
       expect(_right(tester, 'more'), closeTo(400, 0.5));
       expect(_dx(tester, 'more') - _right(tester, 'remove'),
           SkyCardTemplate.controlSpacing);
       expect(_dx(tester, 'remove') - _right(tester, 'primary'),
           SkyCardTemplate.controlSpacing);
-      expect(_right(tester, 'status'), closeTo(400, 0.5));
-      expect(_dx(tester, 'status') - _right(tester, 'handle'),
-          SkyCardTemplate.controlSpacing);
-      expect(_centerY(tester, 'handle'), _centerY(tester, 'status'));
       expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
       expect(_centerY(tester, 'remove'), _centerY(tester, 'more'));
       expect(
           _centerY(tester, 'remove'), greaterThan(_centerY(tester, 'status')));
-      // Bar height = top row slot 20 + row gap 10 +
-      // bottom row tallest slot (primary 32) = 62;
-      // total = title 28 + 6 + summary 18 + 10 + bar 62.
+      // Bar height = tallest slot (primary 32);
+      // total = title 28 + 6 + summary 18 + 10 + bar 32.
       expect(SkyCardTemplate.controlSpacing, 8);
       expect(SkyCardTemplate.layerRowGap, 10);
-      expect(tester.getSize(_bar).height,
-          SkyCardTemplate.railSlotMaxHeight + SkyCardTemplate.layerRowGap + 20);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 124);
+      expect(tester.getSize(_bar).height, SkyCardTemplate.railSlotMaxHeight);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 94);
       // Palette hugs the expand capsule with the same 8.
       expect(tester.getTopLeft(_capsule).dx - _right(tester, 'palette'),
           SkyCardTemplate.controlSpacing);
@@ -185,17 +192,21 @@ void main() {
       );
       expect(_dx(tester, 'leading'), 0);
       expect(_dx(tester, 'title-row'), 32 + AppSpacing.md);
-      // Summary spans the full card width below the title row.
+      // No main switch and no expand capsule: 状态 tops
+      // the right column （缺项顶上） at the right edge,
+      // and the summary fills the left column avoiding
+      // it at the default gap 14 (400 - 14 - 40 = 346).
+      expect(_dy(tester, 'status'), 0);
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
       expect(_dx(tester, 'summary-row'), 0);
-      expect(_w(tester, 'summary-row'), 400);
+      expect(_w(tester, 'summary-row'), 346);
       expect(_dy(tester, 'summary-row'), greaterThan(_dy(tester, 'title-row')));
       expect(find.text('不应渲染'), findsNothing);
-      // Two bottom actions hug the right together:
-      // 状态 then 主操作 at the right edge, 8 apart.
+      // Bottom bar holds only the primary action, at
+      // the right edge, hugging the left column bottom
+      // (title area 32 + 6 + summary 18 + 10 = 66).
       expect(_right(tester, 'primary'), closeTo(400, 0.5));
-      expect(_dx(tester, 'primary') - _right(tester, 'status'),
-          SkyCardTemplate.controlSpacing);
-      expect(_dy(tester, 'status'), greaterThan(_dy(tester, 'summary-row')));
+      expect(_dy(tester, 'primary'), 66);
     });
 
     testWidgets('three actions hug right, wide action keeps width',
@@ -209,18 +220,20 @@ void main() {
           moreAction: _box('more', 24, 20),
         ),
       );
-      // Priority from bottom-right: 更多 at the right
-      // edge, 主操作 8 before it, 状态 8 before that —
-      // tight together, not split into equal cells.
+      // No main switch: 状态 tops the right column, not
+      // the bottom bar. Bottom priority from the
+      // bottom-right: 更多 at the right edge, 主操作 8
+      // before it — tight together, not equal cells.
+      expect(_dy(tester, 'status'), 0);
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
       expect(_right(tester, 'more'), closeTo(400, 0.5));
       expect(_dx(tester, 'more') - _right(tester, 'primary'),
-          SkyCardTemplate.controlSpacing);
-      expect(_dx(tester, 'primary') - _right(tester, 'status'),
           SkyCardTemplate.controlSpacing);
       expect(
           tester.getRect(find.byKey(const ValueKey<String>('primary'))).width,
           closeTo(200, 0.5));
-      expect(_centerY(tester, 'primary'), _centerY(tester, 'status'));
+      expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
+      expect(_centerY(tester, 'status'), lessThan(_centerY(tester, 'primary')));
       expect(tester.takeException(), isNull);
     });
   });
@@ -410,38 +423,61 @@ void main() {
   });
 
   group('SkyCardTemplate summary cap and title', () {
-    testWidgets('summary over four fields asserts',
+    testWidgets('summary over four fields asserts, duplicates assert',
         (WidgetTester tester) async {
       await _pump(
         tester,
-        SkyCardTemplate(
+        const SkyCardTemplate(
           title: 'x',
-          summary: List<Widget>.filled(5, const Text('f')),
+          summary: <Widget>[
+            Text('a'),
+            Text('b'),
+            Text('c'),
+            Text('d'),
+            Text('e'),
+          ],
+        ),
+      );
+      expect(tester.takeException(), isAssertionError);
+      // Duplicate field text is a repeated fact: also
+      // intercepted in debug (release dedupes instead).
+      await _pump(
+        tester,
+        const SkyCardTemplate(
+          title: 'x',
+          summary: <Widget>[Text('a'), Text('a')],
         ),
       );
       expect(tester.takeException(), isAssertionError);
       await _pump(
         tester,
-        SkyCardTemplate(
+        const SkyCardTemplate(
           title: 'x',
-          summary: List<Widget>.filled(4, const Text('f')),
+          summary: <Widget>[Text('a'), Text('b'), Text('c'), Text('d')],
         ),
       );
-      expect(find.text('f'), findsNWidgets(4));
+      expect(find.text('d'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
     // summaryWidget 整块替换同守四字段：直接排布的
-    // 字段超四断言（单子包装穿透计数），间距件不算
-    // 字段，四字段 + 间距正常渲染。
+    // 字段超四断言（单子包装穿透），间距件不算
+    // 字段，四字段 + 间距正常渲染。release 的去重/
+    // 截断结果在摘要防御组里用纯逻辑入口单测。
     testWidgets('summaryWidget over four fields asserts, spacers free',
         (WidgetTester tester) async {
       await _pump(
         tester,
         SkyCardTemplate(
           title: 'x',
-          summaryWidget: Wrap(
-            children: List<Widget>.filled(5, const Text('f')),
+          summaryWidget: const Wrap(
+            children: <Widget>[
+              Text('a'),
+              Text('b'),
+              Text('c'),
+              Text('d'),
+              Text('e'),
+            ],
           ),
         ),
       );
@@ -450,11 +486,17 @@ void main() {
         tester,
         SkyCardTemplate(
           title: 'x',
-          summaryWidget: Opacity(
+          summaryWidget: const Opacity(
             opacity: 0.5,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: List<Widget>.filled(5, const Text('f')),
+              children: <Widget>[
+                Text('a'),
+                Text('b'),
+                Text('c'),
+                Text('d'),
+                Text('e'),
+              ],
             ),
           ),
         ),
@@ -539,10 +581,13 @@ void main() {
         ),
         width: 360,
       );
-      // No main switch on a node card: no switch layer,
-      // the star stays in the bottom bar, height as before.
-      expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
-          findsNothing);
+      // No main switch on a node card: the star does not
+      // sink into the bottom bar; it takes the right
+      // column directly under the expand capsule
+      // (dy = expand bottom + 10), height as before.
+      expect(_switchLayer, findsOneWidget);
+      expect(_dy(tester, 'star'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
       expect(tester.getSize(find.byType(SkyCardTemplate)).height, 94);
       // The 44-tall star scales (painted) to the slot
       // height instead of being squeezed; the shared
@@ -554,18 +599,22 @@ void main() {
           SkyCardTemplate.railSlotMaxHeight);
       expect(find.text('更多'), findsOneWidget);
       expect(find.byIcon(Icons.more_horiz), findsNothing);
-      // Title row: palette → 展开 at the right edge. Bottom:
-      // star tight before 更多 at the right edge — two
-      // actions hug the right, not evenly split.
+      // Title row: palette → 展开 at the right edge.
+      // Folded bottom bar hugs the left column (summary
+      // bottom 52 + 10 = 62); its row would overlap the
+      // star (38..70) at the right edge, so 更多
+      // right-aligns left of the star with the fixed 8
+      // spacing instead of overlapping it or sinking
+      // below it and stretching the card.
       expect(_dx(tester, 'palette'), lessThan(tester.getTopLeft(_capsule).dx));
       expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
-      expect(_right(tester, 'more'), closeTo(360, 0.5));
-      expect(
-          _dx(tester, 'more') -
-              tester.getRect(find.byKey(const ValueKey<String>('star'))).right,
+      expect(tester.getTopLeft(_bar).dy, 62);
+      final Rect starRect =
+          tester.getRect(find.byKey(const ValueKey<String>('star')));
+      expect(starRect.right, closeTo(360, 0.5));
+      expect(starRect.left - _right(tester, 'more'),
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
-      expect(_dy(tester, 'star'),
-          greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
+      expect(_dy(tester, 'more'), 62);
       expect(find.text('展开'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -606,15 +655,17 @@ void main() {
       );
       // Left column title 28 + 6 + summary 18 = 52;
       // right column capsule 28 + 10 + switch layer 32
-      // = 70; upper block 70 + 10 + bottom bar 32 =
-      // 112 (the switch no longer sinks below the
-      // summary). Switch top pinned at expand bottom
+      // = 70. Folded, the bottom bar hugs the left
+      // column (52 + 10 = 62) instead of sinking below
+      // the taller right column: height 62 + 32 = 94,
+      // not 70 + 10 + 32 = 112 with blank under the
+      // summary. Switch top pinned at expand bottom
       // + 10. Drag hugs the main switch (fixed 8, not
-      // an equal cell away), 更多 alone at the
-      // bottom-right below.
+      // an equal cell away).
       expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
           findsOneWidget);
-      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 112);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 94);
+      expect(tester.getTopLeft(_bar).dy, 62);
       expect(_dy(tester, 'switch-slot'),
           tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
       expect(_right(tester, 'switch-slot'), closeTo(360, 0.5));
@@ -623,7 +674,20 @@ void main() {
               tester.getRect(find.byKey(const ValueKey<String>('drag'))).right,
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'drag'), _centerY(tester, 'switch-slot'));
-      expect(_right(tester, 'more'), closeTo(360, 0.5));
+      // The bar row (62..94) overlaps the switch layer
+      // (38..70) vertically, so 更多 right-aligns left
+      // of the layer with the fixed 8 spacing, no
+      // overlap with the drag handle.
+      expect(
+          _right(tester, 'more'),
+          closeTo(
+              tester.getRect(find.byKey(const ValueKey<String>('drag'))).left -
+                  SkyCardTemplate.controlSpacing,
+              0.5));
+      expect(
+          tester.getRect(find.byKey(const ValueKey<String>('drag'))).left -
+              _right(tester, 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_centerY(tester, 'more'),
           greaterThan(_centerY(tester, 'switch-slot')));
       expect(tester.takeException(), isNull);
@@ -663,9 +727,12 @@ void main() {
       expect(titleSize.width, greaterThan(200));
       expect(titleSize.height, greaterThan(28));
       expect(tester.getTopLeft(find.text(longTitle)).dy, 0);
-      // Palette+展开 still on the title row, right edge,
+      // Palette+展开 align with the title's first line:
+      // top edges flush with the title top, not centred
+      // on the multi-line title block; right edge,
       // clear of the title text.
-      expect(_dy(tester, 'palette'), lessThan(titleSize.height));
+      expect(_dy(tester, 'palette'), 0);
+      expect(tester.getTopLeft(_capsule).dy, 0);
       expect(_dx(tester, 'palette'), greaterThanOrEqualTo(titleSize.width + 8));
       expect(tester.getTopRight(_capsule).dx, closeTo(360, 0.5));
       // Summary in the left column below the title; bar below.
@@ -673,12 +740,13 @@ void main() {
       expect(tester.getTopLeft(find.text('vless · tcp')).dy,
           greaterThan(titleSize.height));
       expect(tester.getTopLeft(_bar).dy,
-          greaterThan(tester.getBottomLeft(find.text('vless · tcp')).dy));
+          tester.getBottomLeft(find.text('vless · tcp')).dy + 10);
+      // Star in the right column under the capsule
+      // (dy = expand bottom + 10); the folded bar sits
+      // below it here, so 更多 keeps the right edge.
+      expect(_dy(tester, 'star'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
       expect(_right(tester, 'more'), closeTo(360, 0.5));
-      expect(
-          _dx(tester, 'more') -
-              tester.getRect(find.byKey(const ValueKey<String>('star'))).right,
-          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(tester.getSize(find.byType(SkyCardTemplate)).height, 104);
       expect(find.text('展开'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -875,9 +943,10 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    // 只有其余开关（无主开关）也出开关层；折叠时开关层
-    // 仍在右列展开正下方（与摘要并排，不沉到摘要
-    // 下面），不随展开内容隐藏。
+    // 无主开关：拖拽进右列紧跟展开正下方一排，其余
+    // 开关在其下右往左排；折叠时右列层仍在展开
+    // 正下方（与摘要并排，不沉到摘要下面），不随
+    // 展开内容隐藏。
     testWidgets('switches without main switch still form the layer',
         (WidgetTester tester) async {
       await _pump(
@@ -895,16 +964,19 @@ void main() {
       expect(find.byKey(const ValueKey<String>('child')), findsNothing);
       expect(_switchLayer, findsOneWidget);
       expect(_bar, findsNothing);
-      // Drag tight before the switch at the right edge,
-      // not an equal cell away.
-      expect(_right(tester, 'sw1'), closeTo(400, 0.5));
-      expect(_gapBetween(tester, 'drag', 'sw1'),
-          closeTo(SkyCardTemplate.controlSpacing, 0.5));
-      // Switch row pinned under the expand capsule,
-      // beside the summary: its top is above the
-      // summary's bottom, not pushed below it.
+      // No main switch: the drag handle takes the row
+      // directly under the expand capsule at the right
+      // edge; the remaining switch flows below it,
+      // also right-anchored, row gap 10.
       expect(_dy(tester, 'drag'),
           tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(_right(tester, 'drag'), closeTo(400, 0.5));
+      expect(_right(tester, 'sw1'), closeTo(400, 0.5));
+      expect(_dy(tester, 'sw1'),
+          _dy(tester, 'drag') + 20 + SkyCardTemplate.layerRowGap);
+      // Right layer beside the summary: the drag row
+      // top is above the summary's bottom, not pushed
+      // below it.
       expect(_dy(tester, 'drag'),
           lessThan(tester.getBottomLeft(find.text('摘要字段')).dy));
       expect(tester.takeException(), isNull);
@@ -1185,6 +1257,275 @@ void main() {
       expect(find.textContaining('重复当前'), findsNothing);
       expect(find.textContaining('不渲染'), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('SkyCardTemplate 定版右列/折叠底部/摘要防御', () {
+    // 无主开关也无其余开关：收藏/拖拽/状态进右列
+    // 紧跟展开正下方（dy = 展开底 + 10，顺序收藏、
+    // 拖拽、状态，靠右紧贴间距 8），不沉底部；
+    // 其余开关在其下右往左排。
+    testWidgets(
+        'no main switch: fav/drag/status row under expand, '
+        'switches below, never bottom', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '节点卡',
+          summary: const <Widget>[Text('摘要字段')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          favoriteAction: _box('fav', 24, 20),
+          dragHandle: _box('drag', 24, 20),
+          statusControl: _box('status', 40, 20),
+          switches: <Widget>[_box('sw1', 44, 20)],
+          primaryAction: _box('primary', 72, 32),
+          moreAction: _box('more', 40, 20),
+        ),
+      );
+      final double rowDy =
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap;
+      expect(_dy(tester, 'fav'), rowDy);
+      expect(_dy(tester, 'drag'), rowDy);
+      expect(_dy(tester, 'status'), rowDy);
+      expect(_right(tester, 'status'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'fav', 'drag'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_gapBetween(tester, 'drag', 'status'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'drag')));
+      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'status')));
+      // Remaining switch below the fav/drag/status row.
+      expect(_dy(tester, 'sw1'), rowDy + 20 + SkyCardTemplate.layerRowGap);
+      expect(_right(tester, 'sw1'), closeTo(400, 0.5));
+      // Bottom bar holds only primary/more, hugging the
+      // left column bottom (28 + 6 + 18 + 10 = 62);
+      // card height is the bar bottom, not stretched
+      // below the right layer.
+      expect(tester.getTopLeft(_bar).dy, 62);
+      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'status')));
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 94);
+      expect(tester.takeException(), isNull);
+    });
+
+    // 折叠右列高左列短：底部贴左列下方间距 10，
+    // 卡高不因右列撑空白（不沉到右列下方再加一排
+    // 底部高）；底部行与右列重叠时在右列左侧靠右。
+    testWidgets('folded tall right column does not stretch card height',
+        (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '订阅卡',
+          summary: const <Widget>[Text('摘要字段')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          mainSwitch: _box('main-switch', 44, 20),
+          switches: <Widget>[
+            _box('sw1', 44, 20),
+            _box('sw2', 44, 20),
+            _box('sw3', 44, 20),
+            _box('sw4', 44, 20),
+          ],
+          primaryAction: _box('primary', 72, 20),
+          moreAction: _box('more', 40, 20),
+          child: _box('child', 10, 30),
+        ),
+      );
+      // Right column: capsule 28 + 10 + three switch
+      // rows (20*3 + 10*2) = 118. Left column 52.
+      // Folded bar top = 52 + 10 = 62, bar bottom 82;
+      // card height = right bottom 118, NOT
+      // 118 + 10 + 20 = 148.
+      expect(_dy(tester, 'main-switch'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(tester.getTopLeft(_bar).dy, 62);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 118);
+      // Bar row overlaps the switch layer (widest row
+      // 44*3 + 8*2 = 148), so 更多 right-aligns left
+      // of it: 400 - 148 - 8 = 244, clear of sw3.
+      expect(_right(tester, 'more'), closeTo(244, 0.5));
+      expect(_dx(tester, 'sw3') - _right(tester, 'more'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    // 展开底部沉底保持：展开内容整宽在左右列下方，
+    // 底部在其下卡片最底、「更多」最右下，右列开关
+    // dy 不随展开移位。
+    testWidgets('expanded bottom stays sunk below full-width content',
+        (WidgetTester tester) async {
+      bool expanded = false;
+      await _pump(
+        tester,
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) =>
+              SkyCardTemplate(
+            title: '订阅卡',
+            summary: const <Widget>[Text('摘要字段')],
+            palette: _box('palette', 28, 28),
+            expanded: expanded,
+            onExpansionChanged: (bool v) => setState(() => expanded = v),
+            mainSwitch: _box('main-switch', 44, 20),
+            switches: <Widget>[
+              _box('sw1', 44, 20),
+              _box('sw2', 44, 20),
+              _box('sw3', 44, 20),
+              _box('sw4', 44, 20),
+            ],
+            primaryAction: _box('primary', 72, 20),
+            moreAction: _box('more', 40, 20),
+            child: _box('child', 10, 30),
+          ),
+        ),
+      );
+      final double switchDy = _dy(tester, 'main-switch');
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 118);
+
+      await tester.tap(_capsule);
+      await tester.pump();
+      // Upper bottom 118 + 10 + child 30 + 10 + bar 20.
+      expect(_dy(tester, 'main-switch'), switchDy);
+      expect(_dx(tester, 'child'), 0);
+      expect(_w(tester, 'child'), 400);
+      expect(_dy(tester, 'child'), 128);
+      expect(tester.getTopLeft(_bar).dy, 168);
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(tester.getBottomLeft(_bar).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 188);
+
+      await tester.tap(_capsule);
+      await tester.pump();
+      expect(_dy(tester, 'main-switch'), switchDy);
+      expect(tester.getSize(find.byType(SkyCardTemplate)).height, 118);
+      expect(tester.takeException(), isNull);
+    });
+
+    // 标题多行：调色板/展开对齐标题第一行（顶边
+    // 齐平），开关 dy = 展开底 + 10 不随标题行数沉。
+    testWidgets('multi-line title: palette/expand align first line',
+        (WidgetTester tester) async {
+      const String longTitle = '香港高速专线 03 | BGP | 流媒体解锁节点';
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: longTitle,
+          summary: const <Widget>[Text('摘要字段')],
+          palette: _box('palette', 28, 28),
+          expanded: false,
+          onExpansionChanged: (_) {},
+          mainSwitch: _box('main-switch', 44, 20),
+          moreAction: _box('more', 40, 20),
+        ),
+        width: 360,
+      );
+      expect(tester.getSize(find.text(longTitle)).height, greaterThan(28));
+      expect(tester.getTopLeft(find.text(longTitle)).dy, 0);
+      expect(_dy(tester, 'palette'), 0);
+      expect(tester.getTopLeft(_capsule).dy, 0);
+      expect(_dy(tester, 'main-switch'),
+          tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
+      expect(_right(tester, 'main-switch'), closeTo(360, 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
+    // 摘要防御纯逻辑（release 生效路径）：超四截断、
+    // 重复去重、与开关/星标重复的状态字段丢弃。
+    // 调试期 build 另有断言+日志拦截（见上组）。
+    test('summary defence truncates, dedupes, drops repeated state', () {
+      final List<Widget> truncated =
+          SkyCardTemplate.debugDefendSummaryFields(const <Widget>[
+        Text('a'),
+        Text('b'),
+        Text('c'),
+        Text('d'),
+        Text('e'),
+        Text('f'),
+      ]);
+      expect(truncated.length, SkyCardTemplate.maxSummaryFields);
+
+      final List<Widget> deduped =
+          SkyCardTemplate.debugDefendSummaryFields(const <Widget>[
+        Text('当前 香港'),
+        Text('当前香港'),
+        Text('延迟 38 ms'),
+        Text('延迟 38 ms'),
+      ]);
+      expect(deduped.length, 2);
+
+      final List<Widget> stateDropped =
+          SkyCardTemplate.debugDefendSummaryFields(
+        const <Widget>[Text('已启用'), Text('已收藏'), Text('成员 45')],
+        hasSwitch: true,
+        hasFavorite: true,
+      );
+      expect(stateDropped.length, 1);
+      // Without the switch/star the same words are the
+      // only place the state is said: kept.
+      expect(
+        SkyCardTemplate.debugDefendSummaryFields(
+          const <Widget>[Text('已启用'), Text('已收藏')],
+        ).length,
+        2,
+      );
+    });
+
+    // summaryWidget 整块防御：Wrap/Opacity+Column 直接
+    // 排布的字段超四/重复时重建容器只留四字段；
+    // 自绘单块原样返回。
+    testWidgets('summaryWidget defence rebuilds container to four fields',
+        (WidgetTester tester) async {
+      final Widget defendedWrap = SkyCardTemplate.debugDefendSummaryWidget(
+        const Wrap(
+          children: <Widget>[
+            Text('a'),
+            Text('b'),
+            Text('a'),
+            Text('c'),
+            Text('d'),
+            Text('e'),
+          ],
+        ),
+      );
+      await _pump(tester, defendedWrap);
+      expect(find.text('a'), findsOneWidget);
+      expect(find.text('d'), findsOneWidget);
+      expect(find.text('e'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      final Widget defendedColumn = SkyCardTemplate.debugDefendSummaryWidget(
+        const Opacity(
+          opacity: 0.5,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('a'),
+              SizedBox(height: 4),
+              Text('b'),
+              SizedBox(height: 4),
+              Text('c'),
+              SizedBox(height: 4),
+              Text('d'),
+              SizedBox(height: 4),
+              Text('e'),
+            ],
+          ),
+        ),
+      );
+      await _pump(tester, defendedColumn);
+      expect(find.text('d'), findsOneWidget);
+      expect(find.text('e'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      const Widget selfDrawn = Text('自绘一块');
+      expect(
+        identical(
+            SkyCardTemplate.debugDefendSummaryWidget(selfDrawn), selfDrawn),
+        isTrue,
+      );
     });
   });
 

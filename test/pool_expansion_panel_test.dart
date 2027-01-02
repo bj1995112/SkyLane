@@ -222,7 +222,15 @@ void main() {
     expect(setup.app.isPoolFavoriteNode(dedicatedId, 'n1'), isTrue);
     await tester.tap(find.text('完成'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('本池收藏'), findsOneWidget);
+    // 收藏状态只看星标（实心），不再叠本池收藏芯片。
+    expect(find.text('本池收藏'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('node-favorite-n1')),
+        matching: find.byIcon(Icons.star),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

@@ -17,18 +17,28 @@ import 'card_style.dart';
 /// 不占开关位置、不插入开关之间，摘要长短不把
 /// 开关往下推；摘要在左列内整宽，最多四字段、
 /// 去重、状态只说一次（[summaryWidget] 整块替换
-/// 同守四字段上限，见其字段注释）；展开内容整宽
-/// 在左右列下方、底部操作沉底。中间开关层
+/// 同守四字段上限，见其字段注释）；四字段按
+/// 「事实」计数不按列表项/格子计数：一字段一事实，
+/// 不许「·」拼多事实冒充一字段、格内明细逐个算，
+/// 徽标/开关/星标已说的状态不重说，超出明细与
+/// 全量值只进展开区（规则摘要只写计数+首项）；
+/// 展开内容整宽在左右列下方，展开信息左对齐：
+/// 段标题/标签/值靠左，值紧跟定宽标签左对齐换行，
+/// 不标签贴左值贴右成墙；折叠时底部操作上提贴摘要/左列内容下方（间距 10）、不为右列高撑高留白，右列比左列高、底部行与右列竖直重叠时底部行在右列左侧靠右排（与右列间距 8）不与开关/星标重叠、也不沉到右列下方，展开时底部操作沉到展开内容下方卡片最底。中间开关层
 /// （有主开关/其余开关时才渲染，紧跟展开正下方、
 /// 展开内容上面，展开不移位）：
 /// 靠右紧贴排（不做等宽三格），主开关在展开正下方
 /// （最右），收藏/拖拽以固定间距紧贴它前面，其余
 /// 开关右往左续排下一排，每排最多三个，只有两个
-/// 也靠右紧贴不均分。没有开关
-/// 的卡不设中间层，收藏/状态/拖拽进底部操作。
+/// 也靠右紧贴不均分。没有主开关
+/// 的卡收藏/拖拽/状态不沉底部，进右列紧跟展开
+/// 正下方（上下间距 10，顺序收藏、拖拽、状态）。
 /// 底部操作靠右紧贴排（不做等宽格），按优先级从
 /// 最右下往左分配：「更多」最右下，其次移出、主操作，
-/// 再附加操作/收藏/状态/拖拽，排满续上一排仍右往左；
+/// 再附加操作，排满续上一排仍右往左；最常用操作
+/// （编辑与测速/更新/连接同级）提到底部当主操作，
+/// 不藏进「更多」，「更多」只放次要低频操作，
+/// 只剩一项时该项提到底部并去掉「更多」；
 /// 只有两个也靠右紧贴，不均分、不拉宽。
 /// 一层什么都没有时不渲染、不占位。全站卡片都
 /// 套这一模板。名称不截断（左列给标题留出右列
@@ -45,7 +55,7 @@ import 'card_style.dart';
 /// 默认 14，文字不进控件之间、超出换行/下移；
 /// 缺项不留空位、后面自动顶上，只剩一个靠最右；
 /// 同层控件同高对齐，展开不改变右侧顺序与位置，
-/// 展开内容整宽、底部操作沉底。
+/// 折叠底部贴摘要、展开底部沉底。
 ///
 /// 紧凑化：操作槽高度上限 [railSlotMaxHeight]
 /// （随系统字号放大），展开胶囊 [expandCapsuleHeight]
@@ -95,8 +105,42 @@ class SkyCardTemplate extends StatelessWidget {
   static const double expandCapsuleHeight = 28;
 
   /// 摘要字段上限（定版四字段）：[summary] 与
-  /// [summaryWidget] 同守，超出在调试期断言暴露。
+  /// [summaryWidget] 同守。超四字段、字段重复、或
+  /// 与开关/星标重复说同一状态时，调试期断言暴露
+  /// 并打日志，release 不靠断言：模板先去重再截断
+  /// 到四字段才渲染（见 build 的摘要防御），日志
+  /// 只记丢弃个数、不记字段内容。
   static const int maxSummaryFields = 4;
+
+  /// 摘要防御的纯逻辑入口（仅测试）：去重（同文案/
+  /// 同 key/同一实例只留第一个）、去掉与开关/星标
+  /// 重复的状态字段、截断到 [maxSummaryFields]。
+  /// build 里同一逻辑在 release 真正生效，调试期
+  /// 另有断言拦截，所以截断结果只能这样单测。
+  @visibleForTesting
+  static List<Widget> debugDefendSummaryFields(
+    List<Widget> fields, {
+    bool hasSwitch = false,
+    bool hasFavorite = false,
+  }) =>
+      _defendSummaryFields(fields,
+              hasSwitch: hasSwitch, hasFavorite: hasFavorite)
+          .fields;
+
+  /// [summaryWidget] 整块防御的纯逻辑入口（仅测试）：
+  /// 直接排布的字段（Wrap/Row/Column 的非间距子件，
+  /// 单子包装穿透）同守去重 + 四字段截断；单个自绘
+  /// 控件按一块计、原样返回，其内部字段上限由该
+  /// 控件自己的断言守，模板从外面拆不开。
+  @visibleForTesting
+  static Widget debugDefendSummaryWidget(
+    Widget widget, {
+    bool hasSwitch = false,
+    bool hasFavorite = false,
+  }) =>
+      _defendSummaryWidget(widget,
+              hasSwitch: hasSwitch, hasFavorite: hasFavorite)
+          .widget;
 
   /// 左列标题区（含 [leading] 国旗/图标块）留的
   /// 最小宽（随系统字号放大、封顶卡宽 60%，见
@@ -160,12 +204,13 @@ class SkyCardTemplate extends StatelessWidget {
 
   /// 摘要区整块替换（真实字段行）；为空时用 [summary]
   /// 的 Wrap 渲染。给了它就不再渲染 [summary]，状态仍
-  /// 只说一次、字段仍最多四个：模板在 build 里断言
-  /// 它直接排布的字段数（Wrap/Row/Column 等多子容器
+  /// 只说一次、字段仍最多四个：模板在 build 里防御
+  /// 它直接排布的字段（Wrap/Row/Column 等多子容器
   /// 的非间距子件，单子包装如 Opacity/Padding 会
-  /// 穿透计数），超四字段调试期直接暴露；单个自绘
-  /// 控件（如四格小格）按一块计，其内部字段上限
-  /// 由该控件自己的断言守（如 HomeCardSummaryTiles）。
+  /// 穿透），超四/重复调试期断言+日志暴露、release
+  /// 去重截断后渲染；单个自绘控件（如四格小格）
+  /// 按一块计、原样渲染，其内部字段上限由该控件
+  /// 自己的断言守（如 HomeCardSummaryTiles）。
   final Widget? summaryWidget;
 
   /// 标题行：调色板（单独设画布）。
@@ -176,16 +221,16 @@ class SkyCardTemplate extends StatelessWidget {
   final ValueChanged<bool>? onExpansionChanged;
 
   /// 收藏（星标）。有开关层时排在主开关前面；
-  /// 没有开关时进底部操作，按频率右往左排。
+  /// 没有主开关时进右列紧跟展开正下方。
   final Widget? favoriteAction;
 
   /// 状态指示（选中勾/已指定等，不是开关）。
-  /// 有开关层时排在主开关前面；没有开关时进
-  /// 底部操作条。主开关请用 [mainSwitch]。
+  /// 有开关层时排在主开关前面；没有主开关时进
+  /// 右列紧跟展开正下方。主开关请用 [mainSwitch]。
   final Widget? statusControl;
 
   /// 拖拽把手。有开关层时排在主开关前面；
-  /// 没有开关时进底部操作条。
+  /// 没有主开关时进右列紧跟展开正下方。
   final Widget? dragHandle;
 
   /// 主开关：中间层主位（展开正下方，先排右侧开关），收藏/
@@ -224,7 +269,7 @@ class SkyCardTemplate extends StatelessWidget {
 
   /// 展开内容，整宽在左右列下面、底部操作条上面；
   /// 折叠时隐藏（右列开关/操作条顺序不变，开关
-  /// 不随展开移位，底部操作沉底）。
+  /// 不随展开移位；折叠底部贴摘要，展开底部沉底）。
   final Widget? child;
 
   double get _gap => gap.isFinite
@@ -233,16 +278,24 @@ class SkyCardTemplate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // In build, not the constructor: a const constructor
-    // cannot assert on summary.length, and const use
-    // (title-only cards) must stay available.
-    assert(summary.length <= maxSummaryFields, '摘要最多四字段');
-    assert(
-      summaryWidget == null ||
-          _summaryWidgetFieldCount(summaryWidget!) <= maxSummaryFields,
-      'summaryWidget 摘要最多四字段',
-    );
     final bool isExpanded = expanded ?? true;
+    final bool hasSwitch = mainSwitch != null || switches.isNotEmpty;
+    // 摘要防御（定版四字段、去重、状态只说一次）：
+    // 先算出去重/截断后的字段，调试期断言+日志
+    // 暴露调用方超限，release 断言被剥掉、直接用
+    // 防御后的字段渲染，不把超四/重复摘要带上屏。
+    // 日志只记丢弃个数，不记字段内容（节点名等）。
+    void reportSummaryDefense(int dropped, String what) {
+      if (dropped == 0) return;
+      debugPrint('SkyCardTemplate 摘要防御：$what 丢弃 $dropped 个'
+          '超四/重复字段，release 已去重截断到 '
+          '$maxSummaryFields 字段，请修正调用方');
+      assert(
+        dropped == 0,
+        '摘要最多四字段且不重复、状态只说一次（$what 丢弃 $dropped 个）',
+      );
+    }
+
     final Widget titleRow = titleWidget ??
         Text(
           title,
@@ -264,20 +317,37 @@ class SkyCardTemplate extends StatelessWidget {
           );
     final bool showSummary = !(hideSummaryWhenExpanded && isExpanded) &&
         (summaryWidget != null || summary.isNotEmpty);
-    final Widget? summaryContent = !showSummary
-        ? null
-        : summaryWidget ??
-            DefaultTextStyle(
+    Widget? summaryContent;
+    if (showSummary && summaryWidget != null) {
+      final ({Widget widget, int dropped}) defended = _defendSummaryWidget(
+        summaryWidget!,
+        hasSwitch: hasSwitch,
+        hasFavorite: favoriteAction != null,
+      );
+      reportSummaryDefense(defended.dropped, 'summaryWidget');
+      summaryContent = defended.widget;
+    } else if (showSummary) {
+      final ({List<Widget> fields, int dropped}) defended =
+          _defendSummaryFields(
+        summary,
+        hasSwitch: hasSwitch,
+        hasFavorite: favoriteAction != null,
+      );
+      reportSummaryDefense(defended.dropped, 'summary');
+      summaryContent = defended.fields.isEmpty
+          ? null
+          : DefaultTextStyle(
               style: AppText.of(context).bodySmall(),
               child: IconTheme(
                 data: IconThemeData(color: context.palette.textMuted, size: 18),
                 child: Wrap(
                   spacing: AppSpacing.s7,
                   runSpacing: AppSpacing.xs,
-                  children: summary,
+                  children: defended.fields,
                 ),
               ),
             );
+    }
     // Every slot is height-capped so a 44-tall star / switch /
     // handle / 「更多」 handed in by a page cannot stretch its row;
     // the cap grows with the text scale so large-text labels
@@ -317,37 +387,35 @@ class SkyCardTemplate extends StatelessWidget {
           )),
         ),
     ];
-    // 中间开关层 only exists when the card really has a
-    // switch: right-side switches are laid out first,
-    // directly under the expand capsule, above the expanded
-    // content and bottom bar; left attribute/summary content
-    // avoids the switches at the fixed gap and never sits
-    // between them. It is anchored right:
-    // the main switch sits in the top-right cell （展开正
-    // 下方）, 收藏/拖拽 immediately before it (left of it,
-    // in that order), then 状态 and the remaining switches
-    // continue right-to-left on the rows below, at most
-    // three per row. Two items take the right two cells —
-    // never split evenly across the width. Without a
-    // switch, 收藏/状态/拖拽 join the bottom actions
-    // instead of taking a layer of their own.
-    final bool hasSwitchLayer = mainSwitch != null || switches.isNotEmpty;
+    // 右列层（展开正下方）：先排右侧开关，左列
+    // 属性/摘要避开它、保持定版间距，不占它的位置、
+    // 不插入开关之间。有主开关时主开关在展开正
+    // 下方最右，收藏/拖拽紧贴它前面，其余开关
+    // 右往左续排下一排、每排最多三个，只有两个
+    // 也靠右紧贴不均分。没有主开关时收藏/拖拽/
+    // 状态不沉底部，进右列紧跟展开正下方一排
+    // （顺序收藏、拖拽、状态，靠右紧贴、间距 8，
+    // 与展开上下间距 10），其余开关在其下右往左
+    // 排；连收藏/拖拽/状态也没有时，其余开关从
+    // 展开正下方按传入顺序（频率）右往左排。
+    final bool hasRightLayer = mainSwitch != null ||
+        switches.isNotEmpty ||
+        favoriteAction != null ||
+        dragHandle != null ||
+        statusControl != null;
     // Bottom actions in cell-allocation priority from the
     // bottom-right corner: 「更多」 first (bottom-right),
-    // then 移出, then the primary action, then extras and
-    // (on switch-less cards) 收藏/状态/拖拽. Overflow
+    // then 移出, then the primary action, then extras. Overflow
     // continues right-to-left on the row above and never
     // collapses into 「更多」; a short top row leaves its
     // left cells blank instead of stretching, and two
     // actions take the right two cells, not an even split.
+    // 收藏/拖拽/状态永远不进底部（见右列层）。
     final List<Widget> actions = <Widget>[
       if (moreAction != null) moreAction!,
       if (removeAction != null) removeAction!,
       if (primaryAction != null) primaryAction!,
       ...extraActions,
-      if (!hasSwitchLayer && favoriteAction != null) favoriteAction!,
-      if (!hasSwitchLayer && statusControl != null) statusControl!,
-      if (!hasSwitchLayer && dragHandle != null) dragHandle!,
     ];
     // One control row: items hug the right edge with the
     // fixed [controlSpacing] between neighbours — no
@@ -411,12 +479,43 @@ class SkyCardTemplate extends StatelessWidget {
       return rows;
     }
 
-    Widget switchLayer() {
-      // Anchor (main switch, else first switch) top-right;
-      // 收藏/拖拽 immediately before it. Anything else
-      // （状态 when 收藏+拖拽 already fill the row, and the
-      // remaining switches) flows right-to-left below.
-      final Widget anchor = mainSwitch ?? switches.first;
+    // 其余开关右往左排、每排最多三个：第一个开关在
+    // 该排最右，后面的往左续，排满往下再右往左。
+    List<List<Widget?>> switchRows(List<Widget> items) {
+      final List<List<Widget?>> rows = <List<Widget?>>[];
+      for (int start = 0; start < items.length; start += maxPerRow) {
+        final List<Widget?> visual = List<Widget?>.filled(maxPerRow, null);
+        for (int i = 0; i < maxPerRow && start + i < items.length; i++) {
+          visual[maxPerRow - 1 - i] = items[start + i];
+        }
+        rows.add(visual);
+      }
+      return rows;
+    }
+
+    Widget rightLayer() {
+      if (mainSwitch == null) {
+        // 无主开关：收藏/拖拽/状态一排紧跟展开正
+        // 下方（左→右顺序收藏、拖拽、状态，整排
+        // 靠右），其余开关在其下右往左排；没有
+        // 收藏/拖拽/状态时开关直接顶到展开下方。
+        final List<Widget> head = <Widget>[
+          if (favoriteAction != null) favoriteAction!,
+          if (dragHandle != null) dragHandle!,
+          if (statusControl != null) statusControl!,
+        ];
+        return grid(
+          const ValueKey<String>('sky-card-switch-layer'),
+          <List<Widget?>>[
+            if (head.isNotEmpty) head,
+            ...switchRows(switches),
+          ],
+        );
+      }
+      // 有主开关：主开关展开正下方最右，收藏/拖拽
+      // 紧贴它前面；状态在第一排还有位时排在它们
+      // 与主开关之间（收藏+拖拽已占满时续下一排
+      // 最右），其余开关右往左往下排。
       final List<Widget> before = <Widget>[
         if (favoriteAction != null) favoriteAction!,
         if (dragHandle != null) dragHandle!,
@@ -424,10 +523,10 @@ class SkyCardTemplate extends StatelessWidget {
       final List<Widget> overflow = <Widget>[
         if (statusControl != null && before.length >= maxPerRow - 1)
           statusControl!,
-        ...(mainSwitch == null ? switches.skip(1) : switches),
+        ...switches,
       ];
       final List<Widget?> firstRow = List<Widget?>.filled(maxPerRow, null);
-      firstRow[maxPerRow - 1] = anchor;
+      firstRow[maxPerRow - 1] = mainSwitch;
       final List<Widget> preceding = <Widget>[
         ...before,
         if (statusControl != null && before.length < maxPerRow - 1)
@@ -436,20 +535,17 @@ class SkyCardTemplate extends StatelessWidget {
       for (int i = 0; i < preceding.length; i++) {
         firstRow[maxPerRow - 2 - i] = preceding[preceding.length - 1 - i];
       }
-      final List<List<Widget?>> rows = <List<Widget?>>[firstRow];
-      for (int start = 0; start < overflow.length; start += maxPerRow) {
-        final List<Widget?> visual = List<Widget?>.filled(maxPerRow, null);
-        for (int i = 0; i < maxPerRow && start + i < overflow.length; i++) {
-          visual[maxPerRow - 1 - i] = overflow[start + i];
-        }
-        rows.add(visual);
-      }
-      return grid(const ValueKey<String>('sky-card-switch-layer'), rows);
+      return grid(
+        const ValueKey<String>('sky-card-switch-layer'),
+        <List<Widget?>>[firstRow, ...switchRows(overflow)],
+      );
     }
 
-    // Bottom bar spans the card width (rows hug its
-    // right edge); the switch layer above shrink-wraps
-    // inside the right column instead.
+    // Bottom bar spans the width it is given (card
+    // width, or the width left of the right layer when
+    // the folded bar row would overlap it) and its
+    // rows hug that width's right edge; the right
+    // layer shrink-wraps inside the right column.
     Widget actionBar() => SizedBox(
           width: double.infinity,
           child: grid(
@@ -486,64 +582,217 @@ class SkyCardTemplate extends StatelessWidget {
             ],
           );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        // 左右列：右列先排（调色板+展开，开关层紧跟
-        // 展开正下方），左列标题/属性/摘要避开右列；
-        // 摘要再长也不把开关往下推，展开不移右列。
-        // No switches, no switch layer; no title
-        // controls, the switch layer tops the right
-        // column （缺项顶上）.
-        _CardUpperColumns(
-          gap: _gap,
-          titleMinWidth: titleMin,
-          title: titleWithLeading,
-          leftRest: leftRest,
-          controls: titleControls.isEmpty
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    for (int i = 0; i < titleControls.length; i++) ...<Widget>[
-                      if (i > 0) const SizedBox(width: railSpacing),
-                      titleControls[i],
-                    ],
-                  ],
-                ),
-          switchLayer: hasSwitchLayer ? switchLayer() : null,
-        ),
-        // 展开内容整宽在左右列下方；底部操作沉底，
-        // 在展开内容下面（折叠时紧跟左右列）。
-        if (child != null && isExpanded) ...<Widget>[
-          const SizedBox(height: layerRowGap),
-          SizedBox(width: double.infinity, child: child),
-        ],
-        // No actions, no bar and no gap: nothing placeholders.
-        if (actions.isNotEmpty) ...<Widget>[
-          const SizedBox(height: actionBarTopGap),
-          actionBar(),
-        ],
-      ],
+    // 左右列 + 展开内容 + 底部操作同一个 render
+    // object 排：右列先排（调色板+展开与标题第一
+    // 行对齐，右列层紧跟展开正下方），左列标题/
+    // 属性/摘要避开右列，摘要再长也不把开关往下
+    // 推、展开不移右列。展开内容整宽在左右列下方，
+    // 展开时底部沉到其下卡片最底；折叠（或展开
+    // 但无展开内容）时底部上提贴左列内容下方
+    // 间距 10，不为右列高撑高留白。底部条始终
+    // 同一个子槽，展开/折叠切换不重挂载丢状态。
+    // 没有右列层就不渲染；没有调色板/展开时右列
+    // 层顶到右列顶部（缺项顶上）；没有底部操作
+    // 就没有底部条、也不占间距。
+    return _CardUpperColumns(
+      gap: _gap,
+      titleMinWidth: titleMin,
+      title: titleWithLeading,
+      leftRest: leftRest,
+      controls: titleControls.isEmpty
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (int i = 0; i < titleControls.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: railSpacing),
+                  titleControls[i],
+                ],
+              ],
+            ),
+      switchLayer: hasRightLayer ? rightLayer() : null,
+      expandedChild: child != null && isExpanded
+          ? SizedBox(width: double.infinity, child: child)
+          : null,
+      bottomBar: actions.isEmpty ? null : actionBar(),
     );
   }
 }
 
-/// Fields a [SkyCardTemplate.summaryWidget] directly
-/// lays out, for the four-field cap assert: single-child
-/// wrappers （规则卡的 Opacity 等） are unwrapped, then
-/// a Wrap/Row/Column's non-spacer children are the
-/// fields （连接卡 Column 里的 SizedBox 间距不算字段）.
-/// Anything else （单行 Text、四格小格等自绘控件） is
-/// one block; a self-drawn block's internal field cap
-/// is its own assert （如 HomeCardSummaryTiles 的
-/// items 上限）, not something the template can count
-/// from outside.
-int _summaryWidgetFieldCount(Widget widget) {
-  Widget current = widget;
-  while (true) {
-    final Widget? child = switch (current) {
+/// 摘要防御：字段去重 + 状态只说一次 + 截断到
+/// [SkyCardTemplate.maxSummaryFields]。返回保留的
+/// 字段与丢弃个数；build 据此调试期断言+日志、
+/// release 直接渲染防御后的字段。去重口径：同一
+/// 实例、同 key、或提取文案相同（去空白后）只留
+/// 第一个；有开关时「已启用」类字段、有星标时
+/// 「已收藏」字段与控件重复说同一状态，丢弃。
+/// 提取不到文案又没 key 的字段不猜、不去重。
+({List<Widget> fields, int dropped}) _defendSummaryFields(
+  List<Widget> fields, {
+  required bool hasSwitch,
+  required bool hasFavorite,
+}) {
+  final List<Widget> kept = <Widget>[];
+  final Set<String> seen = <String>{};
+  int dropped = 0;
+  for (final Widget field in fields) {
+    final String? text = _summaryFieldText(field);
+    final String normalized = (text ?? '').replaceAll(RegExp(r'\s+'), '');
+    final bool repeatsSwitchState = hasSwitch &&
+        normalized.length <= 10 &&
+        (normalized.contains('已启用') ||
+            normalized.contains('已开启') ||
+            normalized.contains('启用中'));
+    final bool repeatsFavoriteState =
+        hasFavorite && normalized.length <= 10 && normalized.contains('已收藏');
+    if (repeatsSwitchState || repeatsFavoriteState) {
+      dropped++;
+      continue;
+    }
+    final String? identity = normalized.isNotEmpty
+        ? 'text:$normalized'
+        : field.key == null
+            ? null
+            : 'key:${field.key}';
+    final bool duplicate = kept.any((Widget k) => identical(k, field)) ||
+        (identity != null && !seen.add(identity));
+    if (duplicate) {
+      dropped++;
+      continue;
+    }
+    kept.add(field);
+  }
+  if (kept.length > SkyCardTemplate.maxSummaryFields) {
+    dropped += kept.length - SkyCardTemplate.maxSummaryFields;
+    kept.removeRange(SkyCardTemplate.maxSummaryFields, kept.length);
+  }
+  return (fields: kept, dropped: dropped);
+}
+
+/// [SkyCardTemplate.summaryWidget] 整块防御：单子
+/// 包装（规则卡的 Opacity 等）穿透后，Wrap/Row/
+/// Column 直接排布的非间距子件是字段（连接卡
+/// Column 里的 SizedBox 间距不算字段），同守
+/// [_defendSummaryFields] 的去重 + 四字段截断，
+/// 容器按原排布属性重建、间距件只保留在保留
+/// 字段之间。单个自绘控件（单行 Text、四格小格
+/// 等）按一块计、原样返回：其内部字段上限由该
+/// 控件自己的断言守（如 HomeCardSummaryTiles 的
+/// items 上限），模板从外面拆不开、也不猜拆。
+({Widget widget, int dropped}) _defendSummaryWidget(
+  Widget widget, {
+  required bool hasSwitch,
+  required bool hasFavorite,
+}) {
+  final List<Widget>? children = switch (widget) {
+    Flex(:final children) => children,
+    Wrap(:final children) => children,
+    _ => null,
+  };
+  if (children != null) {
+    final List<Widget> fields = <Widget>[
+      for (final Widget child in children)
+        if (!_isSummarySpacer(child)) child,
+    ];
+    final ({List<Widget> fields, int dropped}) defended = _defendSummaryFields(
+        fields,
+        hasSwitch: hasSwitch,
+        hasFavorite: hasFavorite);
+    if (defended.dropped == 0) return (widget: widget, dropped: 0);
+    // 按原顺序重组：保留字段照留，间距件只留保留
+    // 字段之间的（首尾间距不留空位）。同一实例
+    // 出现多次时按保留个数逐个消费，不全留。
+    final List<Widget> keptPool = List<Widget>.of(defended.fields);
+    final List<Widget> rebuilt = <Widget>[];
+    for (final Widget child in children) {
+      if (_isSummarySpacer(child)) {
+        if (rebuilt.isNotEmpty && keptPool.isNotEmpty) rebuilt.add(child);
+        continue;
+      }
+      final int index = keptPool.indexWhere((Widget k) => identical(k, child));
+      if (index >= 0) {
+        keptPool.removeAt(index);
+        rebuilt.add(child);
+      }
+    }
+    while (rebuilt.isNotEmpty && _isSummarySpacer(rebuilt.last)) {
+      rebuilt.removeLast();
+    }
+    final Widget container = switch (widget) {
+      Wrap(
+        :final key,
+        :final direction,
+        :final alignment,
+        :final spacing,
+        :final runAlignment,
+        :final runSpacing,
+        :final crossAxisAlignment,
+        :final textDirection,
+        :final verticalDirection,
+        :final clipBehavior
+      ) =>
+        Wrap(
+          key: key,
+          direction: direction,
+          alignment: alignment,
+          spacing: spacing,
+          runAlignment: runAlignment,
+          runSpacing: runSpacing,
+          crossAxisAlignment: crossAxisAlignment,
+          textDirection: textDirection,
+          verticalDirection: verticalDirection,
+          clipBehavior: clipBehavior,
+          children: rebuilt,
+        ),
+      Flex(
+        :final key,
+        :final direction,
+        :final mainAxisAlignment,
+        :final mainAxisSize,
+        :final crossAxisAlignment,
+        :final textDirection,
+        :final verticalDirection,
+        :final textBaseline,
+        :final clipBehavior,
+        :final spacing
+      ) =>
+        Flex(
+          key: key,
+          direction: direction,
+          mainAxisAlignment: mainAxisAlignment,
+          mainAxisSize: mainAxisSize,
+          crossAxisAlignment: crossAxisAlignment,
+          textDirection: textDirection,
+          verticalDirection: verticalDirection,
+          textBaseline: textBaseline,
+          clipBehavior: clipBehavior,
+          spacing: spacing,
+          children: rebuilt,
+        ),
+      _ => widget,
+    };
+    return (widget: container, dropped: defended.dropped);
+  }
+  final Widget? child = _singleChildOf(widget);
+  if (child == null) return (widget: widget, dropped: 0);
+  final ({Widget widget, int dropped}) defended = _defendSummaryWidget(
+    child,
+    hasSwitch: hasSwitch,
+    hasFavorite: hasFavorite,
+  );
+  if (defended.dropped == 0) return (widget: widget, dropped: 0);
+  return (
+    widget: _rebuildSummaryWrapper(widget, defended.widget),
+    dropped: defended.dropped,
+  );
+}
+
+bool _isSummarySpacer(Widget widget) =>
+    widget is SizedBox || widget is Spacer || widget is Divider;
+
+/// 单子包装的子件（穿透计数/防御用）；多子容器与
+/// 自绘控件返回 null。
+Widget? _singleChildOf(Widget widget) => switch (widget) {
       AbsorbPointer(:final child) => child,
       Align(:final child) => child,
       ClipOval(:final child) => child,
@@ -570,19 +819,134 @@ int _summaryWidgetFieldCount(Widget widget) {
       Visibility(:final child) => child,
       _ => null,
     };
-    if (child == null) break;
-    current = child;
-  }
-  final List<Widget>? fields = switch (current) {
-    Flex(:final children) => children,
-    Wrap(:final children) => children,
+
+/// 防御重建时把单子包装套回去（常用包装保属性；
+/// 属性太多的 Material/GestureDetector 等在防御
+/// 路径下只保留子件——这条路只在 release 超限/
+/// 重复时走，正常卡片原样渲染不进这里）。
+Widget _rebuildSummaryWrapper(Widget wrapper, Widget child) =>
+    switch (wrapper) {
+      Opacity(:final key, :final opacity, :final alwaysIncludeSemantics) =>
+        Opacity(
+          key: key,
+          opacity: opacity,
+          alwaysIncludeSemantics: alwaysIncludeSemantics,
+          child: child,
+        ),
+      Padding(:final key, :final padding) =>
+        Padding(key: key, padding: padding, child: child),
+      Align(
+        :final key,
+        :final alignment,
+        :final widthFactor,
+        :final heightFactor
+      ) =>
+        Align(
+          key: key,
+          alignment: alignment,
+          widthFactor: widthFactor,
+          heightFactor: heightFactor,
+          child: child,
+        ),
+      SizedBox(:final key, :final width, :final height) =>
+        SizedBox(key: key, width: width, height: height, child: child),
+      ConstrainedBox(:final key, :final constraints) =>
+        ConstrainedBox(key: key, constraints: constraints, child: child),
+      DecoratedBox(:final key, :final decoration, :final position) =>
+        DecoratedBox(
+            key: key, decoration: decoration, position: position, child: child),
+      ColoredBox(:final key, :final color) =>
+        ColoredBox(key: key, color: color, child: child),
+      DefaultTextStyle(
+        :final key,
+        :final style,
+        :final textAlign,
+        :final softWrap,
+        :final overflow,
+        :final maxLines,
+        :final textWidthBasis,
+        :final textHeightBehavior
+      ) =>
+        DefaultTextStyle(
+          key: key,
+          style: style,
+          textAlign: textAlign,
+          softWrap: softWrap,
+          overflow: overflow,
+          maxLines: maxLines,
+          textWidthBasis: textWidthBasis,
+          textHeightBehavior: textHeightBehavior,
+          child: child,
+        ),
+      IconTheme(:final key, :final data) =>
+        IconTheme(key: key, data: data, child: child),
+      KeyedSubtree(:final key) => KeyedSubtree(key: key!, child: child),
+      IgnorePointer(:final key, :final ignoring) =>
+        IgnorePointer(key: key, ignoring: ignoring, child: child),
+      AbsorbPointer(:final key, :final absorbing) =>
+        AbsorbPointer(key: key, absorbing: absorbing, child: child),
+      ClipRRect(:final key, :final borderRadius, :final clipBehavior) =>
+        ClipRRect(
+          key: key,
+          borderRadius: borderRadius,
+          clipBehavior: clipBehavior,
+          child: child,
+        ),
+      ClipRect(:final key, :final clipBehavior) =>
+        ClipRect(key: key, clipBehavior: clipBehavior, child: child),
+      ClipOval(:final key, :final clipBehavior) =>
+        ClipOval(key: key, clipBehavior: clipBehavior, child: child),
+      ClipPath(:final key, :final clipper, :final clipBehavior) => ClipPath(
+          key: key, clipper: clipper, clipBehavior: clipBehavior, child: child),
+      FittedBox(
+        :final key,
+        :final fit,
+        :final alignment,
+        :final clipBehavior
+      ) =>
+        FittedBox(
+          key: key,
+          fit: fit,
+          alignment: alignment,
+          clipBehavior: clipBehavior,
+          child: child,
+        ),
+      Flexible(:final key, :final flex, :final fit) =>
+        Flexible(key: key, flex: flex, fit: fit, child: child),
+      Transform(
+        :final key,
+        :final transform,
+        :final origin,
+        :final alignment,
+        :final transformHitTests,
+        :final filterQuality
+      ) =>
+        Transform(
+          key: key,
+          transform: transform,
+          origin: origin,
+          alignment: alignment,
+          transformHitTests: transformHitTests,
+          filterQuality: filterQuality,
+          child: child,
+        ),
+      _ => child,
+    };
+
+/// 字段的文案（去重身份用）：穿透单子包装取
+/// Text/RichText 纯文案，多子容器拼直接子件文案；
+/// 提取不到返回 null（不猜、不去重）。
+String? _summaryFieldText(Widget widget) {
+  final Widget? child = _singleChildOf(widget);
+  if (child != null) return _summaryFieldText(child);
+  return switch (widget) {
+    Text(:final data, :final textSpan) => data ?? textSpan?.toPlainText(),
+    RichText(:final text) => text.toPlainText(),
+    Flex(:final children) ||
+    Wrap(:final children) =>
+      children.map(_summaryFieldText).whereType<String>().join('|'),
     _ => null,
   };
-  if (fields == null) return 1;
-  return fields
-      .where((Widget field) =>
-          field is! SizedBox && field is! Spacer && field is! Divider)
-      .length;
 }
 
 /// 左右列上部：左列标题 + 属性/摘要，右列调色板+展开
@@ -592,12 +956,17 @@ int _summaryWidgetFieldCount(Widget widget) {
 /// 宽度（至少标题最小宽、含 leading，国旗 + 长名
 /// 不竖排），属性/摘要在左列内整宽避开开关、与右列
 /// 保持 [gap]，不占开关位置、不插入开关之间。
-/// 标题与调色板/展开竖直居中对齐（标题区高取两者
-/// 较高者，属性/摘要在其下）；开关层顶边钉在
+/// 调色板/展开与标题第一行对齐（标题多行时控件
+/// 顶边与标题顶边齐平，不随标题行数往下沉；标题
+/// 单行比控件矮时标题在控件高内居中），属性/摘要
+/// 在标题区（两者较高者）下方；右列层顶边钉在
 /// 调色板/展开行底边 + [SkyCardTemplate.layerRowGap]，
-/// 与左列摘要长短无关；没有调色板/展开时开关层
-/// 顶到右列顶部（缺项顶上）。整块高取左右列较高者，
-/// 展开内容与底部操作在其下整宽/沉底。
+/// 与左列摘要长短无关；没有调色板/展开时右列层
+/// 顶到右列顶部（缺项顶上）。展开内容整宽在左右
+/// 列下方、底部沉到其下最底；折叠底部贴左列内容
+/// 下方间距 10，卡高取底部底边与右列底边较高者，
+/// 不为右列高把底部撑到右列下方留大空白，底部行
+/// 与右列竖直重叠时在右列左侧靠右排不重叠。
 class _CardUpperColumns extends MultiChildRenderObjectWidget {
   _CardUpperColumns({
     required this.gap,
@@ -606,14 +975,20 @@ class _CardUpperColumns extends MultiChildRenderObjectWidget {
     required Widget? leftRest,
     required Widget? controls,
     required Widget? switchLayer,
+    required Widget? expandedChild,
+    required Widget? bottomBar,
   })  : hasLeftRest = leftRest != null,
         hasControls = controls != null,
         hasSwitchLayer = switchLayer != null,
+        hasExpandedChild = expandedChild != null,
+        hasBottomBar = bottomBar != null,
         super(children: <Widget>[
           title,
           leftRest ?? const SizedBox.shrink(),
           controls ?? const SizedBox.shrink(),
           switchLayer ?? const SizedBox.shrink(),
+          expandedChild ?? const SizedBox.shrink(),
+          bottomBar ?? const SizedBox.shrink(),
         ]);
 
   final double gap;
@@ -621,6 +996,8 @@ class _CardUpperColumns extends MultiChildRenderObjectWidget {
   final bool hasLeftRest;
   final bool hasControls;
   final bool hasSwitchLayer;
+  final bool hasExpandedChild;
+  final bool hasBottomBar;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
@@ -630,6 +1007,8 @@ class _CardUpperColumns extends MultiChildRenderObjectWidget {
         hasLeftRest: hasLeftRest,
         hasControls: hasControls,
         hasSwitchLayer: hasSwitchLayer,
+        hasExpandedChild: hasExpandedChild,
+        hasBottomBar: hasBottomBar,
       );
 
   @override
@@ -640,6 +1019,8 @@ class _CardUpperColumns extends MultiChildRenderObjectWidget {
     renderObject.hasLeftRest = hasLeftRest;
     renderObject.hasControls = hasControls;
     renderObject.hasSwitchLayer = hasSwitchLayer;
+    renderObject.hasExpandedChild = hasExpandedChild;
+    renderObject.hasBottomBar = hasBottomBar;
   }
 }
 
@@ -655,11 +1036,15 @@ class _RenderCardUpperColumns extends RenderBox
     required bool hasLeftRest,
     required bool hasControls,
     required bool hasSwitchLayer,
+    required bool hasExpandedChild,
+    required bool hasBottomBar,
   })  : _gap = gap,
         _titleMinWidth = titleMinWidth,
         _hasLeftRest = hasLeftRest,
         _hasControls = hasControls,
-        _hasSwitchLayer = hasSwitchLayer;
+        _hasSwitchLayer = hasSwitchLayer,
+        _hasExpandedChild = hasExpandedChild,
+        _hasBottomBar = hasBottomBar;
 
   double _gap;
   double get gap => _gap;
@@ -701,6 +1086,22 @@ class _RenderCardUpperColumns extends RenderBox
     markNeedsLayout();
   }
 
+  bool _hasExpandedChild;
+  bool get hasExpandedChild => _hasExpandedChild;
+  set hasExpandedChild(bool value) {
+    if (_hasExpandedChild == value) return;
+    _hasExpandedChild = value;
+    markNeedsLayout();
+  }
+
+  bool _hasBottomBar;
+  bool get hasBottomBar => _hasBottomBar;
+  set hasBottomBar(bool value) {
+    if (_hasBottomBar == value) return;
+    _hasBottomBar = value;
+    markNeedsLayout();
+  }
+
   @override
   void setupParentData(RenderBox child) {
     if (child.parentData is! _ColumnsParentData) {
@@ -712,6 +1113,8 @@ class _RenderCardUpperColumns extends RenderBox
   RenderBox get _leftRest => childAfter(_title)!;
   RenderBox get _controls => childAfter(_leftRest)!;
   RenderBox get _switchLayer => childAfter(_controls)!;
+  RenderBox get _expandedChild => childAfter(_switchLayer)!;
+  RenderBox get _bottomBar => childAfter(_expandedChild)!;
 
   bool get _hasRight => _hasControls || _hasSwitchLayer;
 
@@ -731,13 +1134,16 @@ class _RenderCardUpperColumns extends RenderBox
 
   /// One layout pass shared by dry and real layout:
   /// right column first, then the left column in the
-  /// width that remains.
+  /// width that remains, then the expanded content /
+  /// bottom bar under them.
   ({
     Size size,
     Offset title,
     Offset leftRest,
     Offset controls,
     Offset switchLayer,
+    Offset expandedChild,
+    Offset bottomBar,
   }) _layout(
     BoxConstraints constraints,
     Size Function(RenderBox child, BoxConstraints constraints) layoutChild,
@@ -771,27 +1177,82 @@ class _RenderCardUpperColumns extends RenderBox
     final double width = maxWidth.isFinite
         ? maxWidth
         : leftContentWidth + (_hasRight ? _gap + rightWidth : 0);
-    final Offset controlsOffset = Offset(
-      width - controlsSize.width,
-      (titleAreaHeight - controlsSize.height) / 2,
+    // 调色板/展开对齐标题第一行：控件顶边钉在卡顶，
+    // 标题多行时不把控件往下带；标题单行比控件矮
+    // 时标题在控件高内居中（与单行时观感一致）。
+    final Offset controlsOffset = Offset(width - controlsSize.width, 0);
+    final Offset titleOffset = Offset(
+      0,
+      titleSize.height < controlsSize.height
+          ? (controlsSize.height - titleSize.height) / 2
+          : 0,
     );
     final Offset switchOffset = Offset(
       width - switchSize.width,
-      _hasControls
-          ? controlsOffset.dy +
-              controlsSize.height +
-              SkyCardTemplate.layerRowGap
-          : 0,
+      _hasControls ? controlsSize.height + SkyCardTemplate.layerRowGap : 0,
     );
-    double height = titleAreaHeight + leftRestSize.height;
+    final double leftBottom = titleAreaHeight + leftRestSize.height;
     final double switchBottom = switchOffset.dy + switchSize.height;
-    if (switchBottom > height) height = switchBottom;
+    final double upperBottom =
+        leftBottom > switchBottom ? leftBottom : switchBottom;
+
+    Offset expandedOffset = Offset.zero;
+    Offset bottomOffset = Offset.zero;
+    double height;
+    if (_hasExpandedChild) {
+      // 展开：内容整宽在左右列下方，底部沉到展开
+      // 内容下方卡片最底（间距 10），右列不移位。
+      final Size expandedSize =
+          layoutChild(_expandedChild, BoxConstraints(maxWidth: width));
+      final double expandedTop = upperBottom + SkyCardTemplate.layerRowGap;
+      expandedOffset = Offset(0, expandedTop);
+      final double expandedBottom = expandedTop + expandedSize.height;
+      if (_hasBottomBar) {
+        final Size bottomSize =
+            layoutChild(_bottomBar, BoxConstraints(maxWidth: width));
+        final double bottomTop =
+            expandedBottom + SkyCardTemplate.actionBarTopGap;
+        bottomOffset = Offset(0, bottomTop);
+        height = bottomTop + bottomSize.height;
+      } else {
+        layoutChild(_bottomBar, const BoxConstraints());
+        height = expandedBottom;
+      }
+    } else {
+      layoutChild(_expandedChild, const BoxConstraints());
+      if (_hasBottomBar) {
+        // 折叠：底部上提贴左列内容下方间距 10，不
+        // 沉到右列下方撑高留白；卡高取底部底边与
+        // 右列底边较高者。底部行与右列层竖直重叠
+        // 时（右列比左列高），底部行改在右列层左
+        // 侧靠右排、与右列层间距 8，不与开关/星标
+        // 重叠；不重叠时整宽靠右、「更多」最右下。
+        final double bottomTop = leftBottom + SkyCardTemplate.actionBarTopGap;
+        final bool overlapsRightLayer =
+            _hasSwitchLayer && switchBottom > bottomTop;
+        final double bottomWidth = overlapsRightLayer
+            ? (width - switchSize.width - SkyCardTemplate.controlSpacing > 0
+                ? width - switchSize.width - SkyCardTemplate.controlSpacing
+                : 0)
+            : width;
+        final Size bottomSize =
+            layoutChild(_bottomBar, BoxConstraints(maxWidth: bottomWidth));
+        bottomOffset = Offset(0, bottomTop);
+        final double bottomBottom = bottomTop + bottomSize.height;
+        height = bottomBottom > upperBottom ? bottomBottom : upperBottom;
+      } else {
+        layoutChild(_bottomBar, const BoxConstraints());
+        height = upperBottom;
+      }
+    }
     return (
       size: constraints.constrain(Size(width, height)),
-      title: Offset(0, (titleAreaHeight - titleSize.height) / 2),
+      title: titleOffset,
       leftRest: Offset(0, titleAreaHeight),
       controls: controlsOffset,
       switchLayer: switchOffset,
+      expandedChild: expandedOffset,
+      bottomBar: bottomOffset,
     );
   }
 
@@ -807,6 +1268,8 @@ class _RenderCardUpperColumns extends RenderBox
       Offset leftRest,
       Offset controls,
       Offset switchLayer,
+      Offset expandedChild,
+      Offset bottomBar,
     }) result = _layout(constraints, (RenderBox child, BoxConstraints c) {
       child.layout(c, parentUsesSize: true);
       return child.size;
@@ -816,6 +1279,9 @@ class _RenderCardUpperColumns extends RenderBox
     (_controls.parentData! as _ColumnsParentData).offset = result.controls;
     (_switchLayer.parentData! as _ColumnsParentData).offset =
         result.switchLayer;
+    (_expandedChild.parentData! as _ColumnsParentData).offset =
+        result.expandedChild;
+    (_bottomBar.parentData! as _ColumnsParentData).offset = result.bottomBar;
     size = result.size;
   }
 
@@ -825,12 +1291,25 @@ class _RenderCardUpperColumns extends RenderBox
     final double leftRestWidth = _hasLeftRest ? measure(_leftRest) : 0;
     final double leftWidth =
         titleWidth > leftRestWidth ? titleWidth : leftRestWidth;
-    if (!_hasRight) return leftWidth;
-    final double controlsWidth = _hasControls ? measure(_controls) : 0;
-    final double switchWidth = _hasSwitchLayer ? measure(_switchLayer) : 0;
-    final double rightWidth =
-        controlsWidth > switchWidth ? controlsWidth : switchWidth;
-    return leftWidth + _gap + rightWidth;
+    double result = leftWidth;
+    if (_hasRight) {
+      final double controlsWidth = _hasControls ? measure(_controls) : 0;
+      final double switchWidth = _hasSwitchLayer ? measure(_switchLayer) : 0;
+      final double rightWidth =
+          controlsWidth > switchWidth ? controlsWidth : switchWidth;
+      result = leftWidth + _gap + rightWidth;
+    }
+    // 展开内容整宽、底部行整宽（折叠避右列时更窄），
+    // 固有宽取三者最大，与旧 Column 排法一致。
+    if (_hasExpandedChild) {
+      final double expandedWidth = measure(_expandedChild);
+      if (expandedWidth > result) result = expandedWidth;
+    }
+    if (_hasBottomBar) {
+      final double bottomWidth = measure(_bottomBar);
+      if (bottomWidth > result) result = bottomWidth;
+    }
+    return result;
   }
 
   @override

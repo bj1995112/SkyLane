@@ -1,7 +1,6 @@
-// Home current-exit card: smart score (latency + failure rate),
-// mode segment （自动/智能/手动） switching the primary pool for
-// real, manual inline list search + latency order + pin, and
-// one-tap 恢复自动选择.
+// Home current-exit card: same field caliber as
+// PoolStandardCard, display + 换节点/测速 only (pool mode is
+// edited on the pool card, not duplicated on home).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -87,7 +86,7 @@ void main() {
     expect(engine.poolSelectionChangedAt(manual)?.exactSwitch, isTrue);
   });
 
-  testWidgets('exit card: info, mode switch, manual pin, restore auto',
+  testWidgets('exit card: info, mode note follows pool, manual pin',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -177,9 +176,13 @@ void main() {
         findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('默认出口')),
         findsOneWidget);
+    // 成员 summary is the count only; 健康 is expanded detail.
     expect(
         find.descendant(
-            of: defaultCard, matching: find.textContaining('节点 · 健康')),
+            of: defaultCard, matching: find.textContaining('成员 3节点')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: defaultCard, matching: find.textContaining('健康')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
         findsOneWidget);
@@ -197,11 +200,18 @@ void main() {
     expect(find.text('换节点'), findsOneWidget);
     expect(find.text('全部路线'), findsNothing);
 
+    // No duplicate mode edit on home: no segment, caliber
+    // note only. Mode changes happen on the pool card
+    // （策略/代理）; the note follows the pool's real mode.
+    expect(find.byKey(const ValueKey<String>('exit-mode-segment-auto')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('home-exit-mode-note')),
+        findsOneWidget);
     // Smart has its own interval/tolerance settings (defaults
     // 450s / 100ms); changing the auto interval does not move it.
     controller.settings.urltestIntervalMinutes = 20;
     controller.settings.urltestToleranceMs = 80;
-    await tester.tap(find.text('智能'));
+    engine.setPoolSelector('pool-proxy', selectorType: SelectorType.smart);
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.smart);
     expect(find.textContaining('智能：每 7 分 30 秒 测速选延迟最低'), findsOneWidget);
@@ -209,15 +219,17 @@ void main() {
     expect(find.textContaining('100ms'), findsOneWidget);
     expect(find.textContaining('预计 · 界面评分最高（内核按延迟选）'), findsOneWidget);
 
-    // Manual pins the displayed node; no inline list.
-    await tester.tap(find.text('手动'));
+    // Manual (set on the pool card) pins the node; home
+    // shows the caliber, no inline list, no duplicate
+    // manual-failover switch.
+    engine.setPoolSelector('pool-proxy',
+        selectorType: SelectorType.manual, selectedNodeId: '2');
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '2');
     expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
-    expect(find.textContaining('确认故障后在同池候选中验证并切到可用较快节点'), findsWidgets);
     expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
-        findsOneWidget);
+        findsNothing);
     expect(find.text('香港 01'), findsNothing);
     expect(find.text('恢复自动选择'), findsNothing);
 
@@ -234,8 +246,8 @@ void main() {
     expect(pool().selectedNodeId, '3');
     expect(picked?.id, '3');
 
-    // Restore auto from the mode segment itself.
-    await tester.tap(find.text('自动'));
+    // Back to auto (pool card edit): note follows.
+    engine.setPoolSelector('pool-proxy', selectorType: SelectorType.auto);
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.auto);
     expect(find.textContaining('自动：每 20 分钟'), findsOneWidget);
@@ -356,7 +368,8 @@ void main() {
     expect(find.text(longName), findsNothing);
 
     // Manual mode has no inline list; bottom 换节点 opens picker.
-    await tester.tap(find.text('手动'));
+    engine.setPoolSelector('pool-proxy',
+        selectorType: SelectorType.manual, selectedNodeId: '1');
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('节点08'), findsNothing);
     await tester.tap(find.text('换节点'));
@@ -575,9 +588,14 @@ void main() {
     // caliber), not the folded summary.
     expect(inRow('exit-route-pool-pool-stream', find.textContaining('当前延迟')),
         findsNothing);
+    // 成员 summary is the count only; 健康 is expanded detail.
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
+      inRow('exit-route-pool-pool-stream', find.textContaining('成员')),
       findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('健康')),
+      findsNothing,
     );
     // The rule cloned its own dedicated pool, so the original
     // shared pool is stock residue: 未被使用 badge + 不测速,

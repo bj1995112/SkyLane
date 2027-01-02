@@ -139,7 +139,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('dashboard exit-mode segment >=44, drag handle slot-sized',
+  testWidgets('dashboard exit card: no duplicate mode edit, drag handle',
       (WidgetTester tester) async {
     setView(tester);
     final AppController app = AppController();
@@ -147,16 +147,17 @@ void main() {
     app.setHomeExitCollapsed(false);
     await tester.pumpWidget(_wrap(_dashboard(app, engine)));
     await tester.pump(const Duration(milliseconds: 300));
-    // Scroll the exit card into view. Target the segment by key:
-    // pool cards on the same page also carry a bare '自动' mode
-    // badge, so find.text('自动') is ambiguous.
-    final Finder segment =
-        find.byKey(const ValueKey<String>('exit-mode-segment-auto'));
-    await tester.scrollUntilVisible(segment, 200,
+    // Home default exit is display + 换节点/测速 only: the
+    // pool-mode segment lives on the pool card （策略/代理）,
+    // not duplicated here; the caliber note states it.
+    final Finder note =
+        find.byKey(const ValueKey<String>('home-exit-mode-note'));
+    await tester.scrollUntilVisible(note, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(segment, findsOneWidget);
-    expect(tester.getSize(segment).height, greaterThanOrEqualTo(44));
+    expect(note, findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-mode-segment-auto')),
+        findsNothing);
 
     // Back to the top and enter card edit mode for the drag handle.
     await tester.drag(find.byType(ListView).first, const Offset(0, 2000));

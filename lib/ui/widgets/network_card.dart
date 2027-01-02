@@ -658,13 +658,41 @@ class _NetworkCardState extends State<NetworkCard> {
         _footer(context, snap, leak),
       ],
     );
-    final String summary = <String>[
-      if (exit != null && exit.hasGeo)
-        exit.locationLabelFor(chinese: !context.l10n.isEnglish),
-      if (v4.ip.isNotEmpty) v4.ip,
+    // Folded summary: at most four facts, one per field —
+    // 地区（国家）/ IP / 纯净度 / 所选池名. 省市、ASN、节点
+    // 与「默认出口」前缀都是展开明细，不进摘要；没有的
+    // 事实不占位（不写待测格）。
+    final bool chinese = !context.l10n.isEnglish;
+    final String? region = exit == null || !exit.hasGeo
+        ? null
+        : geoCountryDisplay(
+              country: exit.country,
+              countryCode: exit.countryCode,
+              chinese: chinese,
+            ) ??
+            exit.locationLabelFor(chinese: chinese).split(' · ').first;
+    final String summaryIp = v4.ip.isNotEmpty ? v4.ip : v6.ip;
+    final String summaryIpLabel = v4.ip.isNotEmpty ? 'IPv4' : 'IPv6';
+    final String? selectedPoolName = selected == null
+        ? null
+        : selected.name
+            .replaceFirst('默认出口 · ', '')
+            .replaceFirst('Default exit · ', '');
+    final List<(String, String)> summaryFacts = <(String, String)>[
+      if (region != null && region.isNotEmpty)
+        (context.pick('地区', 'Region'), region),
+      if (summaryIp.isNotEmpty) (summaryIpLabel, summaryIp),
       if (_report?.score != null)
-        context.pick('纯净度 ${_report!.score}', 'Purity ${_report!.score}'),
-      if (selected != null) selected.name,
+        (
+          context.pick('纯净度', 'Purity'),
+          '${_report!.score}',
+        ),
+      if (selectedPoolName != null && selectedPoolName.isNotEmpty)
+        (context.pick('所选池', 'Selected pool'), selectedPoolName),
+    ];
+    final String summary = <String>[
+      for (final (String label, String value) in summaryFacts)
+        label == context.pick('纯净度', 'Purity') ? '$label $value' : value,
     ].join(' · ');
     if (widget.style != null) {
       // Standard template: left info (title + summary), right
@@ -685,31 +713,12 @@ class _NetworkCardState extends State<NetworkCard> {
           expanded: !widget.collapsed,
           onExpansionChanged: widget.onExpansionChanged,
           primaryAction: refresh,
-          summaryWidget: widget.collapsedStyle == HomeCardCollapsedStyle.tiles
+          summaryWidget: widget.collapsedStyle ==
+                      HomeCardCollapsedStyle.tiles &&
+                  summaryFacts.isNotEmpty
               ? HomeCardSummaryTiles(
                   key: const ValueKey<String>('home-network-collapsed-tiles'),
-                  items: <(String, String)>[
-                    (
-                      context.pick('地区', 'Region'),
-                      exit != null && exit.hasGeo
-                          ? exit.locationLabelFor(
-                              chinese: !context.l10n.isEnglish)
-                          : context.pick('待测', 'Pending'),
-                    ),
-                    (
-                      'IPv4',
-                      v4.ip.isEmpty ? context.pick('待测', 'Pending') : v4.ip,
-                    ),
-                    (
-                      context.pick('纯净度', 'Purity'),
-                      _report?.score?.toString() ??
-                          context.pick('待测', 'Pending'),
-                    ),
-                    (
-                      context.pick('所选出口', 'Selected exit'),
-                      selected?.name ?? context.pick('实际路线', 'Actual route'),
-                    ),
-                  ],
+                  items: summaryFacts,
                 )
               : Text(
                   summary.isEmpty

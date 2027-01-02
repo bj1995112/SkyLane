@@ -45,8 +45,7 @@ RoutingProfile profile() => RoutingProfile(
         policy('cn', '国内', action: FlowActionType.direct),
         policy('ads', '广告', action: FlowActionType.reject),
         policy('off', '停用策略', poolId: 'pool-hk', enabled: false),
-        policy('quiet', '未记录策略',
-            action: FlowActionType.direct, logHits: false),
+        policy('quiet', '未记录策略', action: FlowActionType.direct, logHits: false),
       ],
     );
 
@@ -77,8 +76,7 @@ void main() {
       expect(kindOf('off'), PolicyDiagnosisKind.disabled);
       // direct group: cn records, quiet does not -> not logHitsOff.
       expect(kindOf('quiet'), PolicyDiagnosisKind.sharedZero);
-      final PolicyDiagnosis ai =
-          diags.firstWhere((d) => d.policy.id == 'ai');
+      final PolicyDiagnosis ai = diags.firstWhere((d) => d.policy.id == 'ai');
       expect(ai.connections, 3);
       expect(ai.sharedWith, contains('停用策略'));
       expect(ai.reason, contains('无法拆'));
@@ -91,8 +89,7 @@ void main() {
         pools: <ExitPool>[ExitPool(id: 'pool-hk', name: '香港池')],
         policies: <FlowPolicy>[
           policy('ai', 'AI', poolId: 'pool-hk'),
-          policy('quiet', '未记录',
-              action: FlowActionType.direct, logHits: false),
+          policy('quiet', '未记录', action: FlowActionType.direct, logHits: false),
           policy('never', '没流量', poolId: 'pool-hk'),
         ],
       );
@@ -114,15 +111,13 @@ void main() {
     test('zero reason mentions earlier policies', () {
       final List<PolicyDiagnosis> diags =
           diagnosePolicies(profile(), const <OutboundHits>[]);
-      final PolicyDiagnosis cn =
-          diags.firstWhere((d) => d.policy.id == 'cn');
+      final PolicyDiagnosis cn = diags.firstWhere((d) => d.policy.id == 'cn');
       expect(cn.earlierPolicies, greaterThan(0));
       expect(cn.reason, contains('靠前'));
     });
   });
 
-  testWidgets('diagnosis page filters and fixes log-hits-off',
-      (tester) async {
+  testWidgets('diagnosis page filters and fixes log-hits-off', (tester) async {
     final EngineController engine =
         EngineController(store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -146,7 +141,8 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('命中诊断'), findsOneWidget);
+    // 不自绘重复标题：分区头/分段已命名，卡内无「命中诊断」。
+    expect(find.text('命中诊断'), findsNothing);
     expect(find.textContaining('需关注'), findsWidgets);
     await tester.tap(find.byKey(const ValueKey<String>('diag-filter-需关注')));
     await tester.pump(const Duration(milliseconds: 300));
@@ -161,6 +157,39 @@ void main() {
           .any((p) => p.logHits),
       isTrue,
     );
+  });
+
+  testWidgets(
+      'diagnosis trace entry switches the inner segment, '
+      'no second route', (tester) async {
+    final EngineController engine =
+        EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    tester.view.physicalSize = const Size(900, 3600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: StrategyPage(engine: engine, initialSubPage: '诊断'),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey<String>('strategy-diag-命中分析')),
+        findsOneWidget);
+    expect(find.text('命中诊断'), findsNothing);
+    final Finder trace = find.text('去链路追踪验证').first;
+    await tester.scrollUntilVisible(trace, 300,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(trace);
+    await tester.pump(const Duration(milliseconds: 400));
+    // 仍在诊断分区内（分段切到链路追踪），不另开子页：
+    // 无独立链路追踪分区模板（返回链是诊断子页本身的）。
+    expect(find.byKey(const ValueKey<String>('strategy-section-template-链路追踪')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('strategy-diag-链路追踪')),
+        findsOneWidget);
+    expect(find.textContaining('勾选才参与测试'), findsOneWidget);
   });
 
   testWidgets('hit events flow into diagnosis counts', (tester) async {

@@ -42,7 +42,7 @@ String homeCardExpandedStyleLabel(
 String homeTrafficCollapsedStyleLabel(
         BuildContext context, HomeTrafficCollapsedStyle style) =>
     switch (style) {
-      HomeTrafficCollapsedStyle.fiveTiles => context.pick('五格小卡', 'Five tiles'),
+      HomeTrafficCollapsedStyle.fiveTiles => context.pick('四格小卡', 'Four tiles'),
       HomeTrafficCollapsedStyle.rateHero => context.pick('速率主视觉', 'Rate hero'),
       HomeTrafficCollapsedStyle.miniRiver =>
         context.pick('深色迷你河流', 'Dark mini river'),

@@ -2189,7 +2189,7 @@ class _SettingsContentState extends State<_SettingsContent>
 
   /// One home card's fold/expand style as a diff line value:
   /// current choice, or the recommended default when
-  /// [recommended] （流量五格小卡 / 其余单行摘要 · 展开标准）.
+  /// [recommended] （流量四格小卡 / 其余单行摘要 · 展开标准）.
   String _homeCardStyleSummary(String cardId, {bool recommended = false}) {
     final String collapsed = cardId == HomeCards.trafficSession
         ? homeTrafficCollapsedStyleLabel(
@@ -2317,7 +2317,7 @@ class _SettingsContentState extends State<_SettingsContent>
           item('工具主题范围', _toolsThemeSummary(s.cardStyleConfig),
               _toolsThemeSummary(CardStyleConfig.factory)),
           // 首页每卡折叠/展开样式（右上角样式菜单选择）：推荐 =
-          // 流量五格小卡、连接状态主行、其余单行摘要、展开标准密度。折叠状态
+          // 流量四格小卡、连接状态主行、其余单行摘要、展开标准密度。折叠状态
           // 本身不是样式，恢复推荐不动它。
           item('首页连接卡样式', _homeCardStyleSummary(HomeCards.connection),
               _homeCardStyleSummary(HomeCards.connection, recommended: true)),

@@ -1,10 +1,9 @@
 // Rule-card shape + exit-attribute residue cleanup:
-// - collapsed card is one line of 走向 （名称 → 出口， default
-//   exit labelled); expanded fields span the full card width
-//   with the operation segment holding only the shared ⋯
-//   round button （编辑规则 in its menu, no 编辑条件 entry);
-//   switch / drag handle / ⋯ share the bottom equal-width
-//   action bar (F template);
+// - collapsed summary is 匹配计数+首项 + 出口 (never the
+//   full condition wall); expanded fields span the full
+//   card width with the full match detail; 编辑规则 (the
+//   only operation) is the bottom primary action, no
+//   更多 menu, no 编辑条件 entry;
 // - changing the exit attribute in the editor （专属 → 共用 /
 //   固定单节点 / 直连） drops the old binding and auto-cleans
 //   the old dedicated pool, unless it is the default exit or
@@ -20,7 +19,6 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/pages/strategy_page.dart';
-import 'package:skylane/ui/widgets/common_widgets.dart';
 
 ProxyNode _node(String id, String name, String region) => ProxyNode(
       id: id,
@@ -58,6 +56,7 @@ FlowPolicy _rule({
   bool shared = false,
   String? pin,
   String? fallbackPoolId,
+  List<String> domainSuffixes = const <String>['a.example.com'],
 }) =>
     FlowPolicy(
       id: 'rule-a',
@@ -65,7 +64,7 @@ FlowPolicy _rule({
       flowClass: FlowClass(
         id: 'class-a',
         name: '规则A',
-        domainSuffixes: const <String>['a.example.com'],
+        domainSuffixes: domainSuffixes,
       ),
       poolId: poolId,
       selectorType: pin == null ? SelectorType.auto : SelectorType.manual,
@@ -127,13 +126,11 @@ Future<void> _openRule(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 300));
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
       w.key is ValueKey<String> &&
-      (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-      !(w.key! as ValueKey<String>).value.startsWith('policy-actions-row-'));
+      (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
   if (ruleActions.evaluate().isEmpty) {
     await _tapVisible(tester, find.text('规则A').last);
   }
   await _tapVisible(tester, ruleActions.last);
-  await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
 
@@ -293,8 +290,8 @@ void main() {
 
   testWidgets(
       'collapsed card badge row under name with fallback '
-      'label; expanded fields full width, operation segment '
-      'only written 更多 button with 编辑规则 in menu', (WidgetTester tester) async {
+      'label; expanded fields full width, 编辑规则 bottom '
+      'primary with no 更多 menu', (WidgetTester tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -322,11 +319,14 @@ void main() {
     expect(find.text('→ 专属池'), findsOneWidget);
     expect(tester.getTopLeft(route).dy,
         greaterThan(tester.getBottomLeft(find.text('兜底').last).dy - 1));
-    expect(find.text('编辑规则'), findsNothing);
+    // 唯一操作在底部：折叠态就能看到编辑规则，没有更多。
+    expect(find.text('编辑规则'), findsOneWidget);
     expect(find.text('编辑条件'), findsNothing);
-    // 规则字段归属：行为在属性行，折叠摘要说匹配+出口。
+    // 规则字段归属：行为在属性行，折叠摘要说匹配+出口；
+    // 单项条件摘要就写这一项。
     expect(find.byKey(const ValueKey<String>('policy-match-rule-a')),
         findsOneWidget);
+    expect(find.text('匹配 后缀 a.example.com'), findsOneWidget);
 
     await _tapVisible(tester, find.text('规则A').last);
     final Finder fields =
@@ -344,46 +344,28 @@ void main() {
     expect(find.text('兜底'), findsWidgets);
     expect(find.text('专属'), findsWidgets);
     expect(find.text('编辑条件'), findsNothing);
-    // Operation segment: only the shared written 更多 button,
-    // no direct operation buttons; 编辑规则 is in the menu.
-    expect(find.text('编辑规则'), findsNothing);
-    final Finder actionsRow =
-        find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
-    expect(actionsRow, findsOneWidget);
-    expect(
-      find.descendant(
-        of: actionsRow,
-        matching: find
-            .byWidgetPredicate((Widget w) => w is SkyMoreActionsButton<String>),
-      ),
-      findsOneWidget,
-    );
-    for (final Type t in <Type>[FilledButton, OutlinedButton, TextButton]) {
-      expect(
-        find.descendant(of: actionsRow, matching: find.byType(t)),
-        findsNothing,
-        reason: 'operation segment holds only the 更多 button, no $t',
-      );
-    }
-    final Finder actions =
-        find.byKey(const ValueKey<String>('policy-actions-rule-a'));
-    // Shared 更多 button is slot-height written text,
-    // centred in its bottom-bar cell.
-    expect(tester.getSize(actions).height, 32);
-    expect(find.text('更多'), findsWidgets);
-    await _tapVisible(tester, actions);
-    // Menu carries the original (only) bottom operation.
+    // 展开后编辑规则仍是底部主操作（沉底），不进更多；
+    // 本卡没有更多按钮（场景卡的更多不在本卡内）。
     final Finder editItem =
         find.byKey(const ValueKey<String>('policy-edit-rule-a'));
     expect(editItem, findsOneWidget);
     expect(find.text('编辑规则'), findsOneWidget);
-    await tester.tap(editItem);
-    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.getSize(editItem).height, 32);
+    expect(
+      find.descendant(
+        of: find.ancestor(
+            of: editItem,
+            matching: find.byKey(const ValueKey<String>('rule-a'))),
+        matching: find.text('更多'),
+      ),
+      findsNothing,
+    );
+    await _tapVisible(tester, editItem);
     expect(find.text('规则详情'), findsOneWidget);
   });
 
   testWidgets(
-      'drag before main switch in the switch layer, more '
+      'drag before main switch in the switch layer, 编辑规则 '
       'alone in the bottom bar; immediate drag (no long-press)',
       (tester) async {
     await _pump(
@@ -402,12 +384,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // Switch layer right-anchored three columns: drag
-    // immediately before the main switch (middle/right
-    // cells, not equal halves); 更多 alone in the
-    // bottom-right cell below, same column as the switch.
+    // Switch layer: drag immediately before the main
+    // switch; 编辑规则 alone in the bottom bar below,
+    // right edge aligned with the switch column.
     final Finder moreFinder =
-        find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
+        find.byKey(const ValueKey<String>('policy-edit-rule-a'));
     expect(moreFinder, findsOneWidget);
     expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
         findsWidgets);
@@ -419,7 +400,7 @@ void main() {
     expect(moreC.dy, greaterThan(switchC.dy));
     expect(tester.getTopRight(moreFinder).dx,
         closeTo(tester.getTopRight(switchFinder).dx, 0.5),
-        reason: 'more shares the right edge, tight rows');
+        reason: 'edit shares the right edge, tight rows');
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(
@@ -441,6 +422,37 @@ void main() {
       findsNothing,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'folded match summary is count + first item only; '
+      'expanded shows the full detail', (tester) async {
+    final List<String> suffixes = <String>[
+      for (int i = 0; i < 14; i++) 's$i.example.com',
+    ];
+    await _pump(
+      tester,
+      policies: <FlowPolicy>[_rule(domainSuffixes: suffixes)],
+      pools: <ExitPool>[_proxy(), _shared(), _own()],
+      finalPoolId: 'own-a',
+    );
+    for (int i = 0; i < 10 && find.text('搜索规则').evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.enterText(find.byType(TextField).first, '规则A');
+    await tester.pump(const Duration(milliseconds: 300));
+    // 折叠：计数 + 首项，其余值不拼进摘要。
+    expect(find.text('匹配 后缀 s0.example.com 等 14 项'), findsOneWidget);
+    expect(find.textContaining('s1.example.com'), findsNothing);
+    expect(find.textContaining('s13.example.com'), findsNothing);
+    // 展开：全量明细整宽换行，摘要行消失。
+    await _tapVisible(tester, find.text('规则A').last);
+    expect(find.byKey(const ValueKey<String>('policy-match-rule-a')),
+        findsNothing);
+    expect(find.textContaining('后缀 s0.example.com、s1.example.com'),
+        findsOneWidget);
+    expect(find.textContaining('s13.example.com'), findsOneWidget);
   });
 
   testWidgets('editor 专属 → 共用 auto-cleans the old dedicated pool',

@@ -133,9 +133,7 @@ Future<void> _openPoolPanel(WidgetTester tester) async {
   // A manual-mode pool starts with the panel already open.
   if (find.text('编辑出口池').evaluate().isNotEmpty) return;
   // The switch row may be below the sheet's lazy build extent.
-  for (int i = 0;
-      i < 10 && find.text('选节点 / 改池模式').evaluate().isEmpty;
-      i++) {
+  for (int i = 0; i < 10 && find.text('选节点 / 改池模式').evaluate().isEmpty; i++) {
     await tester.drag(
         find.byType(SingleChildScrollView).last, const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 300));
@@ -191,16 +189,12 @@ Future<void> _openExistingRule(WidgetTester tester, String name) async {
   await tester.pump(const Duration(milliseconds: 300));
   // Card may already be expanded from a previous open.
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+      w.key is ValueKey<String> &&
+      (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
   if (ruleActions.evaluate().isEmpty) {
     await _tapVisible(tester, find.text(name).last);
   }
   await _tapVisible(tester, ruleActions.last);
-  await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
 
@@ -351,8 +345,7 @@ void main() {
     await _tapVisible(tester, find.textContaining('兜底池 · 0条规则在用').last);
     expect(find.textContaining('我的规则（专属 ·'), findsNothing);
     expect(find.text('AI池'), findsNothing);
-    await _tapVisible(
-        tester, find.textContaining('兜底池 · 0条规则在用').last);
+    await _tapVisible(tester, find.textContaining('兜底池 · 0条规则在用').last);
     await _tapVisible(
         tester, find.byKey(const ValueKey<String>('show-dedicated-pools')));
     await _tapVisible(tester, find.textContaining('兜底池 · 0条规则在用').last);

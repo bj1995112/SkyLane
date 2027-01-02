@@ -13,11 +13,7 @@ import '../../data/daily_traffic.dart' show DailyTraffic;
 import '../../data/home_cards.dart';
 import '../../data/node_probe.dart';
 import '../../data/app_store.dart'
-    show
-        AppSettings,
-        HomeTrafficCollapsedStyle,
-        ManualFailoverEvent,
-        NodeLatency;
+    show HomeTrafficCollapsedStyle, ManualFailoverEvent, NodeLatency;
 import '../../data/node_view.dart' show protocolLabelOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
@@ -26,7 +22,6 @@ import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
 import '../widgets/home_card_style_menu.dart';
 import '../widgets/log_center.dart';
-import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
@@ -2328,7 +2323,7 @@ class _DashboardPageState extends State<DashboardPage>
       // mutating during AnimatedSize layout throws).
       collapsedSummary: const SizedBox.shrink(),
       contentPadding: homeCardContentPadding(expandedStyle),
-      // The compact style body （双环 / 五格 / 河流 / 速率） is
+      // The compact style body （双环 / 四格 / 河流 / 速率） is
       // card content, not summary fields: it renders full
       // width below the template head instead of inside the
       // left summary column, where the right rail squeezed
@@ -2352,7 +2347,13 @@ class _DashboardPageState extends State<DashboardPage>
                     in HomeTrafficCollapsedStyle.values)
                   HomeCardStyleOption(
                     id: option.name,
-                    label: homeTrafficCollapsedStyleLabel(context, option),
+                    // fiveTiles is the legacy stored name for
+                    // what is now the four-fact layout; keeping
+                    // the enum name keeps old persisted values,
+                    // the default and 一键推荐 pointing at it.
+                    label: option == HomeTrafficCollapsedStyle.fiveTiles
+                        ? context.pick('四格小卡', 'Four tiles')
+                        : homeTrafficCollapsedStyleLabel(context, option),
                   ),
               ],
               collapsedId: style.name,
@@ -2435,10 +2436,8 @@ class _DashboardPageState extends State<DashboardPage>
         _formatBytes(snap.todayDownlinkBytes + snap.todayUplinkBytes);
     final String activeValue = connected ? '${flow.activeTotal}' : '—';
     return switch (style) {
-      HomeTrafficCollapsedStyle.fiveTiles => _trafficFiveTiles(
+      HomeTrafficCollapsedStyle.fiveTiles => _trafficFourTiles(
           context,
-          snap: snap,
-          flow: flow,
           sessionValue: sessionValue,
           todayValue: todayValue,
           activeValue: activeValue,
@@ -2606,12 +2605,11 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// 五格小卡：↓下载 / ↑上传 / 本次 / 今日 / 活跃连接。
-  /// 宽屏一排五格，常规手机 3+2，窄屏或大字号 2 列换行。
-  Widget _trafficFiveTiles(
+  /// 四格小卡（默认折叠摘要，四事实）：速率（↓↑合并一格）/
+  /// 本次 / 今日 / 活跃。↓↑明细与 TCP/UDP 在展开统计行，
+  /// 折叠格内不塞明细。宽屏一排四格，手机 2+2。
+  Widget _trafficFourTiles(
     BuildContext context, {
-    required InsightsSnapshot snap,
-    required TrafficFlowCounts flow,
     required String sessionValue,
     required String todayValue,
     required String activeValue,
@@ -2697,24 +2695,17 @@ class _DashboardPageState extends State<DashboardPage>
 
     final List<Widget> tiles = <Widget>[
       tile(
-        icon: Icons.arrow_downward,
-        label: context.pick('下载', 'Download'),
-        value: _formatRate(downloadBps),
-        accent: palette.primarySolid,
-      ),
-      tile(
-        icon: Icons.arrow_upward,
-        label: context.pick('上传', 'Upload'),
-        value: _formatRate(uploadBps),
-        accent: palette.accentCyan,
-      ),
-      tile(
         icon: Icons.swap_vert,
+        label: context.pick('速率', 'Rate'),
+        value: '↓ ${_formatRate(downloadBps)}',
+        accent: palette.primarySolid,
+        detail: '↑ ${_formatRate(uploadBps)}',
+      ),
+      tile(
+        icon: Icons.data_usage_outlined,
         label: context.pick('本次流量', 'Session'),
         value: sessionValue,
         accent: palette.primarySolid,
-        detail: '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · '
-            '↑ ${_formatBytes(snap.sessionUplinkBytes)}',
         onTap: () => _showTrafficDetail(context, initialRange: 0),
       ),
       tile(
@@ -2722,8 +2713,6 @@ class _DashboardPageState extends State<DashboardPage>
         label: context.pick('今日流量', 'Today'),
         value: todayValue,
         accent: palette.accentCyan,
-        detail: '↓ ${_formatBytes(snap.todayDownlinkBytes)} · '
-            '↑ ${_formatBytes(snap.todayUplinkBytes)}',
         onTap: () => _showTrafficDetail(context, initialRange: 1),
       ),
       tile(
@@ -2731,22 +2720,15 @@ class _DashboardPageState extends State<DashboardPage>
         label: context.pick('活跃连接', 'Active'),
         value: activeValue,
         accent: palette.primarySolid,
-        detail: connected
-            ? 'TCP ${flow.tcp} · UDP ${flow.udp}'
-            : context.pick('未连接', 'Disconnected'),
         onTap: _openActiveConnections,
       ),
     ];
     return LayoutBuilder(
-      key: const ValueKey<String>('traffic-collapsed-five-tiles'),
+      key: const ValueKey<String>('traffic-collapsed-four-tiles'),
       builder: (BuildContext context, BoxConstraints constraints) {
         final double width = constraints.maxWidth;
         final double textScale = MediaQuery.textScalerOf(context).scale(10);
-        final int columns = width >= 460 && textScale <= 11.5
-            ? 5
-            : width >= 270 && textScale <= 13.5
-                ? 3
-                : 2;
+        final int columns = width >= 460 && textScale <= 11.5 ? 4 : 2;
         const double gap = AppSpacing.sm;
         final double tileWidth = (width - gap * (columns - 1)) / columns;
         return Wrap(
@@ -3335,7 +3317,9 @@ class _DashboardPageState extends State<DashboardPage>
             ? context.pick('等待内核上报', 'Waiting for core report')
             : '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · '
                 '↑ ${_formatBytes(snap.sessionUplinkBytes)}',
-        showDetail: waitingReport,
+        // Expanded carries the ↓/↑ detail the folded
+        // four-fact summary leaves out.
+        showDetail: true,
         onTap: () => _showTrafficDetail(context, initialRange: 0),
       ),
       ValueListenableBuilder<int>(
@@ -3360,6 +3344,7 @@ class _DashboardPageState extends State<DashboardPage>
         ),
         detail: '↓ ${_formatBytes(snap.todayDownlinkBytes)} · '
             '↑ ${_formatBytes(snap.todayUplinkBytes)}',
+        showDetail: true,
         onTap: () => _showTrafficDetail(context, initialRange: 1),
       ),
       _statTile(
@@ -3963,25 +3948,31 @@ class _DashboardPageState extends State<DashboardPage>
         summaryWidget: tiles
             ? HomeCardSummaryTiles(
                 key: const ValueKey<String>('home-exit-collapsed-tiles'),
-                // Same fields as the standard summary （当前 /
-                // 成员 / 测速） plus 当前延迟；类型/模式已在
-                // 属性行，不在小格里重复。
+                // Same fields as PoolStandardCard's summary
+                // （当前 / 成员节点数 / 测速一头，one fact per
+                // tile) plus 当前延迟；类型/模式已在属性行，
+                // 健康/下次在展开信息，不在小格里塞明细。
                 items: <(String, String)>[
                   (
                     context.pick('当前', 'Current'),
                     fields == null
                         ? context.pick('暂无默认出口', 'No default exit')
-                        : fields.currentLabel
-                            .replaceFirst('本池当前 ', '')
-                            .replaceFirst('当前 ', ''),
+                        : poolSummaryFields(context, fields, isPool: true)
+                                .first
+                                .value ??
+                            '—',
                   ),
                   (
                     context.pick('成员', 'Members'),
-                    fields?.metaLine ?? '—',
+                    fields == null
+                        ? '—'
+                        : poolMemberSummaryValue(fields.metaLine),
                   ),
                   (
                     context.pick('测速', 'Probed'),
-                    fields?.timingLine ?? '—',
+                    fields == null
+                        ? '—'
+                        : poolTimingSummaryHead(fields.timingLine),
                   ),
                   (
                     context.pick('延迟', 'Latency'),
@@ -4037,7 +4028,7 @@ class _DashboardPageState extends State<DashboardPage>
                   showTiming: false,
                   showLatency: true,
                 ),
-                content: _exitModeSegment(context, pool),
+                content: _exitModeNote(context, pool),
                 // 测速主操作在底部条，这里只留口径说明。
                 actions: Text(
                   context.pick('测速测全部节点，不只本池',
@@ -4080,188 +4071,48 @@ class _DashboardPageState extends State<DashboardPage>
       toleranceMs: timing.toleranceMs,
       manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
     );
-    // 首页主池 segment edits the pool mode itself (simple
-    // group model): fallback traffic and every rule bound to
-    // this pool use it, so changing it affects them all.
+    // The mode itself is edited on the pool card （策略 /
+    // 代理）, not duplicated on home; home only states the
+    // caliber and what the mode governs.
     final int bound = engine.profile.policies
         .where((FlowPolicy p) => p.poolId == pool.id)
         .length;
     return '$note${context.pick(
-      '这是默认出口池的池模式：未命中规则的流量与共用本池的 $bound 条规则都用它，改这里会影响它们。',
+      '这是默认出口池的池模式：未命中规则的流量与共用本池的 $bound 条规则都用它，改模式请到「策略」或「代理」的出口池卡。',
       "This is the default exit pool's mode: unmatched traffic and "
-          'the $bound rules using this pool all use it.',
+          'the $bound rules using this pool all use it. '
+          'Change it on the pool card in Strategy or Proxy.',
     )}';
   }
 
-  /// 自动 / 智能 / 手动 segmented control for the primary
-  /// (fallback) pool's mode. The note below follows the selected mode and reads
-  /// interval / tolerance back from settings (the one source),
-  /// so changing 测速与省电 updates this card with no second copy.
-  Widget _exitModeSegment(BuildContext context, ExitPool pool) {
-    if (pool.isChain) {
-      // Chain pools have no selector mode: the last hop is the
-      // exit. Showing 自动/智能/手动 here would be a fake edit.
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.sm,
-        ),
-        decoration: BoxDecoration(
-          color: context.palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        ),
-        child: Text(
-          '代理链：按跳顺序拨号，最后一跳为出口，没有自动/智能/手动模式；'
-          '改跳请到「代理 → 分组 → 编辑代理链」。失效跳会让整条链不可用。',
-          style: AppText.of(context).bodySmall(),
-        ),
-      );
-    }
-    const List<(SelectorType, String)> options = <(SelectorType, String)>[
-      (SelectorType.auto, '自动'),
-      (SelectorType.smart, '智能'),
-      (SelectorType.manual, '手动'),
-    ];
-    final bool otherMode = !options.any(
-      ((SelectorType, String) o) => o.$1 == pool.selectorType,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.xs),
-          decoration: BoxDecoration(
-            color: context.palette.capsuleTrack,
-            borderRadius: BorderRadius.circular(AppRadius.seg),
-          ),
-          child: Row(
-            children: <Widget>[
-              for (final (SelectorType type, String label) in options)
-                Expanded(
-                  child: Material(
-                    color: pool.selectorType == type
-                        ? context.palette.capsuleSelected
-                        : AppColors.transparent,
-                    borderRadius: BorderRadius.circular(AppRadius.segButton),
-                    child: InkWell(
-                      key: ValueKey<String>('exit-mode-segment-${type.name}'),
-                      onTap: () => _switchExitMode(context, pool, type),
-                      borderRadius: BorderRadius.circular(AppRadius.segButton),
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 44),
-                        alignment: Alignment.center,
-                        padding:
-                            const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                        child: Text(
-                          context.tr(label),
-                          textAlign: TextAlign.center,
-                          style: AppText.of(context)
-                              .body(
-                                pool.selectorType == type
-                                    ? context.palette.capsuleSelectedText
-                                    : context.palette.textSecondary,
-                              )
-                              .copyWith(
-                                fontSize: AppType.bodyCompact,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          decoration: BoxDecoration(
-            color: context.palette.surfaceMuted,
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          ),
-          child: Text(
-            otherMode
-                ? '池模式为${_selectorLabel(pool.selectorType)}（策略页设置）。${_modeNote(context, pool)}'
-                : _modeNote(context, pool),
-            style: AppText.of(context).bodySmall(),
-          ),
-        ),
-        if (pool.selectorType == SelectorType.manual) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          // Same global switch as 代理池面板 / 规则编辑 / 设置测速区：
-          // one settings field, flipping here flips everywhere.
-          ManualFailoverSwitchRow(
-            subtitle: context.pick(
-              '全局开关：改动立即生效，影响所有手动模式的池。',
-              'Global switch: applies immediately to every manual-mode pool.',
-            ),
-            value: widget.controller.settings.manualFailoverEnabled,
-            onChanged: (bool v) => widget.controller.updateSettings(
-              (AppSettings s) => s.manualFailoverEnabled = v,
-            ),
-            event: engine.latestManualFailoverForPool(pool.id),
-          ),
-        ],
-      ],
-    );
-  }
-
-  /// Mode switch applies immediately and never forces a sweep:
-  /// recent results stand until the pool's own cycle (settings
-  /// interval, ledger due-check) or a manual 测速.
-  void _switchExitMode(
-    BuildContext context,
-    ExitPool pool,
-    SelectorType type,
-  ) {
-    if (pool.isChain || pool.selectorType == type) return;
-    final int boundRules = engine.profile.policies
-        .where((FlowPolicy p) => p.poolId == pool.id)
-        .length;
-    final List<ProxyNode> members = engine.poolMembers(pool);
-    if (type == SelectorType.manual) {
-      final CurrentExit current = engine.currentExitOf(pool);
-      if ((current.isDirect && pool.includeDirect) ||
-          (current.isReject && pool.includeReject)) {
-        final String memberId =
-            current.isDirect ? kDirectMemberId : kRejectMemberId;
-        engine.setPoolSelector(pool.id,
-            selectorType: SelectorType.manual, selectedNodeId: memberId);
-        showSkySnackBar(
-          context,
-          '池模式已切换为手动 · 固定${current.isDirect ? '直连 DIRECT' : '拦截 REJECT'}'
-          '（影响共用本池的 $boundRules 条规则）'
-          '${connected ? '，配置热重载中' : '，下次连接生效'}',
-        );
-        return;
-      }
-      final ProxyNode? node = _currentExitOf(pool, members).node ??
-          (members.isEmpty ? null : members.first);
-      if (node == null) {
-        showSkySnackBar(context, '该出口池暂无成员，先到「代理」页添加节点');
-        return;
-      }
-      _selectPoolNode(pool, node);
-      showSkySnackBar(
-        context,
-        '池模式已切换为手动 · 固定 ${node.name}'
-        '（影响共用本池的 $boundRules 条规则）'
-        '${connected ? '，配置热重载中' : '，下次连接生效'}',
-      );
-      return;
-    }
-    engine.setPoolSelector(pool.id, selectorType: type);
-    showSkySnackBar(
-      context,
-      type == SelectorType.auto
-          ? '池模式已恢复自动选择（影响共用本池的 $boundRules 条规则）${connected ? '，配置热重载中' : '，下次连接生效'}'
-          : '池模式已切换为智能选择（影响共用本池的 $boundRules 条规则）${connected ? '，配置热重载中' : '，下次连接生效'}',
+  /// Expanded 内容 for the home default exit: display only.
+  /// The pool mode / manual-failover switch are edited on
+  /// the pool card （策略 / 代理） — home does not duplicate
+  /// that edit entry; it keeps 换节点 + 测速 in the bottom
+  /// bar and states the mode caliber here (interval /
+  /// tolerance read back from settings, the one source).
+  Widget _exitModeNote(BuildContext context, ExitPool pool) {
+    final ManualFailoverEvent? failoverEvent =
+        pool.selectorType == SelectorType.manual
+            ? engine.latestManualFailoverForPool(pool.id)
+            : null;
+    final String note = pool.isChain
+        ? '代理链：按跳顺序拨号，最后一跳为出口，没有自动/智能/手动模式；'
+            '改跳请到「代理 → 分组 → 编辑代理链」。失效跳会让整条链不可用。'
+        : '${_modeNote(context, pool)}'
+            '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
+    return Container(
+      key: const ValueKey<String>('home-exit-mode-note'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+      ),
+      child: Text(note, style: AppText.of(context).bodySmall()),
     );
   }
 
@@ -4460,20 +4311,29 @@ class _DashboardPageState extends State<DashboardPage>
       return const SizedBox.shrink();
     }
     final bool onlyPinned = others.isEmpty && !_directRouteInUse;
-    final int dedicated =
-        others.where((ExitPool pool) => pool.isDedicatedPool).length;
-    final int shared = others.length - dedicated;
     final HomeCardCollapsedStyle collapsedStyle =
         widget.controller.homeCardCollapsedStyle(HomeCards.otherRoutes);
     final HomeCardExpandedStyle expandedStyle =
         widget.controller.homeCardExpandedStyle(HomeCards.otherRoutes);
+    // At most four facts, one per field, and 直连 is never
+    // silently dropped: 专属/共用 breakdown is per-pool
+    // badge detail in the expanded list, so the summary
+    // counts routes only — pools / pinned / direct.
+    final List<(String, String)> summaryFacts = <(String, String)>[
+      if (others.isNotEmpty) (context.pick('出口池', 'Pools'), '${others.length}'),
+      if (pinned.isNotEmpty)
+        (context.pick('规则指定', 'Pinned'), '${pinned.length}'),
+      if (_directRouteInUse)
+        (
+          context.pick('直连', 'Direct'),
+          context.pick('在用', 'In use'),
+        ),
+    ];
     final String summary = <String>[
       if (others.isNotEmpty) '${others.length} 个池',
-      if (dedicated > 0) '专属 $dedicated',
-      if (shared > 0) '共用 $shared',
       if (pinned.isNotEmpty) '规则指定 ${pinned.length}',
       if (_directRouteInUse) '直连',
-    ].take(4).join(' · ');
+    ].join(' · ');
     final ResolvedCardStyle cardStyle = context.resolvedCardStyle(
         scope: CardStyleScope.home,
         slotId: HomeCards.slotId(HomeCards.otherRoutes));
@@ -4496,15 +4356,7 @@ class _DashboardPageState extends State<DashboardPage>
             ? HomeCardSummaryTiles(
                 key:
                     const ValueKey<String>('home-other-routes-collapsed-tiles'),
-                items: <(String, String)>[
-                  (context.pick('出口池', 'Pools'), '${others.length}'),
-                  (context.pick('专属', 'Dedicated'), '$dedicated'),
-                  (context.pick('共用', 'Shared'), '$shared'),
-                  (
-                    context.pick('规则指定', 'Pinned'),
-                    '${pinned.length}',
-                  ),
-                ],
+                items: summaryFacts,
               )
             : Text(summary, style: AppText.of(context).bodySmall()),
         palette: _homeStyleButton(
@@ -5065,11 +4917,7 @@ class _DashboardPageState extends State<DashboardPage>
                 failoverEvent.describe(english: context.l10n.isEnglish),
                 style: AppText.of(context).caption(),
               )
-            : Text(
-                context.pick('暂无额外操作，编辑与测速在底部。',
-                    'No extra actions; edit and speed test are in the bottom bar.'),
-                style: AppText.of(context).caption(),
-              ),
+            : const SizedBox.shrink(),
       ),
     );
   }
@@ -5282,30 +5130,6 @@ class _DashboardPageState extends State<DashboardPage>
       ],
     );
   }
-
-  void _selectPoolNode(ExitPool pool, ProxyNode node) {
-    if (pool.id == _primaryPool?.id) {
-      for (final ExitNode exit in widget.exits) {
-        if (exit.id == node.id) {
-          widget.onExitSelected(exit);
-          return;
-        }
-      }
-    }
-    engine.setPoolSelector(
-      pool.id,
-      selectorType: SelectorType.manual,
-      selectedNodeId: node.id,
-    );
-  }
-
-  static String _selectorLabel(SelectorType type) => switch (type) {
-        SelectorType.manual => '手动',
-        SelectorType.auto => '自动',
-        SelectorType.smart => '智能',
-        SelectorType.failover => '故障转移',
-        SelectorType.loadBalance => '负载均衡',
-      };
 
   void _openProxy(BuildContext context) {
     if (widget.onOpenProxy != null) {

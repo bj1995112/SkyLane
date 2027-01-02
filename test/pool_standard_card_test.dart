@@ -120,11 +120,14 @@ void main() {
     expect(find.text('展开'), findsOneWidget);
     expect(find.text('共用 · 1条'), findsOneWidget);
     expect(find.text('自动'), findsOneWidget);
-    // Summary: 当前 / 成员 / 测速, each once; latency is not
-    // in the folded summary (expanded 信息 only).
+    // Summary: 当前 / 成员节点数 / 测速一头, one fact per
+    // field; 健康 / 下次 / latency are expanded-信息 detail,
+    // not packed into the folded summary.
     expect(find.textContaining('当前 日本 01'), findsOneWidget);
-    expect(find.textContaining('成员 2节点 · 健康 2'), findsOneWidget);
+    expect(find.textContaining('成员 2节点'), findsOneWidget);
+    expect(find.textContaining('健康'), findsNothing);
     expect(find.textContaining('测速 08:00 已测'), findsOneWidget);
+    expect(find.textContaining('下次'), findsNothing);
     expect(find.textContaining('当前延迟'), findsNothing);
     // Bottom bar: 编辑 left of 测速 left of 更多, same row,
     // 更多 at the bottom-right.

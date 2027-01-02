@@ -71,7 +71,11 @@ void main() {
       tester.getTopLeft(find.text('HK 01')).dy,
       lessThan(tester.getTopLeft(find.text('JP 01').last).dy),
     );
-    expect(find.text('全局收藏'), findsOneWidget);
+    // 收藏只由星标表示，不再叠收藏芯片重复状态。
+    expect(find.text('全局收藏'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('node-favorite-hk1')),
+        findsOneWidget);
+    expect(find.byIcon(Icons.star), findsOneWidget);
     expect(find.text('40 ms'), findsOneWidget);
     expect(find.text('120 ms'), findsOneWidget);
     expect(find.text('未测速'), findsOneWidget);

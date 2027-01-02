@@ -3380,11 +3380,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     label: '节点',
                     child: _countCapsule(source.nodeCount),
                   ),
+                // 一字段一事：摘要更新只说更新时间，到期
+                // 进展开信息单独说，不拼进更新字段。
                 if (shows(CardInfoField.updatedAt))
                   ProxySummaryField(
                     label: '更新',
-                    value: '${source.updatedLabel}'
-                        '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                    value: source.updatedLabel,
                   ),
               ],
         // Rail primary action, folded and expanded alike
@@ -3493,11 +3494,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   if (shows(CardInfoField.updatedAt))
                     Text(
                       context.pick(
-                        '更新 ${source.updatedLabel}'
-                            '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-                        'Updated ${source.updatedLabel}'
-                            '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                        '更新 ${source.updatedLabel}',
+                        'Updated ${source.updatedLabel}',
                       ),
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: AppType.bodyCompact),
+                    ),
+                  // 到期只在展开信息说一次（摘要不拼），
+                  // 与更新同属更新时间字段门控。
+                  if (shows(CardInfoField.updatedAt) &&
+                      source.expiresLabel.isNotEmpty)
+                    Text(
+                      source.expiresLabel,
                       style: AppText.of(context)
                           .bodySmall()
                           .copyWith(fontSize: AppType.bodyCompact),
@@ -4575,7 +4584,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // 就封顶，不靠模板截断（截断会静默丢字段）。
     final List<ProxySummaryField> summary = <ProxySummaryField>[
       ProxySummaryField(label: '当前', value: current),
-      ProxySummaryField(label: '成员', value: fields.metaLine),
+      ProxySummaryField(label: '成员', value: poolMemberSummaryValue(fields.metaLine)),
       if (!isPool && hasLatency)
         ProxySummaryField(
           label: '延迟',
@@ -4590,7 +4599,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ProxySummaryField(
         label: '测速',
-        value: fields.timingLine.isEmpty ? '未测速' : fields.timingLine,
+        value: fields.timingLine.isEmpty ? '未测速' : poolTimingSummaryHead(fields.timingLine),
       ),
     ];
     assert(summary.length <= ProxyCardStandard.maxSummaryFields);
@@ -4652,8 +4661,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         summaryFieldKeyPrefix: 'proxy-summary-single-${policy.id}',
         attributeRow: AttributeBadgeRow(badges: fields.badges),
         summaryFields: _exitSummaryFields(fields, isPool: false),
+        // 名实：单一卡测速测的是全部候选节点（选节点要
+        // 全部延迟），文案写清，不冒充只测本节点。
         primaryAction: ProxyCardPrimaryAction(
-          label: _speedTesting ? '测速中' : '测速',
+          label: _speedTesting ? '测速中' : '测速全部节点',
           icon: Icons.bolt_outlined,
           enabled: !_speedTesting,
           busy: _speedTesting,
@@ -4662,12 +4673,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             scopeLabel: '全部节点',
           ),
         ),
-        // 属性（单一/手动）在标题下属性行，摘要说当前/
-        // 成员/延迟且展开保留，信息段只留测速/详情。
-        info: PoolCardAttributeBadges(
-          fields: fields,
-          showTiming: false,
-        ),
+        // 属性（单一/手动）在标题下属性行；展开时摘要
+        // 字段（当前/成员/延迟/测速）由标准卡移进信息
+        // 段顶部，信息段本身无额外事实，不再放兜底句。
+        info: const SizedBox.shrink(),
         content: PoolExpansionPanel(
           embeddedInStandardCard: true,
           key: ValueKey<String>('pool-panel-$keyId'),
@@ -4908,14 +4917,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       ),
             ),
         ],
-        // 属性（兜底/专属·共用/模式）在标题下属性行，
-        // 摘要说当前/成员/测速且展开保留，信息段只留
-        // 当前延迟/详情，状态只说一次。
-        info: PoolCardAttributeBadges(
-          fields: fields,
-          showTiming: false,
-          showLatency: true,
-        ),
+        // 属性（兜底/专属·共用/模式）在标题下属性行；
+        // 展开时摘要字段（当前/成员/测速）由标准卡移进
+        // 信息段顶部，信息段只补当前延迟/详情，状态只
+        // 说一次。无延迟无详情时不放兜底句占位。
+        info: (fields.latencyText.trim().isNotEmpty &&
+                    fields.latencyText.trim() != '无' &&
+                    fields.latencyText.trim() != '—') ||
+                fields.detailLine.isNotEmpty
+            ? PoolCardAttributeBadges(
+                fields: fields,
+                showTiming: false,
+                showLatency: true,
+              )
+            : const SizedBox.shrink(),
         content: PoolExpansionPanel(
           embeddedInStandardCard: true,
           key: ValueKey<String>('pool-panel-${group.id}'),
@@ -4946,11 +4961,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
         ),
         actions: (pool == null && !hasKindActions)
-            ? Text(
-                context.pick('暂无额外操作，编辑与测速在内容段。',
-                    'No extra actions; edit and speed test live in Content.'),
-                style: AppText.of(context).caption(),
-              )
+            ? const SizedBox.shrink()
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -5600,8 +5611,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  // 展开隐藏卡头摘要：节点/筛选/排序/当前
+                  // 四字段移进信息段说一次，不与卡头重复。
+                  Wrap(
+                    spacing: AppSpacing.md,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: proxySummaryFieldWidgets(
+                      context,
+                      summaryFields,
+                      keyPrefix: 'proxy-section-allNodes-summary',
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
                   // 筛选/排序在功能区主操作（抽屉含显示范围 /
-                  // 排序，当前值在上方摘要字段），这里只留搜索。
+                  // 排序，当前值在上方信息字段），这里只留搜索。
                   TextField(
                     controller: _queryController,
                     onChanged: (String value) => setState(() {

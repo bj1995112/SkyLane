@@ -543,16 +543,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
           w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+          (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
       await tester.ensureVisible(ruleActions.last);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(ruleActions.last);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
-      await tester.tap(find.text('编辑规则').last);
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('规则详情'), findsOneWidget);
       await tester.ensureVisible(find.text('链式代理（多跳）'));
@@ -736,11 +732,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.ensureVisible(find.text('选共用出口'));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.descendant(
-        of: find.ancestor(
-            of: find.text('选共用出口'), matching: find.byType(Column)),
-        matching: find.byType(DropdownButtonFormField<String>),
-      ).first);
+      await tester.tap(find
+          .descendant(
+            of: find.ancestor(
+                of: find.text('选共用出口'), matching: find.byType(Column)),
+            matching: find.byType(DropdownButtonFormField<String>),
+          )
+          .first);
       await tester.pump(const Duration(milliseconds: 500));
       // Pick the front pool itself as the shared exit: collision
       // is retained with a notice, never auto-reselected.

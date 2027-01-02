@@ -70,7 +70,14 @@ void main() {
           ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
           ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
         ],
-        policies: const <FlowPolicy>[],
+        policies: <FlowPolicy>[
+          FlowPolicy(
+            id: 'pol-direct',
+            name: '直连规则',
+            flowClass: FlowClass(id: 'cls-direct', name: '直连'),
+            action: const FlowAction.direct(),
+          ),
+        ],
       ),
     );
     // Seed engine nodes last (controller writes sync from the
@@ -105,7 +112,9 @@ void main() {
     // 默认折叠：只留展开行（标题+池数+展开），池卡不显示。
     expect(controller.homeOtherRoutesCollapsed, isTrue);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('2 个池 · 共用 2'), findsOneWidget);
+    // 摘要只数路线（池/规则指定/直连），直连不被截掉；
+    // 专属/共用是展开后各池徽标明细。
+    expect(find.text('2 个池 · 直连'), findsOneWidget);
     expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')),
         findsOneWidget);
     expect(
@@ -123,7 +132,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(controller.homeOtherRoutesCollapsed, isFalse);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('2 个池 · 共用 2'), findsNothing);
+    expect(find.text('2 个池 · 直连'), findsNothing);
     expect(find.descendant(of: find.byKey(toggle), matching: find.text('收起')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
@@ -190,7 +199,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.text('1 个池 · 共用 1'), findsNothing);
+    expect(find.text('1 个池'), findsNothing);
     expect(
         find.descendant(
             of: find.byKey(const ValueKey<String>('home-other-routes-fold')),

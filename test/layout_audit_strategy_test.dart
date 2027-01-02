@@ -85,23 +85,24 @@ void main() {
     // Four CJK glyphs at body size need well over the ~32px the
     // old row (badge + two 48px arrow buttons) left for it.
     expect(tester.getSize(title).width, greaterThan(56));
-    // The expanded card's operation segment is only the
-    // written 「更多」 button (no separate 编辑条件 /
-    // 编辑规则 button, no ⋯ icon); 编辑规则 lives in its
-    // menu. The button is slot-height, centred in its
-    // bottom-bar cell.
+    // 编辑规则 is the rule card's only operation: bottom
+    // primary action, no 「更多」 menu hiding one item, no
+    // separate 编辑条件 entry, no ⋯ icon. Slot-height.
     await tester.ensureVisible(title);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(title);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('编辑条件'), findsNothing);
-    expect(find.text('编辑规则'), findsNothing);
+    expect(find.text('编辑规则'), findsWidgets);
     final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
         w.key is ValueKey<String> &&
-        (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-        !(w.key! as ValueKey<String>).value.startsWith('policy-actions-row-'));
+        (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
     expect(ruleActions, findsWidgets);
-    expect(find.text('更多'), findsWidgets);
+    // 规则卡无更多；页面上唯一的更多是场景卡的次要菜单
+    // （有真次要操作，保留）。
+    expect(find.text('更多'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('strategy-scene-menu')),
+        findsOneWidget);
     expect(find.byIcon(Icons.more_horiz), findsNothing);
     expect(tester.getSize(ruleActions.first).height, 32);
     await tester.ensureVisible(ruleActions.first);
@@ -109,7 +110,7 @@ void main() {
     await tester.tap(ruleActions.first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));
-    expect(find.text('编辑规则'), findsOneWidget);
+    expect(find.text('规则详情'), findsOneWidget);
   });
 
   testWidgets('rule table at 320px + 2x text does not overflow',

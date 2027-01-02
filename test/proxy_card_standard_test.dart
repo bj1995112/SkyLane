@@ -41,6 +41,7 @@ Future<void> _pump(WidgetTester tester) async {
     formatLabel: 'Clash YAML',
     containsStrategy: true,
     fetchViaProxy: true,
+    expiresAt: DateTime(2027, 2, 1),
   );
   app.state.nodeLatencies['n1'] =
       NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 1));
@@ -232,6 +233,15 @@ void main() {
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('2 节点'), findsOneWidget);
+    // 到期不拼进摘要更新字段，折叠时不出现，进展开才说。
+    expect(find.textContaining('到期'), findsNothing);
+    expect(
+        find.descendant(
+          of: find.byKey(
+              const ValueKey<String>('proxy-summary-subscription-sub1-更新')),
+          matching: find.textContaining('到期'),
+        ),
+        findsNothing);
     // 标题行只留调色板+展开：同行、调色板在左。
     final Finder paletteBtn = find.byKey(
         const ValueKey<String>('card-style-entry-proxy.subscription.sub1'));
@@ -313,6 +323,12 @@ void main() {
         lessThan(tester.getCenter(updateBtn).dy),
         reason: 'switch layer above the bottom bar');
     expect(find.textContaining('无流量配额信息'), findsOneWidget);
+    // 展开：到期在信息段单独说一次；含策略/格式只在
+    // 属性行，不在信息段重复。
+    expect(_summaryFieldCount('proxy-summary-subscription-sub1'), 0);
+    expect(find.text('2027-02-01 到期'), findsOneWidget);
+    expect(find.text('含策略'), findsOneWidget);
+    expect(find.text('Clash YAML'), findsOneWidget);
     expect(moreBtn, findsOneWidget);
     expect(tester.getCenter(moreBtn).dx, closeTo(moreX, 0.5));
     expect(
@@ -340,7 +356,7 @@ void main() {
         findsOneWidget);
     expect(find.text('自动'), findsWidgets);
     // 当前只说一次：字段名已是当前，值不再带本池当前前缀；
-    // 成员只说成员/健康，不打包规则生成与测速时间。
+    // 成员只说节点数，健康进展开，不打包规则生成与测速时间。
     expect(find.textContaining('当前 香港 01'), findsOneWidget);
     expect(find.textContaining('本池当前'), findsNothing);
     final Finder memberField =
@@ -348,7 +364,7 @@ void main() {
     expect(memberField, findsOneWidget);
     expect(
         find.descendant(of: memberField, matching: find.textContaining('健康')),
-        findsOneWidget);
+        findsNothing); // 健康明细进展开，摘要一字段一事实
     expect(
         find.descendant(of: memberField, matching: find.textContaining('测速')),
         findsNothing);
@@ -369,6 +385,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main');
+    // 展开隐藏卡头摘要：当前/成员/测速移进信息段顶部
+    // 说一次，不在卡头与信息段重复。
+    expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 0);
+    expect(_summaryFieldCount('proxy-section-pool-pool-main-summary'), 3);
+    expect(find.textContaining('当前 香港 01'), findsOneWidget);
     // 展开后测速主操作仍在卡底操作条。
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
@@ -395,10 +416,10 @@ void main() {
     // 节点卡同套模板：标准 NodePickerRow，星标在底部条。
     expect(find.byType(NodePickerRow), findsNWidgets(2));
     expect(find.text('香港 01'), findsWidgets);
-    // 展开时摘要四字段 + 筛选主操作在卡头底部条（全部节点
-    // 区三段是 sliver 在卡头下面），信息段只留搜索，
-    // 不重复筛选胶囊。
-    expect(_summaryFieldCount('proxy-summary-allNodes'), 4);
+    // 展开隐藏卡头摘要：节点/筛选/排序/当前四字段移进
+    // 信息段说一次，筛选主操作仍在卡头底部条。
+    expect(_summaryFieldCount('proxy-summary-allNodes'), 0);
+    expect(_summaryFieldCount('proxy-section-allNodes-summary'), 4);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
     expect(find.text('筛选'), findsOneWidget);

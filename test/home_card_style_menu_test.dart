@@ -309,7 +309,7 @@ void main() {
       expect(controller.homeNetworkCollapsed, isTrue);
       expect(find.byKey(const ValueKey<String>('home-network-collapsed-tiles')),
           findsOneWidget);
-      expect(find.text('所选出口'), findsOneWidget);
+      expect(find.text('所选池'), findsOneWidget);
 
       // Back to 状态主行 (default E) renders and persists.
       await openMenu(tester, HomeCards.connection);

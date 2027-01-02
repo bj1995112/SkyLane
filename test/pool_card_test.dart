@@ -423,6 +423,20 @@ void main() {
     expect(fields.currentLabel, '本池当前 日本01');
     expect(fields.metaLine, '45节点 · 健康 40 · 已排除 1');
     expect(fields.timingLine, '02:18 已测 · 下次 02:33');
+    // Folded summary: one fact per field — 成员节点数 /
+    // 测速一头；健康/已排除/下次 are expanded detail.
+    expect(poolMemberSummaryValue(fields.metaLine), '45节点');
+    expect(
+        poolMemberDetailSegments(fields.metaLine), <String>['健康 40', '已排除 1']);
+    expect(poolTimingSummaryHead(fields.timingLine), '02:18 已测');
+    expect(poolTimingDetailSegments(fields.timingLine), <String>['下次 02:33']);
+    expect(poolTimingSummaryHead('手动固定 · 故障才换'), '手动固定');
+    expect(poolTimingDetailSegments('手动固定 · 故障才换'), <String>['故障才换']);
+    expect(poolTimingSummaryHead('按跳顺序拨号 · 不定期测速'), '不定期测速');
+    expect(poolTimingSummaryHead('08:00 已测 · 测速中'), '测速中');
+    expect(poolTimingDetailSegments('08:00 已测 · 测速中'), <String>['08:00 已测']);
+    expect(poolTimingSummaryHead('规则已关闭 · 不测速'), '不测速');
+    expect(poolTimingSummaryHead(''), '未测速');
 
     // An empty stored pool name never leaves a nameless card.
     final PoolCardFields unnamed = PoolCardFields.forPool(
@@ -453,7 +467,7 @@ void main() {
     expect(single.extraBadge, '单一');
     expect(single.badges.map((CardBadge b) => b.label), <String>['单一', '手动']);
     expect(single.currentLabel, '规则「流媒体」固定');
-    expect(single.metaLine, '单一节点 · 不建池');
+    expect(single.metaLine, '1节点 · 不建池');
     expect(single.timingLine, '手动固定 · 不定期测速');
   });
 
@@ -487,9 +501,10 @@ void main() {
     expect(fields.metaLine, '45节点 · 健康 0');
     expect(fields.detailLine, '预计 · 延迟最低 · 还没有测速结果');
 
-    // Expanded 信息： badges + timing + detail, each once;
-    // with showTiming off (summary already carries timing
-    // as its fourth field) the timing note disappears.
+    // Expanded 信息： member detail + timing remainder +
+    // detail, each once. The summary head （连接后首次测速，
+    // the whole timing line here) is not repeated either
+    // way; 健康 rides 信息， not the 成员 summary field.
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light(),
       home: Scaffold(
@@ -502,6 +517,7 @@ void main() {
       ),
     ));
     expect(find.text('测速 连接后首次测速'), findsOneWidget);
+    expect(find.text('健康 0'), findsNWidgets(2));
     expect(find.text('预计 · 延迟最低 · 还没有测速结果'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });

@@ -530,8 +530,10 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 400));
+      // 首页只展示不重复编辑：故障转移开关不在首页出口卡，
+      // 改模式去策略/代理池卡；故障说明仍展示。
       expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
-          findsOneWidget);
+          findsNothing);
       expect(
           find.textContaining('因故障已切换：原香港 01超时→现日本 01，仍为手动'), findsOneWidget);
       expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);

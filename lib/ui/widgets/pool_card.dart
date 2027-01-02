@@ -66,15 +66,72 @@ class AttributeBadgeRow extends StatelessWidget {
   }
 }
 
+/// Segments of a `·`-joined detail line, trimmed, empties
+/// dropped. Summary fields take exactly one segment (one
+/// fact per field); the rest are expanded-信息 detail.
+List<String> poolDetailSegments(String line) => <String>[
+      for (final String part in line.split(' · '))
+        if (part.trim().isNotEmpty) part.trim(),
+    ];
+
+/// Folded 成员 value: the member count only (`45节点`).
+/// 健康 / 已排除 are separate facts and live in expanded
+/// 信息 ([poolMemberDetailSegments]), never packed into
+/// the summary field behind a `·`.
+String poolMemberSummaryValue(String metaLine) {
+  final List<String> segments = poolDetailSegments(metaLine);
+  return segments.isEmpty ? '—' : segments.first;
+}
+
+/// Expanded-信息 member detail: every meta segment after
+/// the count （健康 N / 已排除 N / 不建池）, one per line.
+List<String> poolMemberDetailSegments(String metaLine) =>
+    poolDetailSegments(metaLine).skip(1).toList();
+
+/// Folded 测速 value: one head fact only — the probe moment
+/// (`08:00 已测`), 测速中， or the standing state （等待首次
+/// 测速 / 手动固定 / 不定期测速 / 不测速）. 下次 / 全部失败 /
+/// 故障才换 and any switch note the caller prepended are
+/// separate facts for expanded 信息
+/// ([poolTimingDetailSegments]); the summary never joins
+/// them behind a `·`.
+String poolTimingSummaryHead(String timingLine) {
+  final List<String> segments = poolDetailSegments(timingLine);
+  if (segments.isEmpty) return '未测速';
+  bool has(String needle) => segments.any((String s) => s.contains(needle));
+  String pick(bool Function(String) test) =>
+      segments.firstWhere(test, orElse: () => segments.first);
+  if (has('测速中')) return pick((String s) => s.contains('测速中'));
+  if (has('已测')) return pick((String s) => s.contains('已测'));
+  if (has('不定期测速')) return pick((String s) => s.contains('不定期测速'));
+  if (has('首次测速')) return pick((String s) => s.contains('首次测速'));
+  if (has('手动固定')) return pick((String s) => s.contains('手动固定'));
+  if (has('不测速')) return pick((String s) => s.contains('不测速'));
+  if (has('not probed')) return pick((String s) => s.contains('not probed'));
+  return segments.first;
+}
+
+/// Expanded-信息 timing detail: every timing segment except
+/// the summary head （下次 HH:MM / 全部失败 / 故障才换 /
+/// 切换时刻…), in original order, one per line.
+List<String> poolTimingDetailSegments(String timingLine) {
+  final List<String> segments = poolDetailSegments(timingLine);
+  if (segments.length < 2) return const <String>[];
+  final String head = poolTimingSummaryHead(timingLine);
+  final List<String> rest = <String>[...segments]..remove(head);
+  return rest;
+}
+
 /// Expanded 信息 notes for a pool/single card under the
 /// standard template: the attribute badges （兜底 / 专属·
-/// 共用 / 模式 / 单一） now live on the template's
-/// attribute row under the title (folded and expanded),
-/// and the summary states 当前 / 成员 / 延迟（或测速）,
-/// so 信息 carries only what neither repeats — the probe
-/// timing and the detail line （规则生成来源 / 当前依据 /
-/// guidance). An honest empty line replaces a silently
-/// blank section.
+/// 共用 / 模式 / 单一） live on the template's attribute
+/// row under the title (folded and expanded), and the
+/// summary states 当前 / 成员节点数 / 测速一头 (one fact
+/// per field), so 信息 carries the full detail neither
+/// repeats — 健康 / 已排除， the timing remainder （下次 /
+/// 全部失败 / 故障才换）, the current latency and the
+/// detail line （规则生成来源 / 当前依据 / guidance).
+/// An honest empty line replaces a silently blank section.
 class PoolCardAttributeBadges extends StatelessWidget {
   const PoolCardAttributeBadges({
     super.key,
@@ -85,9 +142,11 @@ class PoolCardAttributeBadges extends StatelessWidget {
 
   final PoolCardFields fields;
 
-  /// False when the folded summary already carries the
-  /// timing as a field (no latency to show), so expanded
-  /// 信息 does not say it a second time.
+  /// True when no summary above carries the timing head, so
+  /// 信息 states the whole timing line. False when the
+  /// summary already carries the head: 信息 then states
+  /// only the remainder （下次 / 全部失败…), never the head
+  /// a second time.
   final bool showTiming;
 
   /// True on pool cards: the folded summary carries
@@ -99,18 +158,18 @@ class PoolCardAttributeBadges extends StatelessWidget {
   Widget build(BuildContext context) {
     final String latency = fields.latencyText.trim();
     final List<String> notes = <String>[
-      if (showTiming && fields.timingLine.isNotEmpty) '测速 ${fields.timingLine}',
+      ...poolMemberDetailSegments(fields.metaLine),
+      if (showTiming && fields.timingLine.isNotEmpty)
+        '测速 ${fields.timingLine}'
+      else
+        for (final String segment
+            in poolTimingDetailSegments(fields.timingLine))
+          '测速 $segment',
       if (showLatency && latency.isNotEmpty && latency != '无' && latency != '—')
         '当前延迟 $latency',
       if (fields.detailLine.isNotEmpty) fields.detailLine,
     ];
-    if (notes.isEmpty) {
-      return Text(
-        context.pick('无额外信息，属性见标题下属性行，当前节点见上方摘要。',
-            'No extra info; attributes are under the title, current node in the summary above.'),
-        style: AppText.of(context).caption(),
-      );
-    }
+    if (notes.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -475,7 +534,7 @@ class PoolCardFields {
   /// Fields for a rule's single pinned node （代理 → 出口
   /// 单一筛选）: same slots as a pool card — node name as the
   /// title, 手动 + 单一 badges, the owning rule on the
-  /// current line, 单一节点 · 不建池 meta, 手动固定测速口径。
+  /// current line, 1节点 · 不建池 meta, 手动固定测速口径。
   factory PoolCardFields.forSingle(
     BuildContext context, {
     required String nodeName,
@@ -492,12 +551,18 @@ class PoolCardFields {
       modeLabel: '手动',
       modeColor: AppColors.neutral,
       extraBadge: '单一',
-      badges: const <CardBadge>[
-        CardBadge('单一', AppColors.catAmber),
-        CardBadge('手动', AppColors.neutral),
+      badges: <CardBadge>[
+        const CardBadge('单一', AppColors.catAmber),
+        const CardBadge('手动', AppColors.neutral),
+        // 规则已关闭 is an attribute: badge row, stated
+        // once — not packed into the 当前 summary field.
+        if (!policyEnabled)
+          CardBadge(context.pick('规则已关闭', 'Rule off'), context.palette.warning),
       ],
-      currentLabel: '规则「$policyName」固定${policyEnabled ? '' : ' · 规则已关闭'}',
-      metaLine: '单一节点 · 不建池',
+      currentLabel: '规则「$policyName」固定',
+      // Summary 成员 says the count only (1节点; 单一 is
+      // already the badge); 不建池 is expanded detail.
+      metaLine: '1节点 · 不建池',
       timingLine: '手动固定 · 不定期测速',
       regionCode: regionCode,
       latencyText: latencyText,
@@ -543,12 +608,14 @@ Widget poolCardLeading(PoolCardFields fields) {
   );
 }
 
-/// Folded summary for a pool / single card: at most four real
-/// fields, status stated once. 类型（专属/共用/单一）与模式
-/// 在标题下属性行，摘要说当前 / 成员 / 测速（常显，不被延迟
-/// 顶掉）；池的当前延迟移展开信息，单一卡摘要带延迟四字段。
-/// The 当前 label already names the field, so the value drops
-/// its 本池当前 prefix (and the flag the region badge shows).
+/// Folded summary for a pool / single card: at most four
+/// fields, one fact per field, status stated once.
+/// 类型（专属/共用/单一）与模式在标题下属性行不重复，摘要
+/// 说当前 / 成员节点数 / 测速一头（常显，不被延迟顶掉）；
+/// 健康 / 已排除 / 下次等明细全量进展开信息，池的当前延迟
+/// 也在展开信息，单一卡摘要带延迟四字段。The 当前 label
+/// already names the field, so the value drops its 本池当前
+/// prefix (and the flag the region badge shows).
 List<ProxySummaryField> poolSummaryFields(
   BuildContext context,
   PoolCardFields fields, {
@@ -568,7 +635,8 @@ List<ProxySummaryField> poolSummaryFields(
       latency.isNotEmpty && latency != '无' && latency != '—';
   return <ProxySummaryField>[
     ProxySummaryField(label: '当前', value: current),
-    ProxySummaryField(label: '成员', value: fields.metaLine),
+    ProxySummaryField(
+        label: '成员', value: poolMemberSummaryValue(fields.metaLine)),
     if (!isPool && hasLatency)
       ProxySummaryField(
         label: '延迟',
@@ -583,7 +651,7 @@ List<ProxySummaryField> poolSummaryFields(
       ),
     ProxySummaryField(
       label: '测速',
-      value: fields.timingLine.isEmpty ? '未测速' : fields.timingLine,
+      value: poolTimingSummaryHead(fields.timingLine),
     ),
   ];
 }
@@ -626,7 +694,7 @@ class PoolBottomAction extends StatelessWidget {
 /// 策略出口池 / 代理出口）: [ProxyStandardCard] fed from the
 /// unified [PoolCardFields] — pool name as title, 调色板 +
 /// 展开文字 on the title row, attribute badges under the
-/// title, 当前 / 成员 / 测速 summary (status once), expanded
+/// title, 当前 / 成员节点数 / 测速一头 summary (one fact per field), expanded
 /// 信息 / 内容 / 操作 sections, then the bottom action bar
 /// allocated right-to-left with 「更多」 at the bottom-right.
 /// Same slot id as the proxy page (`proxy.pool.<id>` /
@@ -717,8 +785,9 @@ class PoolStandardCard extends StatelessWidget {
       headerExtra: moreAction,
       mainSwitch: mainSwitch,
       switches: switches,
-      // 属性在标题下属性行，摘要说当前/成员/测速且展开保留，
-      // 信息段只留当前延迟/详情，状态只说一次。
+      // 属性在标题下属性行，摘要说当前/成员节点数/测速一头
+      // 且展开保留，信息段补健康/排除/下次/当前延迟/详情，
+      // 状态只说一次。
       info: PoolCardAttributeBadges(
         fields: fields,
         showTiming: false,

@@ -168,7 +168,7 @@ void main() {
     expect(s.connectionOrbColor, 0xFF5B4BDB);
     expect(s.connectionOrbSpeedPercent, 100);
     expect(s.connectionOrbParticles, isTrue);
-    // 首页样式回推荐：流量五格、连接状态主行、其余单行摘要、展开标准。
+    // 首页样式回推荐：流量四格、连接状态主行、其余单行摘要、展开标准。
     expect(controller.homeTrafficCollapsedStyle,
         HomeTrafficCollapsedStyle.fiveTiles);
     expect(controller.homeCardCollapsedStyle(HomeCards.connection),

@@ -618,6 +618,53 @@ void main() {
     });
   });
 
+  group('detailed info rows left-aligned', () {
+    testWidgets(
+        'label column fixed width, value follows left-aligned '
+        'and wraps, never right-wall', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        SizedBox(
+          width: 360,
+          child: CardInfoView(
+            style: _style(),
+            items: const <CardInfoItem>[
+              CardInfoItem(
+                  field: CardInfoField.route,
+                  label: '匹配',
+                  value: '后缀 a.example.com、b.example.com、c.example.com、'
+                      'd.example.com、e.example.com'),
+              CardInfoItem(
+                  field: CardInfoField.node, label: '当前延迟', value: '42 ms'),
+              CardInfoItem(
+                  field: CardInfoField.protocol, label: '出口', value: '专属池'),
+            ],
+          ),
+        ),
+        size: const Size(390, 844),
+      );
+      // 标签左对齐同一列：短标签与长标签左缘一致。
+      final double labelX = tester.getTopLeft(find.text('匹配')).dx;
+      expect(tester.getTopLeft(find.text('当前延迟')).dx, closeTo(labelX, 0.5));
+      expect(tester.getTopLeft(find.text('出口')).dx, closeTo(labelX, 0.5));
+      // 值紧跟定宽标签列：每行值左缘一致，且紧贴最长标签
+      // 右缘（小间距），不贴右墙。
+      final double valueX = tester.getTopLeft(find.text('42 ms')).dx;
+      expect(tester.getTopLeft(find.text('专属池')).dx, closeTo(valueX, 0.5));
+      expect(valueX - tester.getTopRight(find.text('当前延迟')).dx,
+          inInclusiveRange(4, 16));
+      expect(valueX, lessThan(120),
+          reason: 'value follows the label, not the right wall');
+      // 长值在值列内换行：左缘与其它值一致、高于一行。
+      final Finder longValue = find.textContaining('a.example.com');
+      expect(tester.getTopLeft(longValue).dx, closeTo(valueX, 0.5));
+      expect(tester.getSize(longValue).height, greaterThan(30));
+      final Text longText = tester.widget<Text>(longValue);
+      expect(longText.textAlign, TextAlign.start);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('phone width', () {
     testWidgets('every appearance and the picker fit 390dp',
         (WidgetTester tester) async {

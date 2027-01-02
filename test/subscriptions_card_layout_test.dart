@@ -159,10 +159,8 @@ void main() {
     expect(find.text('自动'), findsWidgets);
     // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
     expect(find.textContaining('3节点'), findsOneWidget);
-    // Excluded count rides the summary 成员 field, stated
-    // once per card (template cards are taller, so the
-    // second group may not be built yet in the lazy list).
-    expect(find.textContaining('已排除 1'), findsWidgets);
+    // 已排除是明细，进展开信息；折叠摘要成员只说节点数。
+    expect(find.textContaining('已排除 1'), findsNothing);
     expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
     // Pool summary is 当前/成员/测速； current latency
     // lives in expanded 信息， not the folded summary.

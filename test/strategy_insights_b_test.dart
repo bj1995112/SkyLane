@@ -78,17 +78,13 @@ void main() {
     // scroll it fully into view before tapping (same pattern as
     // policy_editor_test / front_proxy_test).
     final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+        w.key is ValueKey<String> &&
+        (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
     await tester.ensureVisible(ruleActions.last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(ruleActions.last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));
-    await tester.tap(find.text('编辑规则').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     await tester.ensureVisible(find.text('删除这条策略'));
     await tester.tap(find.text('删除这条策略'));
@@ -128,24 +124,19 @@ void main() {
     await tester
         .ensureVisible(find.text(engine.profile.policies.first.name).last);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester
-        .tap(find.text(engine.profile.policies.first.name).last);
+    await tester.tap(find.text(engine.profile.policies.first.name).last);
     await tester.pump(const Duration(milliseconds: 400));
     // Expanded card can land with the button at/below the fold;
     // scroll it fully into view before tapping (same pattern as
     // policy_editor_test / front_proxy_test).
     final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+        w.key is ValueKey<String> &&
+        (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
     await tester.ensureVisible(ruleActions.last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(ruleActions.last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));
-    await tester.tap(find.text('编辑规则').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     // First text field in the sheet is the policy name.
     await tester.enterText(find.byType(TextField).last, '改过的名字');
@@ -223,7 +214,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
-    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
         .evaluate()
         .isNotEmpty) {
       await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));
@@ -309,7 +301,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     // 现在卡默认折叠：展开看完整内容（外部跳转已展开时不误折）。
-    if (find.byKey(const ValueKey<String>('insights-now-summary'))
+    if (find
+        .byKey(const ValueKey<String>('insights-now-summary'))
         .evaluate()
         .isNotEmpty) {
       await tester.tap(find.byKey(const ValueKey<String>('insights-now-fold')));

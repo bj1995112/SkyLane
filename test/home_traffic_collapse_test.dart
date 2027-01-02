@@ -1,5 +1,5 @@
 // 首页「流量与会话」卡折叠：默认收起，用户展开后记住，右上角
-// 样式菜单归类四种折叠样式（五格小卡 / 速率主视觉 /
+// 样式菜单归类四种折叠样式（四格小卡 / 速率主视觉 /
 // 深色迷你河流 / 双圆环），切换即预览并经 StoredState 持久
 // 记住。菜单为首页每卡统一组件（折叠样式/展开样式/主题），
 // 折叠数据与展开同源真实值，入口保留。
@@ -58,7 +58,7 @@ void main() {
       expect(back.homeTrafficCollapsed, isTrue, reason: style.name);
       expect(back.homeTrafficCollapsedStyle, style, reason: style.name);
     }
-    // Garbage reads back as default collapsed + five tiles.
+    // Garbage reads back as default collapsed + four tiles.
     final StoredState garbage = StoredState.fromJson(<String, dynamic>{
       'homeTrafficCollapsed': 'yes',
       'homeTrafficCollapsedStyle': 'nope',
@@ -187,7 +187,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('折叠样式'), findsOneWidget);
       for (final String option in <String>[
-        '五格小卡',
+        '四格小卡',
         '速率主视觉',
         '深色迷你河流',
         '双圆环',
@@ -225,14 +225,14 @@ void main() {
       }
     });
 
-    testWidgets('默认收起五格，展开全貌并记住，菜单切换四样式', (WidgetTester tester) async {
+    testWidgets('默认收起四格，展开全貌并记住，菜单切换四样式', (WidgetTester tester) async {
       feedConnectedData();
       await pumpCard(tester);
       expect(tester.takeException(), isNull);
 
-      // 默认收起五格；展开后全貌原样。
+      // 默认收起四格；展开后全貌原样。
       expect(controller.homeTrafficCollapsed, isTrue);
-      expect(find.byKey(const ValueKey<String>('traffic-collapsed-five-tiles')),
+      expect(find.byKey(const ValueKey<String>('traffic-collapsed-four-tiles')),
           findsOneWidget);
       await tester.tap(
           find.byKey(const ValueKey<String>('home-traffic-collapse-toggle')));
@@ -251,24 +251,30 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-stat-session')),
           findsOneWidget);
+      // 明细全量在展开：本次 ↓↑ 与活跃 TCP/UDP 真渲染。
+      expect(find.text('↓ 48.0 MB · ↑ 6.0 MB'), findsOneWidget);
+      expect(find.text('TCP 4 · UDP 3'), findsOneWidget);
 
-      // 标题旁开关收起：默认五格小卡，真实数据，全貌收起。
+      // 标题旁开关收起：默认四格小卡，真实数据，全貌收起。
       await tester.tap(
           find.byKey(const ValueKey<String>('home-traffic-collapse-toggle')));
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
       expect(controller.homeTrafficCollapsed, isTrue);
       expect(find.text('展开'), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('traffic-collapsed-five-tiles')),
+      expect(find.byKey(const ValueKey<String>('traffic-collapsed-four-tiles')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-packet-river-panel')),
           findsNothing);
       expect(find.byKey(const ValueKey<String>('traffic-live-flow-card')),
           findsNothing);
-      expect(find.text('1.43 MB/s'), findsOneWidget);
-      expect(find.text('0.18 MB/s'), findsOneWidget);
+      // Four facts only: 速率（↓↑合并一格）/ 本次 / 今日 /
+      // 活跃；TCP/UDP 与 ↓↑明细不在折叠格内。
+      expect(find.text('速率'), findsOneWidget);
+      expect(find.text('↓ 1.43 MB/s'), findsOneWidget);
+      expect(find.text('↑ 0.18 MB/s'), findsOneWidget);
       expect(find.text('54.0 MB'), findsOneWidget);
-      expect(find.text('TCP 4 · UDP 3'), findsOneWidget);
+      expect(find.text('TCP 4 · UDP 3'), findsNothing);
 
       // 右上角菜单切速率主视觉：即折叠预览并记住。
       await pickStyle(tester, '速率主视觉');
@@ -347,7 +353,7 @@ void main() {
       );
       const Map<HomeTrafficCollapsedStyle, String> keys =
           <HomeTrafficCollapsedStyle, String>{
-        HomeTrafficCollapsedStyle.fiveTiles: 'traffic-collapsed-five-tiles',
+        HomeTrafficCollapsedStyle.fiveTiles: 'traffic-collapsed-four-tiles',
         HomeTrafficCollapsedStyle.rateHero: 'traffic-collapsed-rate-hero',
         HomeTrafficCollapsedStyle.miniRiver: 'traffic-collapsed-mini-river',
         HomeTrafficCollapsedStyle.dualRings: 'traffic-collapsed-dual-rings',
@@ -386,10 +392,11 @@ void main() {
     testWidgets('未连接折叠不编造数据', (WidgetTester tester) async {
       controller.setHomeTrafficCollapsed(true);
       await pumpCard(tester);
-      expect(find.byKey(const ValueKey<String>('traffic-collapsed-five-tiles')),
+      expect(find.byKey(const ValueKey<String>('traffic-collapsed-four-tiles')),
           findsOneWidget);
-      expect(find.text('未连接'), findsWidgets);
-      expect(find.text('0 B/s'), findsNWidgets(2));
+      expect(find.textContaining('未连接'), findsWidgets);
+      expect(find.text('↓ 0 B/s'), findsOneWidget);
+      expect(find.text('↑ 0 B/s'), findsOneWidget);
       expect(find.text('—'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await finish(tester);

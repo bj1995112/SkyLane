@@ -365,11 +365,15 @@ class ProxyStandardCardHeader extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      summary: proxySummaryFieldWidgets(
-        context,
-        summaryFields,
-        keyPrefix: summaryFieldKeyPrefix,
-      ),
+      // 展开隐藏摘要（同 ProxyStandardCard）；调用方的
+      // 信息段接过这些字段，不重复也不丢失。
+      summary: expanded
+          ? const <Widget>[]
+          : proxySummaryFieldWidgets(
+              context,
+              summaryFields,
+              keyPrefix: summaryFieldKeyPrefix,
+            ),
       palette: trailing,
       expanded: expanded,
       onExpansionChanged: (_) => onToggle(),
@@ -537,11 +541,19 @@ class ProxyCardSections extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        ProxyCardSection(section: 0, keyPrefix: keyPrefix, child: info),
-        const SizedBox(height: ProxyCardStandard.sectionGap),
-        ProxyCardSection(section: 1, keyPrefix: keyPrefix, child: content),
-        const SizedBox(height: ProxyCardStandard.sectionGap),
-        ProxyCardSection(section: 2, keyPrefix: keyPrefix, child: actions),
+        for (final (int, Widget) section in <(int, Widget)>[
+          (0, info),
+          (1, content),
+          (2, actions),
+        ])
+          if (section.$2 is! SizedBox) ...<Widget>[
+            if (section.$1 > 0 &&
+                <Widget>[info, content].take(section.$1).any(
+                    (Widget w) => w is! SizedBox))
+              const SizedBox(height: ProxyCardStandard.sectionGap),
+            ProxyCardSection(
+                section: section.$1, keyPrefix: keyPrefix, child: section.$2),
+          ],
       ],
     );
   }
@@ -549,8 +561,12 @@ class ProxyCardSections extends StatelessWidget {
 
 /// One standard proxy card: appearance shell + the one
 /// [SkyCardTemplate]. Left: [leading] identity, full
-/// [title], at most four [summaryFields]; palette entry
-/// for [slotId] + fold capsule on the title row. Below
+/// [title], at most four [summaryFields] folded; palette
+/// entry for [slotId] + fold capsule on the title row.
+/// Expanded, the summary hides and its fields move to the
+/// top of 信息 instead of being said twice (callers whose
+/// 信息 already carries them pass an empty summary when
+/// expanded, like the subscription card). Below
 /// the expanded 信息 / 内容 / 操作 sections (full width,
 /// never repeating the primary action or the 「更多」 entry)
 /// sits the switch layer when the card has a switch:
@@ -669,11 +685,15 @@ class ProxyStandardCard extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      summary: proxySummaryFieldWidgets(
-        context,
-        summaryFields,
-        keyPrefix: summaryFieldKeyPrefix,
-      ),
+      // 展开隐藏摘要：字段移进信息段顶部（见 child），
+      // 不在卡头与信息段各说一遍。
+      summary: expanded
+          ? const <Widget>[]
+          : proxySummaryFieldWidgets(
+              context,
+              summaryFields,
+              keyPrefix: summaryFieldKeyPrefix,
+            ),
       // No provider (isolated tests): no palette entry, and
       // the slot occupies nothing.
       palette: hasProvider
@@ -699,7 +719,30 @@ class ProxyStandardCard extends StatelessWidget {
       moreAction: headerExtra,
       gap: gap ?? style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: ProxyCardSections(
-        info: info,
+        // Expanded 信息 takes over the folded summary fields
+        // (same widgets, info key prefix) so hiding the head
+        // summary never loses a fact; [info] keeps only what
+        // the summary did not say （当前延迟 / 详情…).
+        info: expanded && summaryFields.isNotEmpty
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Wrap(
+                    spacing: AppSpacing.md,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: proxySummaryFieldWidgets(
+                      context,
+                      summaryFields,
+                      keyPrefix: '$sectionKeyPrefix-summary',
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  info,
+                ],
+              )
+            : info,
         content: content,
         actions: actions,
         keyPrefix: sectionKeyPrefix,

@@ -114,6 +114,8 @@ void main() {
     final List<SkyCard> cards =
         tester.widgetList<SkyCard>(find.byType(SkyCard)).toList();
     expect(cards, hasLength(2));
+    // 节点行高度随内容，与代理标准卡一致忽略固定高度。
+    expect(cards.every((SkyCard c) => c.ignoreFixedHeight), isTrue);
     expect(
       cards.every(
           (SkyCard c) => c.style.appearance == CardAppearance.deepSeaNight),
@@ -680,5 +682,126 @@ void main() {
     expect(controller.settings.cardPresetLibrary.presets, hasLength(1));
     await tester.pump(const Duration(seconds: 7));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('左右间距滑杆第一屏常显，不用先点以模板为起点', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: CardStylePicker(
+            config: CardStyleConfig.factory,
+            initiallyExpanded: true,
+            onConfigChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // 未点「以模板为起点」、未展开任何分组，滑杆与间距
+    // 预览条已在，且滑杆在自定义编辑入口上方（第一屏）。
+    final Finder slider = find.byKey(const ValueKey<String>('card-rail-gap'));
+    expect(slider, findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('card-rail-gap-preview')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('card-rail-gap-reset')),
+        findsOneWidget);
+    expect(
+      tester.getTopLeft(slider).dy,
+      lessThan(tester
+          .getTopLeft(find.byKey(const ValueKey<String>('card-start-custom')))
+          .dy),
+    );
+    expect(tester.getRect(slider).bottom, lessThanOrEqualTo(1200));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('自适应高度只在全局/规则层显示，代理/订阅层不放死设置', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<void> pumpPicker({
+      CardStyleScope scope = CardStyleScope.global,
+      String? slotId,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: CardStylePicker(
+              // Fresh state per layer: initialScope only
+              // applies on first build.
+              key: ValueKey<String>('${scope.name}-$slotId'),
+              config: CardStyleConfig.factory,
+              initiallyExpanded: true,
+              initialScope: scope,
+              slotId: slotId,
+              slotLabel: slotId,
+              onConfigChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    final Finder adaptive =
+        find.byKey(const ValueKey<String>('card-adaptive-height'));
+    // 全局/规则能改到规则卡固定高度：显示。
+    await pumpPicker();
+    expect(adaptive, findsOneWidget);
+    await pumpPicker(scope: CardStyleScope.rules);
+    expect(adaptive, findsOneWidget);
+    // 代理/订阅真卡忽略固定高度：不显示，给说明去向。
+    await pumpPicker(scope: CardStyleScope.proxy);
+    expect(adaptive, findsNothing);
+    expect(find.textContaining('固定高度只对规则卡生效'), findsOneWidget);
+    await pumpPicker(scope: CardStyleScope.subscription);
+    expect(adaptive, findsNothing);
+    // 单卡槽位（池/节点）同样不显示。
+    await pumpPicker(scope: CardStyleScope.proxy, slotId: 'proxy.pool.p1');
+    expect(adaptive, findsNothing);
+    await pumpPicker(scope: CardStyleScope.proxy, slotId: 'node.n1');
+    expect(adaptive, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('预览与真卡一致：池预览忽略固定高，规则预览定高', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: CardStylePicker(
+            config: const CardStyleConfig(
+              global: CardStylePatch(
+                custom: CardCustomStyle(
+                  adaptiveHeight: false,
+                  fixedHeight: 140,
+                ),
+              ),
+            ),
+            initiallyExpanded: true,
+            onConfigChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    SkyCard preview() => tester.widget<SkyCard>(
+        find.byKey(const ValueKey<String>('card-style-preview')));
+    // 全局默认预览池卡：真池卡忽略固定高，预览也忽略。
+    expect(preview().ignoreFixedHeight, isTrue);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('card-preview-kind-rule')));
+    await tester.pump();
+    // 规则真卡定高，预览才定高。
+    expect(preview().ignoreFixedHeight, isFalse);
+    expect(tester.takeException(), isNull);
   });
 }

@@ -128,16 +128,12 @@ Future<void> _openRule(WidgetTester tester, String name) async {
   await tester.enterText(find.byType(TextField).first, name);
   await tester.pump(const Duration(milliseconds: 300));
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
-          w.key is ValueKey<String> &&
-          (w.key! as ValueKey<String>).value.startsWith('policy-actions-') &&
-          !(w.key! as ValueKey<String>)
-              .value
-              .startsWith('policy-actions-row-'));
+      w.key is ValueKey<String> &&
+      (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
   if (ruleActions.evaluate().isEmpty) {
     await _tapVisible(tester, find.text(name).last);
   }
   await _tapVisible(tester, ruleActions.last);
-  await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
 
