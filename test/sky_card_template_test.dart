@@ -1,18 +1,23 @@
 // SkyCardTemplate 流式卡唯一规则 (2027-01-02):
 // 先排右侧开关（调色板/展开右上锚点、第一行
 // 等高，其余开关从展开正下方右列向下，默认序
-// 主开关→收藏→拖拽→状态→其余开关→附加→
-// 主操作→移出→更多），再排左侧文字（标题→
+// 主开关→收藏→拖拽→状态→其余开关→主操作→
+// 附加→移出；调色板/展开/历史/更多是锚点、
+// 不在序列内），再排左侧文字（标题→
 // 属性→滚动屏/摘要→展开内容，左到右排到距
 // 开关一个中文字符换行，开关不随文字变动；
 // 属性与标题文字左对齐、满排换行仍左对齐）。
-// 文字结束后剩余开关续排靠右、满排下一行，
-// 超宽占整行且后续窄开关回右列，不收进更多；
-// 只有 hiddenControls 主动取消才进「更多」单，
-// 更多汉字最后最右下。按钮只保留文字（编辑
-// 纯文字参与流式），调色板/展开/收藏/拖拽
-// 图标保留。展开折叠同一套规则。历史左下
-// 锚点与续排避让。滚动屏/摘要防御四事实、
+// 文字结束后剩余开关下方从右往左续排（序列
+// 第一个先占最右、依次往左），满排下一行继续
+// 右往左；超宽（宽过卡内宽减一字再减至少一字
+// 文字）不进右列、改续排先占最右，后续窄开关
+// 回右列，不收进更多；只有 hiddenControls
+// 主动取消才进「更多」单。历史与更多同在最后
+// 一行、中间不放开关（续排在它们上方排完），
+// 历史左下、更多汉字最右下。按钮只保留文字
+// （编辑纯文字参与流式），调色板/展开/收藏/
+// 拖拽图标保留。展开折叠同一套规则。滚动屏/
+// 摘要防御四事实、
 // 状态只说一次不变。旧 railGap/gap 已废弃，
 // 一字距按当前文字字号算。
 import 'package:flutter/material.dart';
@@ -169,26 +174,30 @@ void main() {
           lessThanOrEqualTo(_dx(tester, 'status') - 13 + 0.5));
       expect(find.textContaining('香港 01'), findsOneWidget);
       expect(find.textContaining('45节点'), findsOneWidget);
-      // 文字结束后剩余开关续排：主操作→移出→更多
-      // 整行靠右，更多最右下；历史左下同行避开。
+      // 文字结束后剩余开关从右往左续排：主操作先
+      // 占最右、移出在其左；历史/更多最后一行在
+      // 续排下方，中间不放开关，历史左、更多右。
       expect(_dy(tester, 'primary'),
           greaterThan(tester.getBottomLeft(_screen).dy));
-      expect(_centerY(tester, 'primary'), _centerY(tester, 'more'));
-      expect(_gapBetween(tester, 'primary', 'remove'),
+      expect(_centerY(tester, 'primary'), _centerY(tester, 'remove'));
+      expect(_right(tester, 'primary'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'remove', 'primary'),
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
-      expect(_gapBetween(tester, 'remove', 'more'),
-          closeTo(SkyCardTemplate.controlSpacing, 0.5));
-      expect(_right(tester, 'more'), closeTo(400, 0.5));
-      // 续排行底边即卡底（主操作最高），更多最右。
       expect(
-          tester
+          _dy(tester, 'more'),
+          greaterThan(tester
               .getBottomLeft(find.byKey(const ValueKey<String>('primary')))
-              .dy,
-          tester.getSize(find.byType(SkyCardTemplate)).height);
+              .dy));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
       expect(_dx(tester, 'sky-card-history'), 0);
       expect(_centerY(tester, 'sky-card-history'), _centerY(tester, 'more'));
+      // 历史行底边即卡底，更多最右下。
       expect(
-          _right(tester, 'sky-card-history'), lessThan(_dx(tester, 'primary')));
+          tester
+              .getBottomLeft(
+                  find.byKey(const ValueKey<String>('sky-card-history')))
+              .dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
       expect(_bar, findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -345,23 +354,30 @@ void main() {
         ),
         width: 360,
       );
-      // 文字短，全部续排：首行与历史共享（历史占左、
-      // 开关行靠右避开），满排下一行继续靠右。
+      // 文字短，全部续排且从右往左：首行主开关先
+      // 占最右，收藏/拖拽/状态/主操作依次往左，
+      // 满排后移出下一行继续占最右；历史/更多
+      // 最后一行在续排下方，中间不放开关。
+      expect(_right(tester, 'main-switch'), closeTo(360, 0.5));
+      expect(_dx(tester, 'primary'), lessThan(_dx(tester, 'status')));
+      expect(_dx(tester, 'status'), lessThan(_dx(tester, 'drag')));
+      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'fav')));
+      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'main-switch')));
+      expect(_centerY(tester, 'primary'), _centerY(tester, 'main-switch'));
+      expect(_gapBetween(tester, 'fav', 'main-switch'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_dy(tester, 'remove'), greaterThan(_dy(tester, 'main-switch')));
+      expect(_right(tester, 'remove'), closeTo(360, 0.5));
       expect(_dx(tester, 'sky-card-history'), 0);
-      expect(_centerY(tester, 'sky-card-history'),
-          _centerY(tester, 'main-switch'));
-      expect(_right(tester, 'sky-card-history'),
-          lessThan(_dx(tester, 'main-switch')));
-      expect(_dx(tester, 'main-switch'), lessThan(_dx(tester, 'fav')));
-      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'drag')));
-      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'status')));
-      expect(_right(tester, 'status'), closeTo(360, 0.5));
-      expect(_dy(tester, 'primary'), greaterThan(_dy(tester, 'main-switch')));
-      expect(_dx(tester, 'primary'), lessThan(_dx(tester, 'remove')));
-      expect(_dx(tester, 'remove'), lessThan(_dx(tester, 'more')));
+      expect(
+          _dy(tester, 'sky-card-history'), greaterThan(_dy(tester, 'remove')));
+      expect(_centerY(tester, 'sky-card-history'), _centerY(tester, 'more'));
       expect(_right(tester, 'more'), closeTo(360, 0.5));
       expect(
-          tester.getBottomLeft(find.byKey(const ValueKey<String>('more'))).dy,
+          tester
+              .getBottomLeft(
+                  find.byKey(const ValueKey<String>('sky-card-history')))
+              .dy,
           tester.getSize(find.byType(SkyCardTemplate)).height);
       // 装不下不进「更多」：全部开关都在卡上。
       for (final String key in <String>[
@@ -396,9 +412,11 @@ void main() {
           palette: _box('palette', 24, 24),
           expanded: false,
           onExpansionChanged: (_) {},
-          // 主操作 260 > 可用宽一半，超宽占整行；
-          // 其后的移出是窄开关，仍回右列不 latch。
-          primaryAction: _box('primary', 260, 20),
+          // 主操作 380 宽过卡内宽 400 减一字距再减
+          // 至少一字宽文字（定版第 8 节），不进右列、
+          // 改续排先占最右；其后的移出是窄开关，
+          // 仍回右列不 latch。
+          primaryAction: _box('primary', 380, 20),
           removeAction: _box('remove', 60, 20),
           moreAction: _box('more', 40, 20),
         ),
@@ -406,14 +424,21 @@ void main() {
       expect(_right(tester, 'remove'), closeTo(400, 0.5));
       expect(_dy(tester, 'remove'),
           tester.getBottomLeft(_capsule).dy + SkyCardTemplate.layerRowGap);
-      expect(_w(tester, 'primary'), 260);
+      expect(_w(tester, 'primary'), 380);
       expect(_right(tester, 'primary'), closeTo(400, 0.5));
       expect(_dy(tester, 'primary'),
           greaterThan(tester.getBottomLeft(_screen).dy));
-      // 更多是窄开关且文字够高，留在右列（序列最后、
-      // 右列最下），不陪超宽开关下沉续排。
-      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'remove')));
+      // 更多是右下锚点、不在开关序列内：最后一行
+      // 在超宽续排下方最右，卡底即更多底边。
+      expect(
+          _dy(tester, 'more'),
+          greaterThan(tester
+              .getBottomLeft(find.byKey(const ValueKey<String>('primary')))
+              .dy));
       expect(_right(tester, 'more'), closeTo(400, 0.5));
+      expect(
+          tester.getBottomLeft(find.byKey(const ValueKey<String>('more'))).dy,
+          tester.getSize(find.byType(SkyCardTemplate)).height);
       expect(tester.takeException(), isNull);
     });
 
@@ -508,13 +533,17 @@ void main() {
       expect(find.text('编辑'), findsOneWidget);
       expect(find.text('测速'), findsOneWidget);
       expect(find.text('移除'), findsOneWidget);
-      // 右列顺序：主开关→收藏→拖拽→测速→编辑→移除→更多，
-      // 编辑不沉底、不藏更多，文字避开拖拽一字距。
+      // 右列顺序：主开关→收藏→拖拽→编辑（主操作）
+      // →测速（附加）→移除，更多锚点最后一行最
+      // 右下；编辑不沉底、不藏更多，文字避开拖拽
+      // 一字距。
       expect(_dy(tester, 'main-switch'), lessThan(_dy(tester, 'fav')));
       expect(_dy(tester, 'fav'), lessThan(_dy(tester, 'drag')));
-      expect(_dy(tester, 'drag'), lessThan(_dy(tester, 'speed')));
-      expect(_dy(tester, 'speed'), lessThan(_dy(tester, 'edit')));
-      expect(_dy(tester, 'edit'), lessThan(_dy(tester, 'remove')));
+      expect(_dy(tester, 'drag'), lessThan(_dy(tester, 'edit')));
+      expect(_dy(tester, 'edit'), lessThan(_dy(tester, 'speed')));
+      expect(_dy(tester, 'speed'), lessThan(_dy(tester, 'remove')));
+      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'remove')));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
       expect(tester.getTopRight(_screen).dx,
           lessThanOrEqualTo(_dx(tester, 'drag') - 13 + 0.5));
       await tester.tap(find.byKey(const ValueKey<String>('edit')));
@@ -544,16 +573,21 @@ void main() {
           moreAction: _box('more', 40, 20),
         ),
       );
-      // 文字结束后主开关/收藏/拖拽/编辑/更多同一续排
-      // 行靠右，拖拽图标保留、编辑纯文字，更多最右下。
+      // 文字结束后剩余开关从右往左续排：主开关先
+      // 占最右，收藏/拖拽/编辑依次往左同一行；
+      // 拖拽图标保留、编辑纯文字，更多锚点在
+      // 续排下方最后一行最右下。
       expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
       expect(find.byIcon(Icons.edit_outlined), findsNothing);
       expect(find.text('编辑'), findsOneWidget);
       expect(_centerY(tester, 'drag'), _centerY(tester, 'edit'));
-      expect(_dx(tester, 'main-switch'), lessThan(_dx(tester, 'fav')));
-      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'drag')));
-      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'edit')));
-      expect(_dx(tester, 'edit'), lessThan(_dx(tester, 'more')));
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      expect(_dx(tester, 'edit'), lessThan(_dx(tester, 'drag')));
+      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'fav')));
+      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'main-switch')));
+      expect(_gapBetween(tester, 'edit', 'drag'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'edit')));
       expect(_right(tester, 'more'), closeTo(400, 0.5));
       expect(tester.takeException(), isNull);
     });
@@ -799,13 +833,17 @@ void main() {
           mainSwitch: _box('main-switch', 44, 20),
         ),
       );
-      // 主开关→收藏续排靠右，收藏最右，无更多。
+      // 主开关→收藏从右往左续排：主开关先占最右、
+      // 收藏在其左，无更多。
       expect(find.byKey(const ValueKey<String>('fav')), findsOneWidget);
-      expect(_dx(tester, 'main-switch'), lessThan(_dx(tester, 'fav')));
-      expect(_right(tester, 'fav'), closeTo(400, 0.5));
+      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'main-switch')));
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
+      expect(_gapBetween(tester, 'fav', 'main-switch'),
+          closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(find.text('更多'), findsNothing);
 
-      // 一个开关 + 次要操作（moreAction）：更多最后最右。
+      // 一个开关 + 次要操作（moreAction）：开关续排
+      // 占最右，更多锚点在其下方最后一行最右下。
       await _pump(
         tester,
         SkyCardTemplate(
@@ -814,9 +852,9 @@ void main() {
           moreAction: _box('more', 40, 20),
         ),
       );
+      expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
       expect(_right(tester, 'more'), closeTo(400, 0.5));
-      expect(_gapBetween(tester, 'main-switch', 'more'),
-          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'main-switch')));
     });
 
     testWidgets(
@@ -840,14 +878,21 @@ void main() {
         ),
         width: 220,
       );
-      // 220 宽满排换行：主开关/收藏/拖拽一行，
-      // 状态/主操作/移出下一行；不自备「更多」，
+      // 220 宽从右往左满排换行：首行主开关先占
+      // 最右、收藏/拖拽依次往左，下一行状态先占
+      // 最右、主操作/移出依次往左；不自备「更多」，
       // 收藏在卡上直接可点。
       expect(find.byKey(const ValueKey<String>('sky-card-more-button')),
           findsNothing);
       expect(find.text('更多'), findsNothing);
+      expect(_right(tester, 'main-switch'), closeTo(220, 0.5));
+      expect(_dx(tester, 'drag'), lessThan(_dx(tester, 'fav')));
+      expect(_dx(tester, 'fav'), lessThan(_dx(tester, 'main-switch')));
       expect(_dy(tester, 'status'), greaterThan(_dy(tester, 'main-switch')));
-      expect(_right(tester, 'remove'), closeTo(220, 0.5));
+      expect(_right(tester, 'status'), closeTo(220, 0.5));
+      expect(_dx(tester, 'remove'), lessThan(_dx(tester, 'primary')));
+      expect(_dx(tester, 'primary'), lessThan(_dx(tester, 'status')));
+      expect(_centerY(tester, 'remove'), _centerY(tester, 'status'));
       await tester.tap(find.byKey(const ValueKey<String>('fav')));
       await tester.pump();
       expect(favTaps, 1);
@@ -925,7 +970,7 @@ void main() {
       expect(find.text('更多'), findsNothing);
     });
 
-    testWidgets('controlOrder: first entry closest to more',
+    testWidgets('controlOrder: first entry first in sequence',
         (WidgetTester tester) async {
       await _pump(
         tester,
@@ -938,15 +983,18 @@ void main() {
           moreAction: _box('more', 40, 20),
         ),
       );
-      // 序列 主开关→主操作→收藏→更多：favorite 最
-      // 靠近更多，其次 primary，未列出的 mainSwitch
-      // 按默认序在最前。
-      expect(_gapBetween(tester, 'fav', 'more'),
-          closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      // 定序表第一项排序列最前：favorite→primary，
+      // 未列出的 mainSwitch 按默认序跟在后面。文字
+      // 短全部续排、从右往左：favorite 先占最右，
+      // primary/mainSwitch 依次往左；更多锚点在
+      // 续排下方最后一行最右下。
+      expect(_right(tester, 'fav'), closeTo(400, 0.5));
       expect(_gapBetween(tester, 'primary', 'fav'),
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
       expect(_gapBetween(tester, 'main-switch', 'primary'),
           closeTo(SkyCardTemplate.controlSpacing, 0.5));
+      expect(_dy(tester, 'more'), greaterThan(_dy(tester, 'fav')));
+      expect(_right(tester, 'more'), closeTo(400, 0.5));
     });
   });
 

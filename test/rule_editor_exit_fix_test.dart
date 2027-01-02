@@ -149,7 +149,15 @@ Future<void> _openRule(WidgetTester tester, String name) async {
 }
 
 Future<void> _openPanel(WidgetTester tester) async {
-  if (find.text('编辑').evaluate().isNotEmpty) return;
+  // 流式卡定版后规则卡的「编辑」常驻右侧列，编辑器
+  // 抽屉打开时也能找到，不能再拿它当面板已开的
+  // 标志；面板开没开看面板自己的启用策略开关。
+  if (find
+      .byKey(const ValueKey<String>('pool-panel-policies-enabled'))
+      .evaluate()
+      .isNotEmpty) {
+    return;
+  }
   final Finder label = find.text('改池模式 / 选节点');
   await _tapVisible(
     tester,
@@ -158,7 +166,8 @@ Future<void> _openPanel(WidgetTester tester) async {
       matching: find.byType(Switch),
     ),
   );
-  expect(find.text('编辑'), findsWidgets);
+  expect(find.byKey(const ValueKey<String>('pool-panel-policies-enabled')),
+      findsOneWidget);
 }
 
 Future<void> _saveRule(WidgetTester tester) async {

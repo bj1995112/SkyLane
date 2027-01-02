@@ -218,11 +218,12 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('按钮只展示文字：编辑器无图标按钮，预览调色板/展开是文字', (WidgetTester tester) async {
+  testWidgets('按钮只展示文字：编辑器无图标按钮，调色板/展开为图标锚点', (WidgetTester tester) async {
     await _pumpPicker(tester, onChanged: (_) {});
     expect(find.byType(IconButton), findsNothing);
-    // 预览真实卡的调色板按钮是文字，不是图标。
-    expect(find.text('调色板'), findsOneWidget);
+    // 定版：展开/收起与主题保留图标，其余按钮只文字；
+    // 编辑器预览不渲染调色板文字按钮。
+    expect(find.text('调色板'), findsNothing);
     await _openGroup(tester, 'scroll');
     await _openGroup(tester, 'scrollScreen');
     await _openGroup(tester, 'scrollControls');

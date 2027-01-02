@@ -191,11 +191,10 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // Standard template (F): 切换场景 stays in the bottom
-    // action bar when expanded (one button, same key), below
-    // the full-width expanded content that holds the QUIC
-    // status row; the scene menu shares the bar's other
-    // equal-width cell.
+    // 流式卡定版（旧 F 底部一排作废）：先排右侧开关
+    // 再排左侧文字——主操作「切换场景」在右侧列
+    // （展开锚点下方、展开内容 QUIC 行上方），
+    // 「更多」是右下锚点在最后一行最右。
     final Finder expandedSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
@@ -206,11 +205,13 @@ void main() {
     expect(quicStatus, findsOneWidget);
     expect(sceneMenu, findsOneWidget);
     expect(tester.getCenter(expandedSwitch).dy,
-        greaterThan(tester.getCenter(quicStatus).dy));
+        lessThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getCenter(expandedSwitch).dx,
+        greaterThan(tester.getSize(find.byType(StrategyPage)).width / 2));
     expect(tester.getCenter(sceneMenu).dy,
-        closeTo(tester.getCenter(expandedSwitch).dy, 0.5));
-    expect(tester.getCenter(sceneMenu).dx,
-        greaterThan(tester.getCenter(expandedSwitch).dx));
+        greaterThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getRect(sceneMenu).right,
+        greaterThanOrEqualTo(tester.getRect(expandedSwitch).right - 0.5));
     await tester.ensureVisible(expandedSwitch);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(expandedSwitch);
