@@ -3014,11 +3014,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  ResolvedCardStyle? _cardStyle(CardStyleScope scope, String slotId) =>
-      context.hasCardStyleProvider
-          ? context.resolvedCardStyle(scope: scope, slotId: slotId)
-          : null;
-
   /// Centred empty state: icon disc, title, explanation and a
   /// black capsule action button.
   Widget _emptyState({
