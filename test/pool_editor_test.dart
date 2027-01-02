@@ -83,7 +83,9 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.pump(const Duration(seconds: 5));
   await tester.pumpAndSettle();
   for (int i = 0; i < 12 && finder.evaluate().isEmpty; i++) {
-    await tester.drag(_key('node-template-list'), const Offset(0, -400));
+    // 从可见区域拖（滚动卡行变高后列表中心可能
+    // 落在视口外，drag finder 会打空）。
+    await tester.dragFrom(const Offset(195, 520), const Offset(0, -400));
     await tester.pumpAndSettle();
   }
   await tester.ensureVisible(finder);
@@ -163,6 +165,11 @@ void main() {
     await _tapVisible(tester, _key('node-template-chip-group-subscription'));
     await _collapseFilter(tester);
     expect(find.text('订阅A'), findsOneWidget);
+    // 订阅B 组头在折叠下方，滚到可见再断言。
+    for (int i = 0; i < 12 && find.text('订阅B').evaluate().isEmpty; i++) {
+      await tester.dragFrom(const Offset(195, 520), const Offset(0, -400));
+      await tester.pumpAndSettle();
+    }
     expect(find.text('订阅B'), findsOneWidget);
     await _save(tester);
     expect(result()!.pool!.nodeIds.toSet(), <String>{'jp1', 'jp2'});

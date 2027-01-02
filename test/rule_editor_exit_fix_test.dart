@@ -120,8 +120,6 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
-
-
 /// Remove a member through 编辑出口池: uncheck it in the
 /// editor and save back to the rule draft.
 Future<void> _uncheckViaEditor(WidgetTester tester, String nodeId) async {
@@ -149,7 +147,14 @@ Future<void> _openRule(WidgetTester tester, String name) async {
 }
 
 Future<void> _openPanel(WidgetTester tester) async {
-  if (find.text('编辑').evaluate().isNotEmpty) return;
+  // 流式卡折叠时右侧开关列也常显「编辑」，不能拿它判断
+  // 面板开没开；以面板内的启用策略开关为准。
+  if (find
+      .byKey(const ValueKey<String>('pool-panel-policies-enabled'))
+      .evaluate()
+      .isNotEmpty) {
+    return;
+  }
   final Finder label = find.text('改池模式 / 选节点');
   await _tapVisible(
     tester,
@@ -158,7 +163,8 @@ Future<void> _openPanel(WidgetTester tester) async {
       matching: find.byType(Switch),
     ),
   );
-  expect(find.text('编辑'), findsWidgets);
+  expect(find.byKey(const ValueKey<String>('pool-panel-policies-enabled')),
+      findsOneWidget);
 }
 
 Future<void> _saveRule(WidgetTester tester) async {
@@ -199,8 +205,7 @@ void main() {
     expect(find.textContaining('共用池 · 2条规则在用'), findsOneWidget);
     await _openPanel(tester);
     expect(find.text('JP 02'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
-        findsOneWidget);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsOneWidget);
     final Finder panelSwitch =
         find.byKey(const ValueKey<String>('pool-panel-policies-enabled'));
     await Scrollable.ensureVisible(tester.element(panelSwitch), alignment: 0.5);
@@ -244,8 +249,7 @@ void main() {
 
     await _openRule(tester, '规则A');
     expect(find.text('JP 02'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
-        findsOneWidget);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsOneWidget);
     await _saveRule(tester);
 
     final FlowPolicy saved = _policy(engine, 'rule-a');

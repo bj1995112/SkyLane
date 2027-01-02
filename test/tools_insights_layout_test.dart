@@ -278,8 +278,9 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Default collapsed: title left, palette + fold capsule
-    // right, four real summary fields, body hidden.
+    // Default collapsed: title left, palette + fold anchor
+    // right, scroll screen with four real fields (folded
+    // shows the set 2 lines, rest rotate in), body hidden.
     expect(controller.insightsNowCollapsed, isTrue);
     expect(find.byKey(const ValueKey<String>('insights-now-card')),
         findsOneWidget);
@@ -290,9 +291,16 @@ void main() {
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('insights-now-summary')),
         findsWidgets);
-    expect(find.text('目的地 1'), findsOneWidget);
-    expect(find.text('按应用 1'), findsOneWidget);
-    expect(find.text('活跃连接 1'), findsOneWidget);
+    // 滚动屏行是「标签  值」富文本（双空格）：折叠先露
+    // 状态/目的地两行，按应用/活跃连接轮换进来。
+    expect(find.textContaining('目的地  1'), findsOneWidget);
+    expect(find.textContaining('按应用  1'), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.textContaining('按应用  1'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.textContaining('活跃连接  1'), findsOneWidget);
     expect(find.text('api.example.com'), findsNothing);
     expect(find.textContaining('搜索域名'), findsNothing);
 

@@ -136,7 +136,7 @@ void main() {
   });
 
   testWidgets(
-      'home other routes: proxy pool card, auto shows 下次 full-width, manual never',
+      'home other routes: proxy pool card, scroll queue rotates to 测速/下次, manual never',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -263,58 +263,72 @@ void main() {
 
     // The rule cloned its own dedicated pool; the original
     // auto pool is stock residue: 未被使用 badge once, 测速
-    // field only 不测速 (status stated once), and the
-    // dedicated clone carries the 已测 head in its summary;
-    // 下次/健康 are expanded-信息 detail, not summary facts.
-    final Finder autoDetail =
-        inRow('exit-route-pool-pool-auto', find.textContaining('测速 不测速'));
-    expect(autoDetail, findsOneWidget);
+    // line only 不测速 (status stated once).
+    // 滚动队列：当前→成员→健康→测速→最近变化，折叠先露
+    // 当前/成员，健康/测速/下次轮换后才露。
+    expect(
+      inRow('exit-route-pool-pool-auto',
+          find.textContaining('成员  2节点', findRichText: true)),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-auto',
+          find.textContaining('健康', findRichText: true)),
+      findsNothing,
+    );
     expect(
       inRow('exit-route-pool-pool-auto', find.text('未被使用')),
       findsOneWidget,
     );
-    expect(
-      inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('下次 ')),
-      findsNothing,
-    );
-    expect(
-      inRow('exit-route-pool-pool-rule-rule-auto', find.textContaining('已测')),
-      findsOneWidget,
-    );
-    expect(
-      inRow('exit-route-pool-pool-auto', find.textContaining('成员 2节点')),
-      findsOneWidget,
-    );
-    expect(
-      inRow('exit-route-pool-pool-auto', find.textContaining('健康')),
-      findsNothing,
-    );
     // 当前延迟 is expanded-信息 only (proxy caliber), never
-    // in the folded summary.
+    // in the folded scroll queue.
     expect(
       inRow('exit-route-pool-pool-auto', find.textContaining('当前延迟')),
       findsNothing,
     );
-    // No line cap: the summary wraps at full card width
-    // instead of truncating the timing field.
-    expect(tester.widget<Text>(autoDetail).maxLines, isNull);
+    // 两轮轮换（停留 3s + 过渡）后露健康/测速两行；
+    // 克隆池测速行带完整 timing（已测 + 下次）。
+    for (int i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    final Finder autoDetail = inRow('exit-route-pool-pool-auto',
+        find.textContaining('测速  不测速', findRichText: true));
+    expect(autoDetail, findsOneWidget);
     expect(
-        tester.widget<Text>(autoDetail).overflow, isNot(TextOverflow.ellipsis));
+      inRow('exit-route-pool-pool-auto',
+          find.textContaining('健康', findRichText: true)),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-rule-rule-auto',
+          find.textContaining('已测', findRichText: true)),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-rule-rule-auto',
+          find.textContaining('下次 ', findRichText: true)),
+      findsOneWidget,
+    );
+    // 滚动屏每行单行省略，行高固定、滚动不改变卡高。
+    expect(tester.widget<RichText>(autoDetail).maxLines, 1);
+    expect(tester.widget<RichText>(autoDetail).overflow, TextOverflow.ellipsis);
 
-    // Manual other-route card: no 下次 anywhere in the card.
+    // Manual other-route card: 同为未使用残留，测速行
+    // 只说不测速，no 下次 anywhere in the card.
     expect(
-      inRow('exit-route-pool-pool-manual', find.textContaining('下次')),
+      inRow('exit-route-pool-pool-manual',
+          find.textContaining('下次', findRichText: true)),
       findsNothing,
     );
-    // 手动 badge + 测速 field; the 手动固定 basis detail is
-    // expanded-信息 only now.
     expect(
       inRow('exit-route-pool-pool-manual', find.text('手动')),
       findsOneWidget,
     );
     expect(
-      inRow('exit-route-pool-pool-manual', find.textContaining('手动固定')),
-      findsNothing,
+      inRow('exit-route-pool-pool-manual',
+          find.textContaining('测速  不测速', findRichText: true)),
+      findsOneWidget,
     );
     expect(tester.takeException(), isNull);
   });

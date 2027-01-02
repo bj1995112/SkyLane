@@ -169,8 +169,9 @@ void main() {
         .height;
     expect(rulesHeaderHeight, greaterThanOrEqualTo(36));
     // Scene collapsed summary: name + sub-line under the
-    // title; the 切换场景 capsule sits in the bottom action
-    // bar (F template), below the summary.
+    // title; the 切换场景 capsule is the primary action in
+    // the right switch column (flow card), below the title
+    // row and right-anchored, not in a bottom action bar.
     final Finder sceneSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     expect(sceneSwitch, findsOneWidget);
@@ -191,11 +192,12 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // Standard template (F): 切换场景 stays in the bottom
-    // action bar when expanded (one button, same key), below
-    // the full-width expanded content that holds the QUIC
-    // status row; the scene menu shares the bar's other
-    // equal-width cell.
+    // Flow card: expanded keeps the same switch sequence —
+    // 切换场景 stays in the right switch column near the
+    // top (one button, same key), above the expanded body
+    // that holds the QUIC status row; the scene menu is the
+    // 「更多」 anchor at the bottom right, sharing the
+    // switch column's right edge.
     final Finder expandedSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
@@ -206,11 +208,13 @@ void main() {
     expect(quicStatus, findsOneWidget);
     expect(sceneMenu, findsOneWidget);
     expect(tester.getCenter(expandedSwitch).dy,
-        greaterThan(tester.getCenter(quicStatus).dy));
+        lessThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getCenter(expandedSwitch).dx,
+        greaterThan(tester.getCenter(find.text('当前场景')).dx));
     expect(tester.getCenter(sceneMenu).dy,
-        closeTo(tester.getCenter(expandedSwitch).dy, 0.5));
-    expect(tester.getCenter(sceneMenu).dx,
-        greaterThan(tester.getCenter(expandedSwitch).dx));
+        greaterThan(tester.getCenter(quicStatus).dy));
+    expect(tester.getRect(sceneMenu).right,
+        closeTo(tester.getRect(expandedSwitch).right, 1));
     await tester.ensureVisible(expandedSwitch);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(expandedSwitch);

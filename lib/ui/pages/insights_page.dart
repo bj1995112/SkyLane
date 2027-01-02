@@ -699,7 +699,7 @@ class _InsightsPageState extends State<InsightsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         // Scope label + 口径说明 live in the expanded body (the
-        // header keeps only palette + fold capsule, and the
+        // header keeps only palette + fold anchor, and the
         // subtitle never duplicates the folded summary).
         Row(
           children: <Widget>[

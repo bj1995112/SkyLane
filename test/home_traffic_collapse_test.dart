@@ -241,10 +241,24 @@ void main() {
       expect(controller.homeTrafficCollapsedStyle,
           HomeTrafficCollapsedStyle.fiveTiles);
       expect(find.text('流量与会话'), findsOneWidget);
-      expect(find.text('收起'), findsOneWidget);
-      // 样式按钮只留调色板图标，无文字胶囊。
+      expect(find.bySemanticsLabel('收起'), findsOneWidget);
+      expect(find.text('收起'), findsNothing);
+      // 样式按钮是调色板图标锚点（语义标签「调色板」），
+      // 无「调色板/样式」文字、无样式胶囊。
       expect(find.text('样式'), findsNothing);
-      expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
+      expect(find.text('调色板'), findsNothing);
+      expect(
+          find.descendant(
+              of: find.byKey(
+                  const ValueKey<String>('home-trafficSession-style-menu')),
+              matching: find.byIcon(Icons.palette_outlined)),
+          findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byKey(
+                  const ValueKey<String>('home-trafficSession-style-menu')),
+              matching: find.bySemanticsLabel('调色板')),
+          findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-packet-river-panel')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-live-flow-card')),
@@ -261,7 +275,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
       expect(controller.homeTrafficCollapsed, isTrue);
-      expect(find.text('展开'), findsOneWidget);
+      expect(find.bySemanticsLabel('展开'), findsOneWidget);
+      expect(find.text('展开'), findsNothing);
       expect(find.byKey(const ValueKey<String>('traffic-collapsed-four-tiles')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('traffic-packet-river-panel')),

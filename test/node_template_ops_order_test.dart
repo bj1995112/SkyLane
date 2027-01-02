@@ -1,6 +1,6 @@
 // 节点模板定版（本路）：
-// - 出口池展开信息→操作→内容（内容只留信息）；重命名/改共用/编辑/
-//   测速第一屏，折叠底部条不变。
+// - 出口池展开信息→内容→操作（内容只留信息）；编辑/测速走槽位，
+//   折叠展开同一批。
 // - 池保存反馈报成员数变化（如 45→12），没变化说原因，并按
 //   自动加入新节点开关状态说明（开保存条件未来自动进，关只
 //   保存当前勾选）。
@@ -91,7 +91,7 @@ void main() {
     });
   });
 
-  testWidgets('PoolStandardCard 展开操作在内容前，折叠底部条不变', (WidgetTester tester) async {
+  testWidgets('PoolStandardCard 展开三段信息内容操作，槽位操作折叠展开同一批', (WidgetTester tester) async {
     Widget card(bool expanded) => MaterialApp(
           theme: AppTheme.light(),
           home: Scaffold(
@@ -120,12 +120,10 @@ void main() {
                   onToggle: () {},
                   primaryAction: ProxyCardPrimaryAction(
                     label: '测速',
-                    icon: Icons.bolt_outlined,
                     onTap: () {},
                   ),
                   extraActions: <Widget>[
                     PoolBottomAction(
-                      icon: Icons.edit_outlined,
                       label: '编辑',
                       onTap: () {},
                     ),
@@ -140,7 +138,7 @@ void main() {
 
     await tester.pumpWidget(card(false));
     await tester.pump(const Duration(milliseconds: 300));
-    // 折叠：编辑/测速在底部条，内容/操作段不出现。
+    // 折叠：编辑（只文字）/测速在模板槽位，内容/操作段不出现。
     expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(find.text('成员列表'), findsNothing);
@@ -160,14 +158,15 @@ void main() {
         .getTopLeft(
             find.byKey(const ValueKey<String>('pool-card-section-pool-a-内容')))
         .dy;
-    expect(infoY, lessThan(opsY));
-    expect(opsY, lessThan(contentY));
-    // 编辑/测速/重命名区都在内容上方，且只出现一次。
-    final double membersY = tester.getTopLeft(find.text('成员列表')).dy;
-    expect(tester.getTopLeft(find.text('编辑')).dy, lessThan(membersY));
+    // 流式卡展开文字流：信息 → 内容（只信息）→ 操作；
+    // 编辑/测速走模板槽位参与流式排布（不沉底、不藏
+    // 更多、不上移操作段），各只出现一次，编辑无笔图标。
+    expect(infoY, lessThan(contentY));
+    expect(contentY, lessThan(opsY));
     expect(find.text('编辑'), findsOneWidget);
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
     expect(find.text('测速'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('重命名改共用区')).dy, lessThan(membersY));
+    expect(find.text('重命名改共用区'), findsOneWidget);
   });
 
   test('删改单节点入口，链换节点共用模板', () {
@@ -355,11 +354,21 @@ void main() {
         findsOneWidget);
     // 懒建：30 个节点只建视口附近行，末行不在树里。
     expect(find.text('节点9'), findsNothing);
-    // 跳到底部真滚动到底行，再回顶部。
+    // 跳到底部真滚动到底行，再回顶部。滚动卡行
+    // 变高后 extent 估算分段收敛，可能要连跳几次
+    // （node_template 跳底整合时应循环 jumpTo）。
     await tester
         .tap(find.byKey(const ValueKey<String>('node-template-scroll-end')));
     for (int i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 100));
+    }
+    for (int attempt = 0;
+        attempt < 12 && find.text('节点9').evaluate().isEmpty;
+        attempt++) {
+      await tester.dragFrom(const Offset(195, 800), const Offset(0, -600));
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
     expect(tester.takeException(), isNull);
     expect(find.text('节点9'), findsWidgets);

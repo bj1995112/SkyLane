@@ -1914,10 +1914,10 @@ class _NodeTemplateState extends State<NodeTemplate> {
                 ListView.builder(
                   key: const ValueKey<String>('node-template-list'),
                   controller: _scrollController,
-                  // Room on the right for the floating capsule
-                  // so it never covers row content.
+                  // 流式卡定版：节点框铺满到右边距，
+                  // 定位/下滑悬浮胶囊纯悬浮遮挡在节点
+                  // 卡上面，不预留占位挤窄节点。
                   padding: const EdgeInsets.only(
-                    right: AppSpacing.s52,
                     bottom: AppSpacing.md,
                   ),
                   itemCount: entries.length,

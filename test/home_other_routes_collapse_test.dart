@@ -115,7 +115,9 @@ void main() {
     // 摘要只数路线（池/规则指定/直连），直连不被截掉；
     // 专属/共用是展开后各池徽标明细。
     expect(find.text('2 个池 · 直连'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')),
+    expect(
+        find.descendant(
+            of: find.byKey(toggle), matching: find.bySemanticsLabel('展开')),
         findsOneWidget);
     expect(
         find.byKey(const ValueKey<String>('home-other-routes-speed-refresh')),
@@ -133,7 +135,9 @@ void main() {
     expect(controller.homeOtherRoutesCollapsed, isFalse);
     expect(find.text('其他路线'), findsOneWidget);
     expect(find.text('2 个池 · 直连'), findsNothing);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('收起')),
+    expect(
+        find.descendant(
+            of: find.byKey(toggle), matching: find.bySemanticsLabel('收起')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsOneWidget);
@@ -145,7 +149,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(controller.homeOtherRoutesCollapsed, isTrue);
-    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')),
+    expect(
+        find.descendant(
+            of: find.byKey(toggle), matching: find.bySemanticsLabel('展开')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsNothing);
@@ -203,7 +209,7 @@ void main() {
     expect(
         find.descendant(
             of: find.byKey(const ValueKey<String>('home-other-routes-fold')),
-            matching: find.text('收起')),
+            matching: find.bySemanticsLabel('收起')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsOneWidget);

@@ -1,4 +1,4 @@
-// 首页四卡统一卡壳：标题进卡 + 折叠胶囊；流量/其他路线默认
+// 首页四卡统一卡壳：标题进卡 + 展开图标锚点；流量/其他路线默认
 // 折叠带摘要，连接/默认出口/网络可折叠且记住；首页样式范围
 // 管流量与网络外观、跟随全局、每张 slot 单独覆盖；深色模板
 // 标题与底色对比足够。
@@ -126,7 +126,7 @@ void main() {
     }
   });
 
-  testWidgets('四卡标题进卡带折叠胶囊，折叠后摘要在、状态记住', (WidgetTester tester) async {
+  testWidgets('四卡标题进卡带展开图标锚点，折叠后摘要在、状态记住', (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -200,10 +200,10 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // Default exit is the pool standard card: its fold
-    // capsule （展开/收起） drives the persisted home-exit fold.
+    // anchor （展开/收起图标） drives the persisted home-exit fold.
     final Finder exitFold = find.descendant(
       of: find.byKey(const ValueKey<String>('home-exit-card')),
-      matching: find.text('展开'),
+      matching: find.bySemanticsLabel('展开'),
     );
     await tester.ensureVisible(exitFold);
     await tester.tap(exitFold);
@@ -211,7 +211,7 @@ void main() {
     expect(controller.homeExitCollapsed, isFalse);
     final Finder exitUnfold = find.descendant(
       of: find.byKey(const ValueKey<String>('home-exit-card')),
-      matching: find.text('收起'),
+      matching: find.bySemanticsLabel('收起'),
     );
     await tester.ensureVisible(exitUnfold);
     await tester.tap(exitUnfold);

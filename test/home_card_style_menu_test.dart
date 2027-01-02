@@ -1,5 +1,5 @@
-// 首页非池卡统一样式按钮（只留调色板图标，右上角同一
-// 位置）：菜单含折叠样式 / 展开样式 / 主题。默认出口是
+// 首页非池卡统一样式按钮（调色板图标锚点，语义标签「调色板」，
+// 右上角同一位置）：菜单含折叠样式 / 展开样式 / 主题。默认出口是
 // 出口池标准卡（PoolStandardCard），调色板走代理池 slot，
 // 没有首页样式菜单/小格/紧凑密度这一套首页版。
 import 'package:flutter/material.dart';
@@ -214,15 +214,41 @@ void main() {
       engine.setNodes(<ProxyNode>[_node('1', '香港 01')]);
     });
 
-    testWidgets('非池卡同一位置调色板图标，出口池卡走池调色板', (WidgetTester tester) async {
+    testWidgets('非池卡同一位置调色板图标，与出口池卡一致', (WidgetTester tester) async {
       await pumpDashboard(tester);
-      // No text capsule anywhere; one palette icon per card.
+      // No 样式 text capsule anywhere. 图标锚点口径：
+      // 连接/流量/网络三张非池卡与出口池卡一样是调色板
+      // 图标锚点（语义标签「调色板」），无「调色板」文字。
       expect(find.text('样式'), findsNothing);
-      expect(find.byIcon(Icons.palette_outlined), findsNWidgets(4));
-      // Exit pool card: palette in the pool template, no
-      // home style menu.
+      expect(find.text('调色板'), findsNothing);
+      expect(find.byIcon(Icons.palette_outlined), findsWidgets);
+      for (final String cardId in <String>[
+        HomeCards.connection,
+        HomeCards.trafficSession,
+        HomeCards.network,
+      ]) {
+        expect(
+            find.descendant(
+                of: find.byKey(ValueKey<String>('home-$cardId-style-menu')),
+                matching: find.byIcon(Icons.palette_outlined)),
+            findsOneWidget,
+            reason: cardId);
+        expect(
+            find.descendant(
+                of: find.byKey(ValueKey<String>('home-$cardId-style-menu')),
+                matching: find.bySemanticsLabel('调色板')),
+            findsOneWidget,
+            reason: cardId);
+      }
+      // Exit pool card: 调色板 icon anchor in the pool
+      // template, no home style menu.
       expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
           findsNothing);
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey<String>('home-exit-card')),
+              matching: find.bySemanticsLabel('调色板')),
+          findsOneWidget);
       expect(
           find.descendant(
               of: find.byKey(const ValueKey<String>('home-exit-card')),
@@ -242,7 +268,7 @@ void main() {
         final Rect foldRect =
             tester.getRect(find.byKey(ValueKey<String>(entry.value)));
         // Same spot every card: immediately left of the fold
-        // capsule, vertically aligned with it.
+        // anchor, vertically aligned with it.
         gaps.add(foldRect.left - buttonRect.right);
         expect((buttonRect.center.dy - foldRect.center.dy).abs(), lessThan(12),
             reason: entry.key);

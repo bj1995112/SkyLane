@@ -249,7 +249,9 @@ void main() {
     await tester.pumpWidget(_wrap(StrategyPage(engine: engine)));
     await tester.pump(const Duration(milliseconds: 300));
     // Merged rule table summary counts enabled policies.
-    expect(find.textContaining('启用 3/3 条'), findsOneWidget);
+    // 滚动屏行是「标签  值」富文本（双空格），场景卡与
+    // 流量走向卡都说启用条数，至少一处可见。
+    expect(find.textContaining('启用  3/3 条'), findsWidgets);
     // Sub-page entries （流量走向） sit above the policy list.
     final double flowY = tester.getTopLeft(find.text('流量走向')).dy;
     final double policyY = tester.getTopLeft(find.text('规则表').last).dy;

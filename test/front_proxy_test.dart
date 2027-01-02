@@ -647,7 +647,9 @@ void main() {
       expect(saved.poolId, isNot('exit'));
       expect(engine.profile.poolById(saved.poolId)?.name, '流媒体');
       expect(engine.profile.poolById('exit')?.nodeIds, <String>['a']);
-      expect(find.textContaining('经「前置池」池中转'), findsOneWidget);
+      // 滚动卡：属性行与中区滚动屏出口行都说中转去向，
+      // 同一事实出现不止一处；保存后卡上能看到即可。
+      expect(find.textContaining('经「前置池」池中转'), findsWidgets);
       await tester.pump(const Duration(seconds: 5));
     });
 

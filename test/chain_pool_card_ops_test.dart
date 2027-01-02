@@ -193,8 +193,9 @@ void main() {
         find.byKey(const ValueKey<String>('exit-route-pool-pool-chain'));
     expect(chainCard, findsOneWidget);
     await tester.ensureVisible(
-        find.descendant(of: chainCard, matching: find.text('展开')));
-    await tester.tap(find.descendant(of: chainCard, matching: find.text('展开')));
+        find.descendant(of: chainCard, matching: find.bySemanticsLabel('展开')));
+    await tester.tap(
+        find.descendant(of: chainCard, matching: find.bySemanticsLabel('展开')));
     for (int i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }

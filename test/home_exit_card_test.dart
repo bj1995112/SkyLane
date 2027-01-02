@@ -168,18 +168,24 @@ void main() {
     expect(defaultCard, findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('兜底池')),
         findsOneWidget);
+    // 展开态滚动屏全显：当前/成员/健康都是富文本行
+    // （标题+两空格+值）。
     expect(
         find.descendant(
-            of: defaultCard, matching: find.textContaining('当前 日本 01')),
-        findsWidgets);
+            of: defaultCard,
+            matching: find.textContaining('当前  日本 01', findRichText: true)),
+        findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('默认出口')),
         findsOneWidget);
     expect(
         find.descendant(
-            of: defaultCard, matching: find.textContaining('成员 3节点')),
-        findsWidgets);
+            of: defaultCard,
+            matching: find.textContaining('成员  3节点', findRichText: true)),
+        findsOneWidget);
     expect(
-        find.descendant(of: defaultCard, matching: find.textContaining('健康')),
+        find.descendant(
+            of: defaultCard,
+            matching: find.textContaining('健康  3', findRichText: true)),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
         findsNothing);
@@ -217,8 +223,7 @@ void main() {
     // No member rows in the expanded card; pinning 美国 01
     // goes through 编辑出口池 (tap its checked row there to
     // make it the current selection, then save).
-    expect(
-        find.descendant(of: defaultCard, matching: find.text('美国 01')),
+    expect(find.descendant(of: defaultCard, matching: find.text('美国 01')),
         findsNothing);
     expect(
         find.descendant(
@@ -332,16 +337,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // Current node wraps on the unified pool card (本池当前
-    // prefix, flag badge de-duplicates the emoji); source /
-    // server / scene chips are gone and the pool name titles
-    // the card.
-    final Finder nameFinder = find.textContaining('香港超长节点名称用于测试窄屏两行显示完整内容');
-    // Summary current carries it; the expansion lists no
-    // member rows (and no per-member source lines).
-    expect(nameFinder, findsWidgets);
-    expect(tester.widget<Text>(nameFinder.first).maxLines, isNull);
-    expect(tester.getSize(nameFinder.first).height, greaterThan(24));
+    // 滚动卡口径：展开全显所有行且长行换行全文显示，
+    // 长当前节点名在滚动屏当前行里完整可见；
+    // source / server / scene chips are gone and the pool
+    // name titles the card (title wraps in full below).
+    final Finder nameFinder =
+        find.textContaining('当前  香港超长节点名称用于测试窄屏两行显示完整内容', findRichText: true);
+    expect(nameFinder, findsOneWidget);
+    expect(tester.widget<RichText>(nameFinder).maxLines, isNull);
+    expect(tester.widget<RichText>(nameFinder).overflow, TextOverflow.visible);
     expect(find.textContaining(longSource), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('节点08'), findsNothing);
@@ -578,8 +582,10 @@ void main() {
         findsOneWidget);
     expect(
         inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
+    // 折叠露 2 行：当前 + 成员（富文本行）。
     expect(
-        inRow('exit-route-pool-pool-stream', find.textContaining('当前 日本 01')),
+        inRow('exit-route-pool-pool-stream',
+            find.textContaining('当前  日本 01', findRichText: true)),
         findsOneWidget);
     // 当前延迟 lives in the expanded 信息 section (proxy
     // caliber), not the folded summary.
@@ -587,11 +593,13 @@ void main() {
         findsNothing);
     // 成员 summary is the count only; 健康 is expanded detail.
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('成员')),
+      inRow('exit-route-pool-pool-stream',
+          find.textContaining('成员', findRichText: true)),
       findsOneWidget,
     );
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('健康')),
+      inRow('exit-route-pool-pool-stream',
+          find.textContaining('健康', findRichText: true)),
       findsNothing,
     );
     // The rule cloned its own dedicated pool, so the original
@@ -601,17 +609,25 @@ void main() {
       inRow('exit-route-pool-pool-stream', find.text('未被使用')),
       findsOneWidget,
     );
-    // 状态只说一次：未被使用只在属性徽标，测速字段只说不测速。
+    // 状态只说一次：未被使用只在属性徽标，测速行只说
+    // 不测速。队列当前→成员→健康→测速→最近变化，
+    // 测速行第四行，两轮轮换后露。
     expect(
       inRow('exit-route-pool-pool-stream', find.textContaining('未被使用 · 不测速')),
       findsNothing,
     );
+    for (int i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 600));
+    }
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('测速 不测速')),
+      inRow('exit-route-pool-pool-stream',
+          find.textContaining('测速  不测速', findRichText: true)),
       findsOneWidget,
     );
     expect(
-      inRow('exit-route-pool-pool-rule-rule-stream', find.textContaining('已测')),
+      inRow('exit-route-pool-pool-rule-rule-stream',
+          find.textContaining('已测', findRichText: true)),
       findsOneWidget,
     );
 
@@ -653,7 +669,7 @@ void main() {
         find.descendant(
             of: find
                 .byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-            matching: find.text('展开')),
+            matching: find.bySemanticsLabel('展开')),
         findsOneWidget);
 
     // Tap the rule row: node picker scoped to the rule; picking

@@ -89,7 +89,7 @@ bool _exceeded(WidgetTester tester, String text) {
 
 /// The approved card elements all stay: pool name, mode
 /// badge, summary 成员 / 测速 heads, expanded-信息 latency,
-/// and the 收起 capsule.
+/// and the 收起 icon anchor (no text).
 void _expectCardElements(
   WidgetTester tester, {
   required String name,
@@ -104,9 +104,12 @@ void _expectCardElements(
   // Latency lives in expanded 信息 as 当前延迟 X; the folded
   // summary carries 成员 / 测速 heads, one fact per field.
   expect(find.textContaining('当前延迟 $latencyText'), findsOneWidget);
-  expect(find.text(collapseLabel), findsOneWidget);
-  expect(find.textContaining('成员 $metaHead'), findsOneWidget);
-  expect(find.textContaining('测速 $timingHead'), findsOneWidget);
+  expect(find.bySemanticsLabel(collapseLabel), findsOneWidget);
+  expect(find.text(collapseLabel), findsNothing);
+  // Scroll-screen lines render label + two spaces + value
+  // (rich text); expanded shows every queue line at once.
+  expect(find.textContaining('成员  $metaHead'), findsOneWidget);
+  expect(find.textContaining('测速  $timingHead'), findsOneWidget);
   expect(tester.takeException(), isNull);
 }
 
@@ -163,21 +166,26 @@ void main() {
     expect(poolModeBadgeLabel(ctx, SelectorType.smart), '智能');
   });
 
-  testWidgets('PoolStandardCard: real long node name in full at 360',
+  testWidgets('PoolStandardCard: real long node name first line at 360',
       (WidgetTester tester) async {
     await _pumpPoolCard(tester);
     // The badge shows 🇯🇵, so the node name does not repeat
-    // it; the summary field label 当前 carries the scope, so
-    // the value drops the 本池当前 prefix.
-    const String shown = '当前 日本高速02|BGP|流媒体';
+    // it; the scroll line label 当前 carries the scope, so
+    // the value drops the 本池当前 prefix. 当前 is always
+    // the first scroll line; expanded shows the whole queue.
+    const String shown = '当前  日本高速02|BGP|流媒体';
     expect(find.textContaining(shown), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
+    final Finder firstLine =
+        find.byKey(const ValueKey<String>('scroll-info-line-0'));
+    expect(
+        find.descendant(of: firstLine, matching: find.textContaining(shown)),
+        findsOneWidget);
+    // 流式卡：文字左到右满排换行，长值全文可见不截断
+    // （不单行省略），卡高随文字。
     final Text current = tester.widget<Text>(find.textContaining(shown));
     expect(current.maxLines, isNull);
-    // Rendered in full, not ellipsized (the standard card's
-    // summary is wider than the old header column, so this
-    // name fits one line; wrapping itself is pinned below).
-    expect(_exceeded(tester, shown), isFalse);
+    expect(current.textSpan!.toPlainText(), shown);
     _expectCardElements(
       tester,
       name: '流媒体池',
@@ -188,23 +196,23 @@ void main() {
     );
   });
 
-  testWidgets('PoolStandardCard: short name keeps the one-line card height',
+  testWidgets('PoolStandardCard: long name wraps full text in flow',
       (WidgetTester tester) async {
     await _pumpPoolCard(
       tester,
       currentLabel: '当前 🇯🇵 日本高速02|BGP|流媒体|专线|低延迟|倍率1.0|晚高峰优化',
     );
-    expect(_exceeded(tester, '当前 日本高速02'), isFalse);
+    expect(
+        find.textContaining('当前  日本高速02|BGP|流媒体|专线|低延迟|倍率1.0|晚高峰优化'),
+        findsOneWidget);
     final double longHeight =
         tester.getSize(find.byType(PoolStandardCard)).height;
     await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵 日本01');
-    expect(find.textContaining('当前 日本01'), findsOneWidget);
-    expect(_exceeded(tester, '当前 日本01'), isFalse);
+    expect(find.textContaining('当前  日本01'), findsOneWidget);
     final double shortHeight =
         tester.getSize(find.byType(PoolStandardCard)).height;
-    // Wrapping is a cap, not a floor: the short card is exactly
-    // one current-node line shorter than the wrapped one.
-    expect(longHeight - shortHeight, greaterThan(10));
+    // 流式卡文字换行全文：长当前名让卡变高，不截断。
+    expect(longHeight, greaterThan(shortHeight));
     _expectCardElements(
       tester,
       name: '流媒体池',
@@ -219,7 +227,7 @@ void main() {
       (WidgetTester tester) async {
     // No space between flag and name.
     await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵日本高速02|BGP|流媒体');
-    expect(find.textContaining('当前 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(find.textContaining('当前  日本高速02|BGP|流媒体'), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
 
     // Chain label: only the first hop's flag is de-duplicated,
@@ -229,7 +237,7 @@ void main() {
       currentLabel: '🇯🇵 日本01 → 🇺🇸 美国01',
       modeLabel: '代理链',
     );
-    expect(find.textContaining('当前 日本01 → 🇺🇸 美国01'), findsOneWidget);
+    expect(find.textContaining('当前  日本01 → 🇺🇸 美国01'), findsOneWidget);
 
     // Subdivision flag (England) strips as one emoji.
     await _pumpPoolCard(
@@ -238,11 +246,11 @@ void main() {
       currentLabel: '当前 \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}'
           '\u{E006E}\u{E0067}\u{E007F} 伦敦01',
     );
-    expect(find.textContaining('当前 伦敦01'), findsOneWidget);
+    expect(find.textContaining('当前  伦敦01'), findsOneWidget);
 
     // No flag badge: the emoji is the only region cue, keep it.
     await _pumpPoolCard(tester, regionCode: '');
-    expect(find.textContaining('当前 🇯🇵 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(find.textContaining('当前  🇯🇵 日本高速02|BGP|流媒体'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -250,15 +258,16 @@ void main() {
       (WidgetTester tester) async {
     for (final double scale in <double>[1.3, 2]) {
       await _pumpPoolCard(tester, width: 320, textScale: scale);
-      const String shown = '当前 日本高速02|BGP|流媒体';
-      expect(find.text(shown), findsOneWidget, reason: 'scale $scale');
+      const String shown = '当前  日本高速02|BGP|流媒体';
+      expect(find.textContaining(shown), findsOneWidget,
+          reason: 'scale $scale');
+      // 流式文字任意字号换行全文，不单行截断。
       expect(
         tester.widget<Text>(find.textContaining(shown)).maxLines,
         isNull,
         reason: 'scale $scale',
       );
-      // No overflow crash and every approved element survives;
-      // wraps in full, no ellipsis cap.
+      // No overflow crash and every approved element survives.
       _expectCardElements(
         tester,
         name: '流媒体池',
@@ -280,10 +289,9 @@ void main() {
       metaLine: '45 nodes · 40 healthy',
       timingLine: '02:18 tested · next 02:33',
     );
-    const String shown = '当前 Japan 02|BGP|Media';
+    const String shown = '当前  Japan 02|BGP|Media';
     expect(find.textContaining(shown), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
-    expect(_exceeded(tester, shown), isFalse);
     _expectCardElements(
       tester,
       name: 'Streaming pool',
@@ -319,9 +327,9 @@ void main() {
       extraBadge: '规则专属池',
       metaLine: '45节点 · 健康 40',
     );
-    const String shown = '当前 日本高速02|BGP|流媒体';
+    const String shown = '当前  日本高速02|BGP|流媒体';
     expect(find.text('规则专属池'), findsOneWidget);
-    expect(_exceeded(tester, shown), isFalse);
+    expect(find.textContaining(shown), findsOneWidget);
     // 健康 / 下次 ride expanded 信息 as their own lines and
     // must not be ellipsized away behind the badges.
     expect(_exceeded(tester, '健康 40'), isFalse);

@@ -335,9 +335,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('出口 · 2'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('当前 直连'), findsOneWidget);
-      expect(find.textContaining('当前 无'), findsOneWidget);
-      expect(find.textContaining('当前 节点甲'), findsNothing);
+      // 滚动屏行是「标签  值」富文本（双空格分隔），
+      // 当前永远第一行，折叠两行内直接可见。
+      expect(find.textContaining('当前  直连'), findsOneWidget);
+      expect(find.textContaining('当前  无'), findsOneWidget);
+      expect(find.textContaining('当前  节点甲'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

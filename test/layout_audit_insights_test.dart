@@ -462,7 +462,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('SectionCard trailing right-anchored in bottom action bar',
+  testWidgets('SectionCard trailing right-anchored in right switch column',
       (WidgetTester tester) async {
     _setView(tester);
     await tester.pumpWidget(_probe(
@@ -482,11 +482,12 @@ void main() {
     expect(tester.takeException(), isNull);
     final Rect card = tester.getRect(find.byType(SectionCard));
     final Rect icon = tester.getRect(find.byKey(const Key('info-trailing')));
-    // 定版: bottom actions fill right-to-left in fixed
-    // three-column cells; a lone primary action sits in the
-    // right cell (centre of the right third), below the body.
+    // 流式卡定版: trailing 是主操作，进右侧开关列从上往下
+    // 排（无锚点时贴卡顶、右边缘贴卡内边距），文字在左侧
+    // 绕开它流；不再有底部操作条，主操作不在正文下方。
     expect(icon.center.dx, greaterThan(card.center.dx));
-    expect(icon.top, greaterThan(tester.getBottomLeft(find.text('body')).dy));
+    expect(icon.right, closeTo(card.right - AppSpacing.cardPadding, 1));
+    expect(icon.top, lessThan(tester.getTopLeft(find.text('body')).dy));
     expect(icon.height, lessThanOrEqualTo(32 * 1.6));
   });
 }

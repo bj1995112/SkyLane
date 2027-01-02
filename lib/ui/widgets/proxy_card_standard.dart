@@ -4,44 +4,51 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import 'card_style_picker.dart';
 import 'card_system.dart';
+import 'scroll_card.dart';
 
-/// 代理页标准卡（定版 2027-01-01，一种模板）:
+/// 代理页标准卡（流式卡定版 2027-01-02，一种模板）:
 ///
-/// The proxy page's segments — 订阅 / 出口池 / 单一 / 全部节点 —
-/// all render through the one [SkyCardTemplate]: leading
-/// identity + full, never-truncated title + at most four
-/// summary fields (status stated once), 调色板+展开 on the
-/// title row, the expanded 信息 / 内容 / 操作 sections
-/// ([ProxyCardSections]) full width underneath, then the
-/// switch layer when the card has a switch （收藏/把手/
-/// 状态在主开关前面，其余开关跟后）, then the bottom
-/// action bar （主操作 → 附加操作 → 移出与 「更多」). Both layers
-/// run at most three equal cells per row, overflow
-/// continuing right-to-left downwards, never into 「更多」;
-/// nothing occupies space it does not have. The primary
-/// action and the 「更多」 entry live in the bottom bar folded
-/// and expanded alike, so callers must not repeat them in
-/// the 操作 section.
+/// The proxy page's segments — 订阅 / 出口池 / 单一 /
+/// 全部节点 — all render through the one
+/// [SkyCardTemplate]: 先排右侧开关/控件，再排左侧
+/// 文字；标题左、调色板/展开右，属性紧接标题左到右
+/// 满排换行，摘要最多四事实、状态只说一次，文字排到
+/// 距开关一个中文字符才换行、开关不随文字变动，文字
+/// 结束后剩余开关/按钮在下方右往左满排续排、「更多」
+/// 最右下（规则见 [SkyCardTemplate]）。按钮只保留
+/// 文字（调色板/展开图标、收藏/拖拽图标控件除外）。
+/// 展开同规则：按钮从展开位置向下，文字结束后下方
+/// 右往左；展开的 信息 / 内容 / 操作 sections
+/// ([ProxyCardSections]) 整宽在文字流里，信息段不再
+/// 重复摘要字段。The primary action and the 「更多」
+/// entry live in the template slots folded and expanded
+/// alike, so callers must not repeat them in the 操作
+/// section.
 ///
-/// The card shell (appearance from the card-style config,
-/// global < scope < per-card slot; plain surface only when
-/// no provider is mounted, isolated tests) and the left/right
-/// [SkyCardTemplate.gap] (the resolved style's railGap,
-/// slider-adjustable in the palette panel) are resolved
-/// here, so every proxy card follows the same appearance
-/// and spacing rules.
+/// The card shell (appearance from the card-style
+/// config, global < scope < per-card slot; plain
+/// surface only when no provider is mounted,
+/// isolated tests) and the card settings (resolved
+/// style's settings, same layering: 单张卡/卡类型/
+/// 全部卡） are resolved here, so every proxy card
+/// follows the same appearance and flow rules. 文字与
+/// 开关的间距由模板定死（一字距），页面层不再传
+/// railGap。infoLines/history 等由调用方透传（见
+/// [ProxyStandardCard] 字段）。
 ///
 /// 存量迁移： per-card appearance slots used to be
-/// `subscription.<id>` / `pool.<id>` / `single.<id>`; the
-/// standard slots are `proxy.subscription.<id>` /
+/// `subscription.<id>` / `pool.<id>` / `single.<id>`;
+/// the standard slots are `proxy.subscription.<id>` /
 /// `proxy.pool.<id>` / `proxy.single.<id>` /
-/// `proxy.allNodes`. [CardStyleConfig] migrates legacy slots
-/// on load (and still resolves a legacy patch in memory), so
-/// a saved appearance is never lost. Fold choices likewise
-/// migrate from the legacy in-page sets (source ids, pool
-/// ids, `single-<policyId>`) to standard fold keys via
-/// [ProxyCardStandard.migrateExpandedKeys]; both migrations
-/// are idempotent and the new key wins on conflict.
+/// `proxy.allNodes`. [CardStyleConfig] migrates
+/// legacy slots on load (and still resolves a legacy
+/// patch in memory), so a saved appearance is never
+/// lost. Fold choices likewise migrate from the
+/// legacy in-page sets (source ids, pool ids,
+/// `single-<policyId>`) to standard fold keys via
+/// [ProxyCardStandard.migrateExpandedKeys]; both
+/// migrations are idempotent and the new key wins
+/// on conflict.
 enum ProxyCardKind {
   subscription,
   pool,
@@ -126,7 +133,7 @@ abstract final class ProxyCardStandard {
   static const int maxSummaryFields = 4;
 }
 
-/// One real field of the left-hand summary (at most four,
+/// One real field of the summary text flow (at most four,
 /// status stated once). [label] names the field （状态 /
 /// 对象 / …) and keys its widget; [child] renders it (chips,
 /// a count capsule, plain text…). [value] is the plain-text
@@ -140,25 +147,25 @@ class ProxySummaryField {
 }
 
 /// The one primary action, rendered in the template's
-/// function rail （主操作 slot) folded and expanded alike —
-/// the rail never moves on expand, so the 操作 section must
-/// not carry a second copy of it.
+/// primary slot folded and expanded alike — expanding
+/// flows it from the expand position down, so the 操作
+/// section must not carry a second copy of it. 按钮只
+/// 保留文字：没有图标字段。
 class ProxyCardPrimaryAction {
   const ProxyCardPrimaryAction({
     required this.label,
-    required this.icon,
     required this.onTap,
     this.enabled = true,
     this.busy = false,
   });
 
   final String label;
-  final IconData icon;
   final VoidCallback? onTap;
   final bool enabled;
 
-  /// Work in flight （更新中 / 测速中）: the button shows a
-  /// spinner instead of [icon]; pair with [enabled] false.
+  /// Work in flight （更新中 / 测速中）: the label carries
+  /// the busy fact (plus an ellipsis); pair with
+  /// [enabled] false.
   final bool busy;
 }
 
@@ -206,23 +213,17 @@ List<Widget> proxySummaryFieldWidgets(
   ];
 }
 
-/// The primary-action button for the function rail. One
-/// look everywhere; keyed for finders.
+/// The primary-action button. One look everywhere;
+/// keyed for finders. 按钮只展示文字（流式卡定版）：
+/// busy 时文字后带省略号表示进行中。
 Widget proxyPrimaryActionButton(
   BuildContext context,
   ProxyCardPrimaryAction action,
 ) {
-  return FilledButton.icon(
+  return FilledButton(
     key: const ValueKey<String>('proxy-summary-primary-action'),
     onPressed: action.enabled ? action.onTap : null,
-    icon: action.busy
-        ? const SizedBox(
-            width: 15,
-            height: 15,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : Icon(action.icon, size: 16),
-    label: Text(context.tr(action.label)),
+    child: Text('${context.tr(action.label)}${action.busy ? '…' : ''}'),
     style: FilledButton.styleFrom(
       minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
@@ -231,10 +232,11 @@ Widget proxyPrimaryActionButton(
   );
 }
 
-/// Fold capsule （展开 / 收起 + chevron), one look. The
-/// template renders its own identical capsule; this stays
-/// for surfaces that fold without a template card
-/// （策略页 sections).
+/// Fold anchor （展开 / 收起图标锚点，流式卡定版
+/// §3/§7：只留箭头图标、语义标签保留「展开/收起」）,
+/// one look. The template renders its own identical
+/// anchor; this stays for surfaces that fold without a
+/// template card （首页其他路线展开头）.
 class ProxyFoldCapsule extends StatelessWidget {
   const ProxyFoldCapsule({
     super.key,
@@ -250,48 +252,26 @@ class ProxyFoldCapsule extends StatelessWidget {
     return Semantics(
       button: true,
       expanded: expanded,
+      label: expanded
+          ? context.pick('收起', 'Collapse')
+          : context.pick('展开', 'Expand'),
       child: Material(
-        color: context.palette.surfaceMuted,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: Container(
-            constraints: const BoxConstraints(
-                minHeight: SkyCardTemplate.expandCapsuleHeight),
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.sm,
-              vertical: AppSpacing.xxs,
-            ),
-            decoration: BoxDecoration(
-              border: Border.all(color: context.palette.border),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    expanded
-                        ? context.pick('收起', 'Collapse')
-                        : context.pick('展开', 'Expand'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.of(context)
-                        .caption()
-                        .copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                AnimatedRotation(
-                  turns: expanded ? 0.5 : 0,
-                  duration: AppMotion.effective(context, AppMotion.quick),
-                  child: Icon(
-                    Icons.keyboard_arrow_down,
-                    size: 16,
-                    color: context.palette.textMuted,
-                  ),
-                ),
-              ],
+          child: SizedBox(
+            width: SkyCardTemplate.expandCapsuleHeight,
+            height: SkyCardTemplate.expandCapsuleHeight,
+            child: AnimatedRotation(
+              turns: expanded ? 0.5 : 0,
+              duration: AppMotion.effective(context, AppMotion.quick),
+              child: Icon(
+                Icons.keyboard_arrow_down,
+                size: 18,
+                color: context.palette.textSecondary,
+              ),
             ),
           ),
         ),
@@ -302,8 +282,8 @@ class ProxyFoldCapsule extends StatelessWidget {
 
 /// Template head for shells that cannot be one template
 /// card box (the all-nodes lazy sliver list): the same
-/// [SkyCardTemplate] left-information / right-rail layout,
-/// with the expanded sections following as slivers below.
+/// [SkyCardTemplate] 流式 layout, with the expanded
+/// sections following as slivers below.
 /// Thin wrapper — all layout rules live in the template.
 class ProxyStandardCardHeader extends StatelessWidget {
   const ProxyStandardCardHeader({
@@ -315,6 +295,13 @@ class ProxyStandardCardHeader extends StatelessWidget {
     this.trailing,
     this.attributeRow,
     this.summaryFields = const <ProxySummaryField>[],
+    this.infoLines,
+    this.scrollSettings,
+    this.hiddenControls,
+    this.controlOrder,
+    this.historyEntries,
+    this.onHistoryTap,
+    this.onClearHistory,
     this.primaryAction,
     this.favoriteAction,
     this.statusControl,
@@ -324,10 +311,9 @@ class ProxyStandardCardHeader extends StatelessWidget {
     this.extraActions = const <Widget>[],
     this.removeAction,
     this.moreAction,
-    this.gap,
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
     @Deprecated('名称不截断（定版）; ignored') this.titleMaxLines,
-    @Deprecated('展开胶囊由模板渲染; ignored') this.foldKey,
+    @Deprecated('展开图标锚点由模板渲染; ignored') this.foldKey,
   });
 
   final String title;
@@ -335,13 +321,31 @@ class ProxyStandardCardHeader extends StatelessWidget {
   final VoidCallback onToggle;
   final Widget? leading;
 
-  /// Palette entry for the rail's first slot; the template
-  /// adds the fold capsule beside it.
+  /// Palette entry beside the title; the template adds
+  /// the fold anchor beside it （标题左、调色板/展开右）.
   final Widget? trailing;
 
   /// 属性行（标题下徽标行），透传模板；无属性传 null。
   final Widget? attributeRow;
   final List<ProxySummaryField> summaryFields;
+
+  /// 信息行，透传模板（优先于 [summaryFields] 退化
+  /// 生成的行，不受四字段上限）。
+  final List<ScrollInfoLine>? infoLines;
+
+  /// 卡片设置，透传模板；null 取 scope/默认。
+  final ScrollCardSettings? scrollSettings;
+
+  /// 取消展示的控件 id，透传模板（覆盖 settings）。
+  final Set<String>? hiddenControls;
+
+  /// 控件定序，透传模板（覆盖 settings）。
+  final List<String>? controlOrder;
+
+  /// 历史条目，透传模板；null 取 scope。
+  final List<ScrollCardHistoryEntry>? historyEntries;
+  final ValueChanged<ScrollCardHistoryEntry>? onHistoryTap;
+  final VoidCallback? onClearHistory;
   final ProxyCardPrimaryAction? primaryAction;
   final Widget? favoriteAction;
   final Widget? statusControl;
@@ -351,9 +355,6 @@ class ProxyStandardCardHeader extends StatelessWidget {
   final List<Widget> extraActions;
   final Widget? removeAction;
   final Widget? moreAction;
-
-  /// Left/right gap; null keeps the template default.
-  final double? gap;
   final String summaryFieldKeyPrefix;
   final int? titleMaxLines;
   final Key? foldKey;
@@ -365,15 +366,20 @@ class ProxyStandardCardHeader extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 展开隐藏摘要（同 ProxyStandardCard）；调用方的
-      // 信息段接过这些字段，不重复也不丢失。
-      summary: expanded
-          ? const <Widget>[]
-          : proxySummaryFieldWidgets(
-              context,
-              summaryFields,
-              keyPrefix: summaryFieldKeyPrefix,
-            ),
+      // 流式文字：摘要字段展开保留（信息段只放调用方
+      // info，不重复这些字段）。
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
+      infoLines: infoLines,
+      scrollSettings: scrollSettings,
+      hiddenControls: hiddenControls,
+      controlOrder: controlOrder,
+      historyEntries: historyEntries,
+      onHistoryTap: onHistoryTap,
+      onClearHistory: onClearHistory,
       palette: trailing,
       expanded: expanded,
       onExpansionChanged: (_) => onToggle(),
@@ -388,12 +394,11 @@ class ProxyStandardCardHeader extends StatelessWidget {
       extraActions: extraActions,
       removeAction: removeAction,
       moreAction: moreAction,
-      gap: gap ?? CardCustomStyle.defaultRailGap,
     );
   }
 }
 
-/// Card title for the template's left column: full name,
+/// Card title for the template's top zone: full name,
 /// never truncated, tapping it folds/unfolds like the
 /// capsule (the capsule stays the visible affordance).
 Widget _proxyTitleWidget(
@@ -419,7 +424,7 @@ Widget _proxyTitleWidget(
 /// summary fields (plus the primary / 「更多」 entries when given)
 /// as one wrap of widgets. New code passes summary fields
 /// to [ProxyStandardCard] / [SkyCardTemplate] instead, where
-/// the primary action and 「更多」 live in the function rail.
+/// the primary action and 「更多」 live in the template slots.
 @Deprecated('改用 ProxyStandardCard / SkyCardTemplate 的 summary')
 class ProxyCollapsedSummary extends StatelessWidget {
   const ProxyCollapsedSummary({
@@ -515,9 +520,9 @@ class ProxyCardSection extends StatelessWidget {
 
 /// The expanded three-section body every proxy card shares:
 /// 信息 / 内容 / 操作， same titles, same gaps, same order,
-/// full width under the template head. The primary action
+/// full width in the expanded text flow. The primary action
 /// and the 「更多」 entry are not repeated here — they live in
-/// the function rail, folded and expanded alike. A section
+/// the template slots, folded and expanded alike. A section
 /// with nothing real to show still renders its title with
 /// an honest empty line rather than silently vanishing, so
 /// the structure reads identically on every card.
@@ -548,8 +553,9 @@ class ProxyCardSections extends StatelessWidget {
         ])
           if (section.$2 is! SizedBox) ...<Widget>[
             if (section.$1 > 0 &&
-                <Widget>[info, content].take(section.$1).any(
-                    (Widget w) => w is! SizedBox))
+                <Widget>[info, content]
+                    .take(section.$1)
+                    .any((Widget w) => w is! SizedBox))
               const SizedBox(height: ProxyCardStandard.sectionGap),
             ProxyCardSection(
                 section: section.$1, keyPrefix: keyPrefix, child: section.$2),
@@ -560,24 +566,23 @@ class ProxyCardSections extends StatelessWidget {
 }
 
 /// One standard proxy card: appearance shell + the one
-/// [SkyCardTemplate]. Left: [leading] identity, full
-/// [title], at most four [summaryFields] folded; palette
-/// entry for [slotId] + fold capsule on the title row.
-/// Expanded, the summary hides and its fields move to the
-/// top of 信息 instead of being said twice (callers whose
-/// 信息 already carries them pass an empty summary when
-/// expanded, like the subscription card). Below
-/// the expanded 信息 / 内容 / 操作 sections (full width,
-/// never repeating the primary action or the 「更多」 entry)
-/// sits the switch layer when the card has a switch:
-/// [favoriteAction] / [dragHandle] / [statusControl]
-/// before [mainSwitch], then [switches] — at most three
-/// per row, overflow right-to-left downwards. The
-/// bottom bar ([primaryAction], [extraActions],
-/// [removeAction], [headerExtra] as 「更多」) follows the same
-/// three-per-row rule and overflow never enters 「更多」.
-/// Each slot only when given, never occupying space
-/// otherwise, and unmoved by expanding.
+/// [SkyCardTemplate] 流式排版. 先排右侧开关/控件，
+/// 再排左侧文字：[leading] identity + full [title]
+/// 左，palette entry for [slotId] + fold anchor 右，
+/// 属性行紧接标题满排换行，摘要（[infoLines] 优先，
+/// 否则 [summaryFields]）最多四事实、状态一次，文字
+/// 距开关一字距换行。展开的 信息 / 内容 / 操作
+/// sections 整宽接在文字流后，never repeating the
+/// primary action or the 「更多」 entry；展开按钮从
+/// 展开位置向下、文字结束后下方右往左满排续排，
+/// 「更多」([headerExtra]) 最右下。[favoriteAction] /
+/// [dragHandle] / [statusControl] / [mainSwitch] /
+/// [switches] / [extraActions] / [primaryAction] /
+/// [removeAction] 都是模板槽位，[hiddenControls] 可
+/// 取消任一展示、[controlOrder] 定序（规则见
+/// [SkyCardTemplate]）。Each slot only when given,
+/// never occupying space otherwise, and switches never
+/// move with the text.
 class ProxyStandardCard extends StatelessWidget {
   const ProxyStandardCard({
     super.key,
@@ -591,6 +596,13 @@ class ProxyStandardCard extends StatelessWidget {
     required this.info,
     required this.content,
     required this.actions,
+    this.infoLines,
+    this.scrollSettings,
+    this.hiddenControls,
+    this.controlOrder,
+    this.historyEntries,
+    this.onHistoryTap,
+    this.onClearHistory,
     this.primaryAction,
     this.leading,
     this.attributeRow,
@@ -602,13 +614,12 @@ class ProxyStandardCard extends StatelessWidget {
     this.switches = const <Widget>[],
     this.extraActions = const <Widget>[],
     this.removeAction,
-    this.gap,
     this.sectionKeyPrefix = 'proxy-card-section',
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
-    @Deprecated('「更多」 恒进功能区 moreAction; ignored')
+    @Deprecated('「更多」 恒进模板 moreAction 槽位（最右下）; ignored')
     this.summaryRightColumn = false,
     @Deprecated('名称不截断（定版）; ignored') this.titleMaxLines,
-    @Deprecated('展开胶囊由模板渲染; ignored') this.foldKey,
+    @Deprecated('展开图标锚点由模板渲染; ignored') this.foldKey,
   }) : assert(
           summaryFields.length <= ProxyCardStandard.maxSummaryFields,
           'summary is capped at four real fields',
@@ -621,6 +632,26 @@ class ProxyStandardCard extends StatelessWidget {
   final bool expanded;
   final VoidCallback onToggle;
   final List<ProxySummaryField> summaryFields;
+
+  /// 信息行，透传模板（优先于 [summaryFields] 退化
+  /// 生成的行，不受四字段上限）。
+  final List<ScrollInfoLine>? infoLines;
+
+  /// 卡片设置覆盖；null 时取解析后卡样式的
+  /// scrollSettings（单张卡/卡类型/全部卡分层），
+  /// 无样式 provider 时取 scope/默认。
+  final ScrollCardSettings? scrollSettings;
+
+  /// 取消展示的控件 id，透传模板（覆盖 settings）。
+  final Set<String>? hiddenControls;
+
+  /// 控件定序，透传模板（覆盖 settings）。
+  final List<String>? controlOrder;
+
+  /// 历史条目，透传模板；null 取 scope。
+  final List<ScrollCardHistoryEntry>? historyEntries;
+  final ValueChanged<ScrollCardHistoryEntry>? onHistoryTap;
+  final VoidCallback? onClearHistory;
   final ProxyCardPrimaryAction? primaryAction;
 
   /// 属性行：标题正下方的徽标行（模式/专属·共用/
@@ -631,43 +662,35 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget actions;
   final Widget? leading;
 
-  /// The 「更多」 more entry (rail's last slot, beside
-  /// [removeAction]); the name is historical — it never
-  /// enters the head row any more.
+  /// The 「更多」 more entry （最右下）; the name is
+  /// historical.
   final Widget? headerExtra;
 
-  /// 收藏星标；有开关层时排在主开关前面，没有
-  /// 开关时进底部操作条。
+  /// 收藏星标（图标控件），右侧开关区。
   final Widget? favoriteAction;
 
-  /// 状态指示（选中勾等，不是开关）；位置同
-  /// [favoriteAction]。状态只说一次 — summary
-  /// fields and sections must not repeat it.
+  /// 状态指示（选中勾等，不是开关），右侧开关区。
+  /// 状态只说一次 — summary fields and sections
+  /// must not repeat it.
   final Widget? statusControl;
 
-  /// 拖拽把手，e.g. a reorder listener；有开关层
-  /// 时排在主开关前面，没有开关时进底部操作条。
+  /// 拖拽把手（图标控件），e.g. a reorder listener，
+  /// 右侧开关区。
   final Widget? dragHandle;
 
-  /// 主开关，e.g. a subscription's enable switch:
-  /// 摘要下方开关层主位（展开正下方），收藏/拖拽在它前面。
+  /// 主开关，e.g. a subscription's enable switch，
+  /// 右侧先排、文字避开它换行。
   final Widget? mainSwitch;
 
-  /// 其余开关，跟在主开关后面，每排最多三个、
-  /// 溢出右往左往下排。
+  /// 其余开关，右侧开关区，与 [extraActions] 同属
+  /// 'extra' 组；文字结束后剩余的在下方右往左续排。
   final List<Widget> switches;
 
-  /// 底部附加操作，跟在主操作后面，每排最多
-  /// 三个、溢出右往左往下排，不进 「更多」。
+  /// 附加操作（只文字），文字结束后下方右往左续排。
   final List<Widget> extraActions;
 
-  /// 移出 entry (bottom bar, beside the 「更多」).
+  /// 移出 entry （文字后下方续排，紧贴「更多」左边）.
   final Widget? removeAction;
-
-  /// Left/right gap override; null follows the resolved
-  /// card style's railGap (palette-panel slider), or the
-  /// template default without a card-style provider.
-  final double? gap;
   final String sectionKeyPrefix;
   final String summaryFieldKeyPrefix;
   final bool summaryRightColumn;
@@ -685,15 +708,20 @@ class ProxyStandardCard extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 展开隐藏摘要：字段移进信息段顶部（见 child），
-      // 不在卡头与信息段各说一遍。
-      summary: expanded
-          ? const <Widget>[]
-          : proxySummaryFieldWidgets(
-              context,
-              summaryFields,
-              keyPrefix: summaryFieldKeyPrefix,
-            ),
+      // 流式文字：摘要展开保留；信息段不再重复摘要
+      // 字段（见 child）。
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
+      infoLines: infoLines,
+      scrollSettings: scrollSettings ?? style?.custom.scrollSettings,
+      hiddenControls: hiddenControls,
+      controlOrder: controlOrder,
+      historyEntries: historyEntries,
+      onHistoryTap: onHistoryTap,
+      onClearHistory: onClearHistory,
       // No provider (isolated tests): no palette entry, and
       // the slot occupies nothing.
       palette: hasProvider
@@ -717,32 +745,10 @@ class ProxyStandardCard extends StatelessWidget {
       extraActions: extraActions,
       removeAction: removeAction,
       moreAction: headerExtra,
-      gap: gap ?? style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: ProxyCardSections(
-        // Expanded 信息 takes over the folded summary fields
-        // (same widgets, info key prefix) so hiding the head
-        // summary never loses a fact; [info] keeps only what
-        // the summary did not say （当前延迟 / 详情…).
-        info: expanded && summaryFields.isNotEmpty
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Wrap(
-                    spacing: AppSpacing.md,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: proxySummaryFieldWidgets(
-                      context,
-                      summaryFields,
-                      keyPrefix: '$sectionKeyPrefix-summary',
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  info,
-                ],
-              )
-            : info,
+        // 摘要字段在文字流里全显，信息段只放调用方
+        // info，不重复说一遍。
+        info: info,
         content: content,
         actions: actions,
         keyPrefix: sectionKeyPrefix,

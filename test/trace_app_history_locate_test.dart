@@ -180,13 +180,33 @@ void main() {
     // A search hiding the pick: clear it via its × tag, then
     // ◎ re-locates the designated row.
     await tester.enterText(find.byType(TextField).first, '节点 01');
-    await tester.pump(const Duration(milliseconds: 300));
+    for (int i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // 定位后列表在深处，搜索过滤后先滚回顶部
+    // 带出结果行（滚动卡行变高后更明显）。
+    for (int i = 0; i < 8 && find.text('节点 01').evaluate().length < 2; i++) {
+      await tester.dragFrom(const Offset(195, 450), const Offset(0, 400));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
     // Row + the search field's own text + the condition tag.
     expect(find.text('节点 01'), findsNWidgets(2));
     expect(find.text('节点 35'), findsOneWidget); // banner only
     await tester
         .tap(find.byKey(const ValueKey<String>('node-template-tag-query')));
     await tester.pump(const Duration(milliseconds: 300));
+    // 胶囊在短列表时隐藏，清搜索后要滚一次才重现
+    // （node_template _canScroll 整合项）。
+    for (int i = 0;
+        i < 8 &&
+            find
+                .byKey(const ValueKey<String>('node-template-locate'))
+                .evaluate()
+                .isEmpty;
+        i++) {
+      await tester.dragFrom(const Offset(195, 450), const Offset(0, -400));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
     await tester
         .tap(find.byKey(const ValueKey<String>('node-template-locate')));
     await tester.pump(const Duration(milliseconds: 600));

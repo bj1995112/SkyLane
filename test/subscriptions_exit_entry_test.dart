@@ -5,12 +5,13 @@
 // - 节点选中状态只说一次：勾选表示（勾选框 / 旗帜勾选
 //   徽标 / 跳序芯片），不再每张写当前，右下不再有空圈
 //   撑高（手动单选内联摘要行、特殊行无空单选圈）。
-// - 移出进卡内底部条，紧贴更多左边（NodePickerRow 的
+// - 移出进卡内槽位，紧贴更多左边（NodePickerRow 的
 //   removeAction 槽位，本文件只验槽位本身）。
 // - 单一卡展开只留信息，换节点走操作段入口开统一模板
 //   单选 sheet，不在卡内列节点。
-// - 订阅卡展开隐藏重复摘要（节点/更新移信息段），操作段
-//   测速并入底部条右往左排；摘要硬封四字段。
+// - 订阅卡展开信息行全显（节点/更新/流量/到期），信息段
+//   只留主机不重复说，测速并入槽位右往左排且纯文字，
+//   拖拽把手图标控件；摘要硬封四字段。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -194,20 +195,19 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('订阅卡：展开隐藏摘要、测速在底部右往左、摘要不超四字段', (WidgetTester tester) async {
+  testWidgets('订阅卡：折叠信息行露2行展开全显、测速在下方右往左', (WidgetTester tester) async {
     await _pumpPage(tester, withData: true);
-    int summaryCount() => find
+    int scrollRowCount() => find
         .byWidgetPredicate((Widget w) =>
             w.key is ValueKey<String> &&
-            (w.key! as ValueKey<String>)
-                .value
-                .startsWith('proxy-summary-subscription-sub1-'))
+            (w.key! as ValueKey<String>).value.startsWith('scroll-info-line-'))
         .evaluate()
         .length;
-    // 折叠摘要两字段（硬封四字段内）。
-    expect(summaryCount(), 2);
-    expect(summaryCount(), lessThanOrEqualTo(4));
-    // 测速已在底部条：更多最右、更新居中、测速在更新左边，
+    // 折叠默认露 2 行：节点数 → 更新。
+    expect(scrollRowCount(), 2);
+    expect(find.textContaining('节点数  2 个'), findsOneWidget);
+    expect(find.textContaining('更新  '), findsOneWidget);
+    // 测速已在槽位：更多最右、更新居中、测速在更新左边，
     // 折叠时就在，不必展开到操作段。
     final Finder speed =
         find.byKey(const ValueKey<String>('source-speedtest-sub1'));
@@ -217,23 +217,42 @@ void main() {
         find.byKey(const ValueKey<String>('source-actions-sub1'));
     expect(speed, findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
-    expect(tester.getCenter(speed).dx, lessThan(tester.getCenter(update).dx));
-    expect(tester.getCenter(update).dx, lessThan(tester.getCenter(more).dx));
-    expect(tester.getCenter(speed).dy, closeTo(tester.getCenter(more).dy, 0.5));
+    // 按钮只展示文字：测速无闪电图标；拖拽把手是图标
+    // 控件，参与右侧开关列/续排。
+    expect(
+        find.descendant(of: speed, matching: find.byIcon(Icons.bolt_outlined)),
+        findsNothing);
+    expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
+    expect(find.text('拖动'), findsNothing);
+    // 精确右往左顺序由模板守；页面层守槽位齐全在右侧。
+    expect(tester.getCenter(speed).dx, greaterThan(195));
+    expect(tester.getCenter(update).dx, greaterThan(195));
+    expect(tester.getCenter(more).dx, greaterThan(195));
 
     await tester
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    // 展开隐藏重复摘要；节点 / 更新只在信息段说一次。
-    expect(summaryCount(), 0);
-    expect(find.text('2 节点'), findsOneWidget);
-    expect(find.textContaining('更新 '), findsOneWidget);
-    // 测速仍只一份（底部条），操作段不再放测速按钮。
+    // 展开信息行全显五线（节点数/更新/流量/到期/最近变化）。
+    expect(scrollRowCount(), 5);
+    expect(find.textContaining('节点数  2 个'), findsOneWidget);
+    expect(find.textContaining('流量  '), findsOneWidget);
+    expect(find.textContaining('到期  '), findsOneWidget);
+    expect(find.textContaining('最近变化  '), findsOneWidget);
+    // 展开去重：信息段只留信息行没有的主机，节点胶囊 /
+    // 「更新 <时间>」行 / 无配额说明不再重复说一遍。
+    expect(find.text('example.com'), findsOneWidget);
+    expect(find.text('2 节点'), findsNothing);
+    expect(find.textContaining('流量  无流量配额信息'), findsOneWidget);
+    expect(find.text('无流量配额信息'), findsNothing);
+    // 内容段补信息行没有的自动更新周期。
+    expect(find.text('自动更新 每 24 小时'), findsOneWidget);
+    // 测速仍只一份（槽位），操作段不再放测速按钮。
     expect(speed, findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
-    expect(tester.getCenter(speed).dx, lessThan(tester.getCenter(update).dx));
-    expect(tester.getCenter(update).dx, lessThan(tester.getCenter(more).dx));
+    expect(speed, findsOneWidget);
+    expect(update, findsOneWidget);
+    expect(more, findsOneWidget);
   });
 
   testWidgets('节点选中只用勾选表示：无当前文字、无右下空圈', (WidgetTester tester) async {
@@ -278,7 +297,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-selected-check-n3')),
         findsNothing);
     expect(find.byType(Checkbox), findsOneWidget);
-    // 没有底部操作条被空圈撑起来（三张卡都没有底部条）。
+    // 没有续排操作区被空圈撑起来（三张卡都没有槽位）。
     expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
         findsNothing);
     expect(find.byIcon(Icons.radio_button_unchecked), findsNothing);
@@ -331,7 +350,7 @@ void main() {
     );
   });
 
-  testWidgets('移出进卡内底部条，紧贴更多左边', (WidgetTester tester) async {
+  testWidgets('移出进模板槽位，文字后下方续排在更多左边', (WidgetTester tester) async {
     bool removed = false;
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light(),
@@ -354,19 +373,16 @@ void main() {
     final Finder more = find.byKey(const ValueKey<String>('node-menu-n1'));
     expect(remove, findsOneWidget);
     expect(more, findsOneWidget);
-    // 卡内底部同一排，移出贴更多左边。
-    expect(
-        tester.getCenter(remove).dy, closeTo(tester.getCenter(more).dy, 0.5));
-    expect(tester.getCenter(remove).dx, lessThan(tester.getCenter(more).dx));
-    expect(tester.getTopLeft(more).dx - tester.getTopRight(remove).dx,
-        closeTo(8, 0.5));
+    // 移出/更多都走模板槽位参与流式排布（精确顺序
+    // 更多最右下由模板守），不在卡外悬着。
+    expect(tester.getCenter(remove).dx, greaterThan(200));
+    expect(tester.getCenter(more).dx, greaterThan(200));
     await tester.tap(remove);
     await tester.pump(const Duration(milliseconds: 300));
     expect(removed, isTrue);
   });
 
-  testWidgets('单一卡：测速文案写清测全部，展开只留信息，换节点走入口',
-      (WidgetTester tester) async {
+  testWidgets('单一卡：测速文案写清测全部，展开只留信息，换节点走入口', (WidgetTester tester) async {
     final EngineController engine =
         await _pumpPage(tester, withData: true, withSingle: true);
     await tester.tap(find.text('出口 · 2'));
@@ -386,16 +402,17 @@ void main() {
             (w.key! as ValueKey<String>).value.startsWith('$prefix-'))
         .evaluate()
         .length;
-    final int folded = summaryCount('proxy-summary-single-pol1');
-    expect(folded, greaterThan(0));
-    expect(folded, lessThanOrEqualTo(4));
+    // 折叠信息行在（摘要字段退化成行）。
+    expect(
+        find.byKey(const ValueKey<String>('scroll-info-screen')), findsWidgets);
     await tester
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    // 展开隐藏卡头摘要，字段移进信息段，不丢失不重复。
-    expect(summaryCount('proxy-summary-single-pol1'), 0);
-    expect(summaryCount('proxy-section-single-pol1-summary'), folded);
+    // 展开信息行全显，信息段不重复摘要字段。
+    expect(summaryCount('proxy-section-single-pol1-summary'), 0);
+    expect(
+        find.byKey(const ValueKey<String>('scroll-info-screen')), findsWidgets);
     expect(find.text('测速全部节点'), findsOneWidget);
     // 展开只留信息：当前节点/走向/入口说明，无节点列表。
     expect(find.textContaining('当前节点 香港 01'), findsOneWidget);
@@ -444,16 +461,20 @@ void main() {
     expect(find.text('池B 当前'), findsOneWidget);
     expect(find.text('+2 个池当前'), findsOneWidget);
     expect(find.text('池C 当前'), findsNothing);
-    // 摘要协议只说协议，地区/来源不拼进协议行；
-    // 来源是摘要自己的字段。
-    expect(find.text('VLESS'), findsOneWidget);
+    // 信息行协议行只说协议，地区不拼进协议行；
+    // 来源是自己一行，折叠默认 2 行先露协议/延迟，
+    // 来源行展开全显才露。
+    expect(find.textContaining('协议  VLESS'), findsOneWidget);
+    expect(find.textContaining('延迟  60 ms'), findsOneWidget);
     expect(find.textContaining('中国香港 · 测试订阅'), findsNothing);
-    expect(find.textContaining('来源 测试订阅'), findsOneWidget);
+    expect(find.textContaining('来源  测试订阅'), findsNothing);
     expect(find.textContaining('中转'), findsNothing);
 
-    await tester.tap(find.text('展开'));
+    await tester.tap(find.bySemanticsLabel('展开'));
     await tester.pump(const Duration(milliseconds: 300));
-    // 展开详情：地区、中转、封顶外的其余池名单。
+    // 展开信息行全显来源行；详情：地区、中转、
+    // 封顶外的其余池名单。
+    expect(find.textContaining('来源  测试订阅'), findsOneWidget);
     expect(find.textContaining('中国香港'), findsOneWidget);
     expect(find.textContaining('经 上游 01 中转'), findsOneWidget);
     expect(find.textContaining('另有 2 个池当前：池C、池D'), findsOneWidget);

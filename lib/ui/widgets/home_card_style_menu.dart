@@ -8,7 +8,7 @@ import 'card_style_picker.dart' show showCardStyleEditorSheet;
 import 'card_system.dart';
 
 /// 首页每卡右上角统一样式按钮 + 菜单：按钮只留调色板图标
-/// （无文字胶囊），位置每卡一致（标题行右侧、折叠胶囊左侧），
+/// （图标锚点，语义标签「调色板」），位置每卡一致（标题行右侧、展开锚点左侧、第一行等高），
 /// 点开菜单选折叠样式 / 展开样式 / 主题三段。后续新增首页卡
 /// 直接复用本组件即可。
 ///
@@ -166,21 +166,27 @@ class HomeCardStyleButton extends StatelessWidget {
           ),
         ],
       ],
-      // Icon only (定版）: palette glyph, no text capsule. A
-      // filled palette marks a card whose theme slot is
-      // individually set, same signal as CardStyleEntryButton.
-      child: SizedBox(
-        width: 40,
-        height: 40,
-        child: Icon(
-          themeAvailable && context.cardStyleConfig.hasOverride(slotId: slotId)
-              ? Icons.palette
-              : Icons.palette_outlined,
-          size: 20,
-          color: themeAvailable &&
-                  context.cardStyleConfig.hasOverride(slotId: slotId)
-              ? palette.primarySolid
-              : palette.textMuted,
+      // Icon anchor （定版 §3/§7): palette glyph, no text,
+      // same box as the expand anchor. A filled palette
+      // marks a card whose theme slot is individually set,
+      // same signal as CardStyleEntryButton.
+      child: Semantics(
+        button: true,
+        label: context.pick('调色板', 'Palette'),
+        child: SizedBox(
+          width: SkyCardTemplate.expandCapsuleHeight,
+          height: SkyCardTemplate.expandCapsuleHeight,
+          child: Icon(
+            themeAvailable &&
+                    context.cardStyleConfig.hasOverride(slotId: slotId)
+                ? Icons.palette
+                : Icons.palette_outlined,
+            size: 18,
+            color: themeAvailable &&
+                    context.cardStyleConfig.hasOverride(slotId: slotId)
+                ? palette.primarySolid
+                : palette.textMuted,
+          ),
         ),
       ),
     );

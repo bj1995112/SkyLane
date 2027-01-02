@@ -88,9 +88,12 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-favorite-hk1')),
         findsOneWidget);
     expect(find.byIcon(Icons.star), findsOneWidget);
-    expect(find.text('40 ms'), findsOneWidget);
-    expect(find.text('120 ms'), findsOneWidget);
-    expect(find.text('未测速'), findsOneWidget);
+    // 折叠露 2 行滚动屏：协议 + 延迟（富文本行）。
+    expect(
+        find.textContaining('延迟  40 ms', findRichText: true), findsOneWidget);
+    expect(
+        find.textContaining('延迟  120 ms', findRichText: true), findsOneWidget);
+    expect(find.textContaining('延迟  未测速', findRichText: true), findsOneWidget);
 
     // Selected row carries the violet highlight.
     final Finder selectedRow = find.ancestor(

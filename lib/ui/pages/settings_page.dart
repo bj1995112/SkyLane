@@ -38,6 +38,7 @@ import '../widgets/home_card_style_menu.dart'
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/probe_url_field.dart';
+import '../widgets/scroll_card.dart';
 
 /// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
 ///
@@ -529,9 +530,9 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     group: '显示与省电',
     zh: '卡片样式',
     en: 'Card style',
-    keywords: 'card style appearance template cream gradient info compact '
-        'detailed badge custom preset 卡片 外观 模板 奶油渐变 信息样式 '
-        '简洁 详细 徽标 自定义 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
+    keywords: 'card style appearance template cream gradient flow scroll '
+        'preset 卡片 外观 模板 奶油渐变 流式卡 滚动卡 滚动屏 开关顺序 '
+        '自定义 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -2286,15 +2287,19 @@ class _SettingsContentState extends State<_SettingsContent>
           item('圆环协议和地区', _onOff(s.connectionOrbShowProtocolRegion),
               _onOff(true)),
           item('圆环测速时间', _onOff(s.connectionOrbShowProbeTime), _onOff(true)),
-          // 卡片样式推荐 = 出厂默认（奶油渐变 · 详细、无覆盖）；
+          // 卡片样式推荐 = 出厂默认（奶油渐变、无覆盖）；
+          // 流式卡排版固定不是设置，不登记；旧的左右间距/
+          // 固定高度/信息四档/徽标形/密度已停用，不登记。
           // 我的样式库是用户资产，恢复推荐不删。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
-          // 左右间距（railGap，8–32）登记：推荐默认 14，随
-          // 卡片样式整包回出厂一并重置，撤销快照是整份
-          // cardStyleConfig（见 _applyRecommended 显示与省电）。
-          item('卡片左右间距', _railGapSummary(s.cardStyleConfig),
-              _railGapSummary(CardStyleConfig.factory)),
+          // 滚动卡登记（2027-01-02 定版）：推荐 = 默认全部
+          // 卡上下滚动 · 2 行 · 间隔 3 秒 · 屏色跟随主题 ·
+          // 开关全展示默认顺序，随卡片样式整包回出厂一并
+          // 重置，撤销快照是整份 cardStyleConfig（见
+          // _applyRecommended 显示与省电），差异预览认这里。
+          item('滚动卡', _scrollCardSummary(s.cardStyleConfig),
+              _scrollCardSummary(CardStyleConfig.factory)),
           // 策略页两布局与策略主题范围（场景条/流量走向区块）：
           // 推荐页签 + 策略主题跟随全局。场景条折叠状态
           // 本身不是样式，恢复推荐不动它；规则表仍用规则范围。
@@ -2632,6 +2637,10 @@ class _SettingsContentState extends State<_SettingsContent>
           final bool connectionOrbShowProtocolRegion =
               s.connectionOrbShowProtocolRegion;
           final bool connectionOrbShowProbeTime = s.connectionOrbShowProbeTime;
+          // 整份 cardStyleConfig 快照覆盖滚动卡全部设置
+          // （方式/行数/间隔/速度/开关/屏色/
+          // 信息色/展示开关/顺序都在 CardCustomStyle 里），
+          // 回出厂即回推荐默认，撤销逐项恢复靠这份快照。
           final CardStyleConfig cardStyleConfig = s.cardStyleConfig;
           final homeCardStyles = _controller.homeCardStyleSnapshot();
           final StrategyLayout strategyLayout = _controller.strategyLayout;
@@ -3055,7 +3064,7 @@ class _SettingsContentState extends State<_SettingsContent>
       ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
       (
         '显示与省电',
-        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 信息样式 我的样式',
+        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 流式卡 滚动卡 我的样式',
         _displayPowerGroup
       ),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
@@ -4687,39 +4696,91 @@ class _SettingsContentState extends State<_SettingsContent>
     ];
   }
 
-  /// 卡片样式摘要：全局外观 · 信息样式，另有范围/单卡覆盖时
-  /// 一并报数，差异预览与行值共用同一口径。
-  /// 左右间距（railGap）摘要：任一层（全局/范围/单卡）写了
-  /// 非默认 14 的值即报出数值与处数；推荐值是 14（默认），
-  /// 随卡片样式回出厂重置。差异预览与偏离标记认这里。
-  String _railGapSummary(CardStyleConfig config) {
-    final List<double> deviating = <double>[
+  /// 卡片样式摘要：全局外观，另有范围/单卡覆盖时一并报数，
+  /// 差异预览与行值共用同一口径。流式卡排版固定、旧信息
+  /// 四档/固定高度已停用，摘要不再报它们。
+  /// 滚动卡摘要：任一层（全局/范围/单卡）的滚动设置偏离
+  /// 默认即报出偏离项与处数；推荐值是默认（上下滚动 ·
+  /// 2 行 · 间隔 3 秒 · 屏色跟随主题 · 开关全展示），随
+  /// 卡片样式回出厂重置。差异预览与偏离标记认这里。
+  String _scrollCardSummary(CardStyleConfig config) {
+    const ScrollCardSettings defaults = ScrollCardSettings();
+    final List<String> deviating = <String>[
       for (final CardStylePatch patch in <CardStylePatch>[
         config.global,
         ...config.scopes.values,
         ...config.slots.values,
       ])
-        if (patch.custom?.railGap != null &&
-            patch.custom!.railGap != CardCustomStyle.defaultRailGap)
-          patch.custom!.railGap!,
+        if (patch.custom != null && patch.custom!.scrollSettings != defaults)
+          _scrollSettingsBrief(patch.custom!.scrollSettings),
     ];
     if (deviating.isEmpty) {
-      return context.pick('14（默认）', '14 (default)');
+      return context.pick(
+        '上下滚动 · 2 行 · 屏色跟随主题（默认）',
+        'Vertical · 2 lines · screen follows theme (default)',
+      );
     }
-    final List<String> values =
-        deviating.map((double v) => '${v.round()}').toSet().toList()..sort();
+    final List<String> values = deviating.toSet().toList()..sort();
     return context.pick(
       '${values.join(' / ')}（${deviating.length} 处）',
       '${values.join(' / ')} (${deviating.length} places)',
     );
   }
 
+  /// One layer's scroll settings as a short deviation brief:
+  /// only the aspects that differ from the recommended
+  /// defaults, so the diff line stays readable.
+  String _scrollSettingsBrief(ScrollCardSettings s) {
+    const ScrollCardSettings d = ScrollCardSettings();
+    final List<String> parts = <String>[
+      if (!s.scrollEnabled) context.pick('不滚动', 'scroll off'),
+      if (s.mode != d.mode) context.pick(s.mode.label, s.mode.labelEn),
+      if (s.showAll)
+        context.pick('展示全部', 'show all')
+      else if (s.lines != d.lines)
+        context.pick('${s.lines} 行', '${s.lines} lines'),
+      if (s.intervalSeconds != d.intervalSeconds)
+        context.pick('间隔 ${s.intervalSeconds.toStringAsFixed(1)} 秒',
+            'every ${s.intervalSeconds.toStringAsFixed(1)}s'),
+      if (s.speed != d.speed) '${s.speed.toStringAsFixed(2)}x',
+      if (!s.historyEnabled) context.pick('无历史', 'no history'),
+      if (s.expandScroll) context.pick('展开也滚动', 'scrolls expanded'),
+      if (s.screenColorMode == ScrollScreenColorMode.builtin)
+        context.pick(
+          '屏色 ${_scrollBuiltinLabel(s.screenBuiltin)}',
+          'screen ${_scrollBuiltinLabel(s.screenBuiltin)}',
+        )
+      else if (s.screenColorMode == ScrollScreenColorMode.custom)
+        context.pick('屏色自定义', 'custom screen colour'),
+      if (s.infoTitleColor != null ||
+          s.infoTitleSize != null ||
+          s.infoContentColor != null ||
+          s.infoContentSize != null ||
+          s.statusColor != null ||
+          s.statusSize != null)
+        context.pick('信息色/字号已改', 'info colour/size set'),
+      if (s.hiddenControls.isNotEmpty)
+        context.pick('隐藏 ${s.hiddenControls.length} 个开关',
+            '${s.hiddenControls.length} controls hidden'),
+      if (s.controlOrder.isNotEmpty)
+        context.pick('开关顺序已改', 'control order set'),
+    ];
+    return parts.isEmpty
+        ? context.pick('已单独设置', 'individually set')
+        : parts.join(' · ');
+  }
+
+  String _scrollBuiltinLabel(String id) {
+    for (final ScrollScreenPalette palette in scrollScreenPalettes) {
+      if (palette.id == id) return context.pick(palette.label, palette.labelEn);
+    }
+    return id;
+  }
+
   String _cardStyleSummary(CardStyleConfig config) {
     final ResolvedCardStyle global = config.resolve();
     final int overrides = config.scopes.length + config.slots.length;
-    final bool adaptive = global.custom.adaptiveHeight ?? true;
-    return '${global.appearance.label} · ${global.infoStyle.label}'
-        '${adaptive ? '' : ' · 固定高度'}'
+    return '${global.appearance.label}'
         '${overrides == 0 ? '' : ' · $overrides 处单独设置'}';
   }
 
@@ -4824,13 +4885,16 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页五卡、策略区块、洞察、工具分组、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
-            '再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖（首页、策略、洞察与工具区块只改外观，'
-            '可在各自范围里单独改每一块，工具新加的分组会自动加入工具范围；规则表仍用规则范围、保持原样）；'
-            '单张卡点卡上的样式按钮选「主题」单独改，'
-            '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
-            '信息样式决定卡上显示哪些字段；点保存后生效，'
-            '自适应高度默认开，关则固定高度，左右间距默认 14；恢复推荐回到奶油渐变 · 详细 · 自适应 · 左右间距 14（我的样式不删）。',
+        subtitle: '首页五卡、策略区块、洞察、工具分组、规则、代理、订阅卡片的外观与滚动卡：先选全局默认，'
+            '再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖（可在各自范围里单独改每一块，'
+            '工具新加的分组会自动加入工具范围；规则表仍用规则范围）；'
+            '单张卡点卡上的「调色板」单独改，优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
+            '也可自定义主题并保存到我的样式；点保存后生效。'
+            '流式卡排版固定：先排右侧开关再排左侧文字（距开关一个中文字符才换行、开关不随文字变动），'
+            '剩余开关下方右往左满排续排，按钮只显示文字，属性左到右满排换行，摘要最多四事实，「更多」最右下，卡高随内容；'
+            '滚动卡默认全部卡上下滚动 2 行、屏色跟随主题，'
+            '在编辑器里可改方式/行数/间隔/速度/屏色/信息色/展示开关与顺序，单张卡可单独停滚；'
+            '恢复推荐回到奶油渐变 · 滚动卡默认（我的样式不删）。',
         panel: false,
         children: <Widget>[
           CardStylePicker(
@@ -4841,7 +4905,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 ? context.cardPresetLibrary
                 : st.cardPresetLibrary,
             initiallyExpanded: true,
-            title: context.pick('外观与信息样式', 'Appearance & Info Style'),
+            title: context.pick('外观与滚动卡', 'Appearance & Scrolling Card'),
             onConfigChanged: (CardStyleConfig next) {
               if (context.hasCardStyleProvider) {
                 // Provider restyles lists now and debounce-

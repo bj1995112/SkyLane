@@ -17,12 +17,14 @@ import '../../data/app_store.dart'
 import '../../data/node_view.dart' show protocolLabelOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
+import '../widgets/card_style_picker.dart' show showCardStyleEditorSheet;
 import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
 import '../widgets/home_card_style_menu.dart';
 import '../widgets/log_center.dart';
 import '../widgets/network_card.dart';
+import '../widgets/node_detail_sheet.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
@@ -603,7 +605,7 @@ class _DashboardPageState extends State<DashboardPage>
   Widget _isolatedCard(BuildContext context, String id,
       {Widget? dragHandle, Widget? removeAction}) {
     if (dragHandle != null || removeAction != null) {
-      // Edit mode: rail controls carry the live reorder
+      // Edit mode: slot controls carry the live reorder
       // index, so never serve the memoised card.
       return RepaintBoundary(
         child: ListenableBuilder(
@@ -957,10 +959,17 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   /// The one style button every home card carries at the same
-  /// top-right spot (left of the fold capsule): 折叠样式 /
+  /// top-right spot (left of the fold anchor): 折叠样式 /
   /// 展开样式 / 主题（单卡 slot）. Picking a collapsed style
   /// folds the card to preview it; picking an expanded density
   /// unfolds it. Both persist via the controller.
+  ///
+  /// 调色板是图标锚点例外（流式卡定版 §3/§7，普通按钮
+  /// 才只保留文字）: the entry is a palette glyph exactly
+  /// like the exit-pool card's CardStyleEntryButton
+  /// (filled + accent when this card's slot is individually
+  /// set), semantic label 「调色板」. The menu below mirrors
+  /// HomeCardStyleButton's three sections.
   Widget _homeStyleButton(
     BuildContext context, {
     required String cardId,
@@ -970,21 +979,91 @@ class _DashboardPageState extends State<DashboardPage>
     required ValueChanged<String> onCollapsedSelected,
     required ValueChanged<bool> setCollapsed,
   }) {
-    return HomeCardStyleButton(
-      cardId: cardId,
-      slotId: HomeCards.slotId(cardId),
-      slotLabel: label,
-      collapsedOptions: collapsedOptions,
-      collapsedId: collapsedId,
-      onCollapsedSelected: (String id) {
-        onCollapsedSelected(id);
-        setCollapsed(true);
+    final String slotId = HomeCards.slotId(cardId);
+    final HomeCardExpandedStyle expandedStyle =
+        widget.controller.homeCardExpandedStyle(cardId);
+    final bool themeAvailable = context.hasCardStyleProvider;
+    final bool overridden =
+        themeAvailable && context.cardStyleConfig.hasOverride(slotId: slotId);
+    Widget sectionHeader(String zh, String en) => Text(
+          context.pick(zh, en),
+          style: AppText.of(context).caption().copyWith(
+                fontWeight: FontWeight.w700,
+                color: context.palette.textSecondary,
+              ),
+        );
+    return PopupMenuButton<String>(
+      key: ValueKey<String>('home-$cardId-style-menu'),
+      tooltip: context.pick('样式：$label', 'Style: $label'),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      onSelected: (String picked) {
+        if (picked == 'theme') {
+          showCardStyleEditorSheet(
+            context,
+            scope: CardStyleScope.home,
+            slotId: slotId,
+            slotLabel: label,
+          );
+        } else if (picked.startsWith('collapsed:')) {
+          onCollapsedSelected(picked.substring('collapsed:'.length));
+          setCollapsed(true);
+        } else if (picked.startsWith('expanded:')) {
+          widget.controller.setHomeCardExpandedStyle(
+              cardId,
+              HomeCardExpandedStyle.fromName(
+                  picked.substring('expanded:'.length)));
+          setCollapsed(false);
+        }
       },
-      expandedStyle: widget.controller.homeCardExpandedStyle(cardId),
-      onExpandedSelected: (HomeCardExpandedStyle style) {
-        widget.controller.setHomeCardExpandedStyle(cardId, style);
-        setCollapsed(false);
-      },
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          enabled: false,
+          child: sectionHeader('折叠样式', 'Collapsed style'),
+        ),
+        for (final HomeCardStyleOption option in collapsedOptions)
+          CheckedPopupMenuItem<String>(
+            value: 'collapsed:${option.id}',
+            checked: option.id == collapsedId,
+            child: Text(option.label),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          enabled: false,
+          child: sectionHeader('展开样式', 'Expanded style'),
+        ),
+        for (final HomeCardExpandedStyle option in HomeCardExpandedStyle.values)
+          CheckedPopupMenuItem<String>(
+            value: 'expanded:${option.name}',
+            checked: option == expandedStyle,
+            child: Text(homeCardExpandedStyleLabel(context, option)),
+          ),
+        if (themeAvailable) ...<PopupMenuEntry<String>>[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            value: 'theme',
+            child: Text(context.pick('主题', 'Theme')),
+          ),
+        ],
+      ],
+      // Icon anchor, same box as the expand anchor beside
+      // it (first row equal height); semantic label keeps
+      // 「调色板」 for finders / screen readers.
+      child: Semantics(
+        button: true,
+        label: context.pick('调色板', 'Palette'),
+        child: SizedBox(
+          width: SkyCardTemplate.expandCapsuleHeight,
+          height: SkyCardTemplate.expandCapsuleHeight,
+          child: Icon(
+            overridden ? Icons.palette : Icons.palette_outlined,
+            size: 18,
+            color: overridden
+                ? context.palette.primarySolid
+                : context.palette.textMuted,
+          ),
+        ),
+      ),
     );
   }
 
@@ -1055,16 +1134,15 @@ class _DashboardPageState extends State<DashboardPage>
         onExpansionChanged: (bool expanded) =>
             widget.controller.setHomeConnectionCollapsed(!expanded),
         dragHandle: dragHandle,
-        // Edit mode (drag/remove in the rail) hides the
+        // Edit mode (drag/remove slots) hides the
         // connect toggle so reordering can never connect.
-        // Expanded, the orb owns connect/disconnect; the rail
+        // Expanded, the orb owns connect/disconnect; the slot
         // capsule only shows folded (one entry, said once).
         primaryAction:
             dragHandle == null && widget.controller.homeConnectionCollapsed
                 ? _connectionPrimaryAction(context)
                 : null,
         removeAction: removeAction,
-        gap: style.railGap,
         child: Column(
           children: <Widget>[
             _powerSection(context),
@@ -1077,7 +1155,7 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   /// The connection card's one primary action capsule
-  /// （连接/断开/取消/重试） for the template rail.
+  /// （连接/断开/取消/重试） for the template primary slot.
   Widget _connectionPrimaryAction(BuildContext context) {
     final KernelState state = engine.kernelState;
     final bool busy =
@@ -1098,10 +1176,10 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Connection card left summary (E 状态主行 default /
+  /// Connection card summary text (E 状态主行 default /
   /// F 节点主行 / G 延迟仪表）: state / mode / current node /
   /// latency (four fields, state said once), node name
-  /// wrapping in full. The connect capsule is the rail's
+  /// wrapping in full. The connect capsule is the slot
   /// primary action, not part of the summary.
   Widget _connectionSummary(
     BuildContext context,
@@ -1244,9 +1322,9 @@ class _DashboardPageState extends State<DashboardPage>
     return main;
   }
 
-  /// [dragHandle]/[removeAction] are the edit-mode rail
+  /// [dragHandle]/[removeAction] are the edit-mode slot
   /// controls; the network card's shell lives in
-  /// network_card.dart (no rail params yet), so it keeps
+  /// network_card.dart (no slot params yet), so it keeps
   /// the edit row above the card.
   Widget _cardById(BuildContext context, String id,
           {Widget? dragHandle, Widget? removeAction}) =>
@@ -1439,13 +1517,12 @@ class _DashboardPageState extends State<DashboardPage>
       title: context.pick('首页卡片已全部移除', 'All home cards removed'),
       subtitle: context.pick(
           '点添加卡片或右上角编辑按钮，从卡片库添加回来。', 'Add cards back from the card library.'),
-      trailing: OutlinedButton.icon(
+      trailing: OutlinedButton(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(0, 44),
         ),
         onPressed: () => _showCardLibrary(context, const <String>[]),
-        icon: const Icon(Icons.add, size: 18),
-        label: Text(context.tr('添加卡片')),
+        child: Text(context.tr('添加卡片')),
       ),
       child: const SizedBox.shrink(),
     );
@@ -1493,8 +1570,6 @@ class _DashboardPageState extends State<DashboardPage>
               ),
               child: Row(
                 children: <Widget>[
-                  const Icon(Icons.edit_outlined, size: 18),
-                  const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Text(
                       '编辑首页卡片：拖动排序，点 × 移除，底部添加。改动即时保存。',
@@ -1515,10 +1590,12 @@ class _DashboardPageState extends State<DashboardPage>
           Padding(
             key: ValueKey<String>('home-card-${cards[i]}'),
             padding: const EdgeInsets.only(bottom: AppSpacing.cardGap),
-            // Drag handle + remove ride the card template's
-            // function column (handle above remove); the
-            // network card keeps the edit row above an inert
-            // card; pool cards carry drag/remove in-template.
+            // Drag handle （图标控件） + remove ride the card
+            // template's flow slots (right-side switch area /
+            // below-text continuation, never a bottom row);
+            // the network card keeps the edit row above an
+            // inert card; pool cards carry drag/remove
+            // in-template.
             child: cards[i] == HomeCards.network
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1592,13 +1669,12 @@ class _DashboardPageState extends State<DashboardPage>
           children: <Widget>[
             SizedBox(
               width: double.infinity,
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(0, 44),
                 ),
                 onPressed: () => _showCardLibrary(context, cards),
-                icon: const Icon(Icons.add, size: 18),
-                label: Text(context.tr('添加卡片')),
+                child: Text(context.tr('添加卡片')),
               ),
             ),
             if (widget.controller.homeCardsCustomised)
@@ -2325,10 +2401,9 @@ class _DashboardPageState extends State<DashboardPage>
       contentPadding: homeCardContentPadding(expandedStyle),
       // The compact style body （双环 / 四格 / 河流 / 速率） is
       // card content, not summary fields: it renders full
-      // width below the template head instead of inside the
-      // left summary column, where the right rail squeezed
-      // it left and left the right side empty. Only the
-      // status line stays in the summary (said once).
+      // width in the text flow below the template head,
+      // never squeezed by the right-side switches. Only
+      // the status line stays in the summary (said once).
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -2367,7 +2442,6 @@ class _DashboardPageState extends State<DashboardPage>
                 widget.controller.setHomeTrafficCollapsed(!expanded),
             dragHandle: dragHandle,
             removeAction: removeAction,
-            gap: cardStyle.railGap,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -3994,8 +4068,8 @@ class _DashboardPageState extends State<DashboardPage>
   /// not repeated here.
   /// Other routes (below the default exit card, above
   /// network; hidden while empty). Folded it is its own home
-  /// card — left summary counts within four fields, rail
-  /// palette+expand then the one primary action （测速刷新）.
+  /// card — summary counts within four fields, palette+
+  /// expand right, then the one primary action （测速刷新）.
   /// Expanded there is no outer card shell （定版：不要卡中卡
   /// 套层）: a plain section header, then each pool as the
   /// exact proxy-page PoolStandardCard at the same full width
@@ -4155,7 +4229,6 @@ class _DashboardPageState extends State<DashboardPage>
               )
             : null,
         removeAction: removeAction,
-        gap: cardStyle.railGap,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -4204,11 +4277,13 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   /// Rule-pinned / direct route card in the exact pool-card
-  /// format: same full-width shell, title size, badge chip,
-  /// current-node line, full-width detail line and latency
-  /// column as the pool card — the home exit list is one
-  /// card size with one field layout, whatever the route
-  /// kind. Colour lives in the icon tile and badge only.
+  /// format （流式卡：与代理出口池卡同宽、同标题大小、同
+  /// 属性徽标、同摘要字段口径，不另造变体）: identity tile
+  /// + title 左满宽换行，属性紧接标题，摘要（节点 / 延迟）
+  /// 左到右满排，detail 整宽在文字流里 — 没有右侧延迟列
+  /// 挤窄标题。换节点是文字后下方右对齐的纯文字按钮，
+  /// 整卡点按同操作。Colour lives in the icon tile and
+  /// badge only.
   Widget _routeTile(
     BuildContext context, {
     required Key key,
@@ -4248,59 +4323,54 @@ class _DashboardPageState extends State<DashboardPage>
               ),
               const SizedBox(width: AppSpacing.md),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      softWrap: true,
-                      overflow: TextOverflow.visible,
-                      style: AppText.of(context).sectionTitle().copyWith(
-                            fontSize: AppType.subtitle,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    AttributeBadgeRow(
-                      badges: <CardBadge>[CardBadge(badge, badgeColor)],
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      nodeLabel,
-                      softWrap: true,
-                      overflow: TextOverflow.visible,
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                  ],
+                child: Text(
+                  title,
+                  softWrap: true,
+                  overflow: TextOverflow.visible,
+                  style: AppText.of(context).sectionTitle().copyWith(
+                        fontSize: AppType.subtitle,
+                        fontWeight: FontWeight.w700,
+                      ),
                 ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Text(
-                    latencyText,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: AppText.of(context).mono(
-                      size: AppType.bodyCompact,
-                      color: latencyColor,
-                      weight: FontWeight.w700,
-                    ),
-                  ),
-                  if (onTap != null)
-                    Icon(
-                      Icons.chevron_right,
-                      size: 18,
-                      color: context.palette.textMuted,
-                    ),
-                ],
               ),
             ],
           ),
-          // Full-width detail line, same slot as the pool
-          // card's member · health · timing line: never
-          // squeezed by the latency / chevron column.
+          const SizedBox(height: AppSpacing.xs),
+          // 属性左边缘对齐标题文字左边缘（标题在身份块
+          // 右侧），换行仍左对齐；不自带居中/右对齐。
+          Padding(
+            padding: const EdgeInsets.only(
+                left: AppSpacing.iconTile + AppSpacing.md),
+            child: AttributeBadgeRow(
+              badges: <CardBadge>[CardBadge(badge, badgeColor)],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          // 摘要左到右满排：一字段一事（节点 / 延迟），
+          // 状态只说一次；长节点名整宽换行不截断。
+          Wrap(
+            spacing: AppSpacing.md,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                nodeLabel,
+                softWrap: true,
+                overflow: TextOverflow.visible,
+                style: AppText.of(context).bodySmall(),
+              ),
+              Text(
+                latencyText,
+                maxLines: 1,
+                softWrap: false,
+                style: AppText.of(context).mono(
+                  size: AppType.bodyCompact,
+                  color: latencyColor,
+                  weight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: AppSpacing.s6),
           Text(
             detail,
@@ -4308,6 +4378,23 @@ class _DashboardPageState extends State<DashboardPage>
             overflow: TextOverflow.visible,
             style: AppText.of(context).caption(),
           ),
+          if (onTap != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            // 文字结束后按钮下方右往左续排（只文字）。
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton(
+                onPressed: onTap,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(context.pick('换节点', 'Change node')),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -4574,15 +4661,18 @@ class _DashboardPageState extends State<DashboardPage>
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
-        OutlinedButton.icon(
-          key: ValueKey<String>('chain-pool-delete-${pool.id}'),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 44),
-            foregroundColor: context.palette.danger,
+        // 文字结束后按钮下方右往左续排（只文字）。
+        Align(
+          alignment: Alignment.centerRight,
+          child: OutlinedButton(
+            key: ValueKey<String>('chain-pool-delete-${pool.id}'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              foregroundColor: context.palette.danger,
+            ),
+            onPressed: () => _deleteChainPool(pool),
+            child: const Text('删除代理链'),
           ),
-          onPressed: () => _deleteChainPool(pool),
-          icon: const Icon(Icons.delete_outline, size: 17),
-          label: const Text('删除代理链'),
         ),
       ],
     );
@@ -4800,12 +4890,42 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// One pool as the standard pool card （代理 → 出口同一
-  /// 模板）: pool name + 调色板 + 展开文字， attribute badges,
-  /// 当前 / 成员 / 测速 summary, expanded 信息 / 内容 / 操作，
-  /// bottom bar 测速 (primary) with 编辑 / 设为默认出口
-  /// allocated right-to-left. The 内容 panel is embedded, so
-  /// it repeats neither the summary nor the bottom actions.
+  /// 历史条目撤销（当前切换 / 链变化）：链恢复上一组跳；
+  /// 手动池恢复上一个固定节点；自动类模式的当前由测速
+  /// 决定，不假装能撤销，明说去编辑改。
+  void _undoPoolHistory(
+    BuildContext context,
+    ExitPool pool,
+    ScrollHistoryAction action,
+  ) {
+    if (action.category == '链变化' && action.previousChainIds != null) {
+      engine.upsertPool(pool.copyWith(chainNodeIds: action.previousChainIds));
+      showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
+      return;
+    }
+    if (action.category == '当前切换') {
+      if (pool.selectorType == SelectorType.manual) {
+        engine.upsertPool(
+          pool.copyWith(
+            selectedNodeId: action.previousNodeId,
+            clearSelectedNodeId: action.previousNodeId == null,
+          ),
+        );
+        showSkySnackBar(context, '已撤销当前切换，恢复上一个固定节点');
+      } else {
+        showSkySnackBar(context, '自动类模式的当前由测速决定，不能直接撤销切换；点「编辑」可改模式或固定节点');
+      }
+    }
+  }
+
+  /// One pool as the standard pool card （首页直接复制
+  /// 代理 → 出口同一张卡）: pool name 左 + 调色板/展开右，
+  /// attribute badges 紧接标题满排，当前 / 成员 / 测速
+  /// summary 四事实内，expanded 信息 / 内容 / 操作
+  /// （展开只信息、无节点列表）, slot 测速 (primary) with
+  /// 编辑 / 设为默认出口文字后下方右往左续排. The 内容
+  /// panel is embedded, so it repeats neither the summary
+  /// nor the slot actions.
   /// 首页默认出口与其它路线池共用这一个构造，大小功能全
   /// 一样；[defaultExit] 只把兜底徽标换成默认出口（同一事实
   /// 只说一次，final-direct 时说默认直连）。
@@ -4888,6 +5008,11 @@ class _DashboardPageState extends State<DashboardPage>
       roleWording:
           defaultExit ? PoolRoleWording.defaultExit : PoolRoleWording.fallback,
     );
+    final DateTime? probeStamp = timing.lastAttemptAt != null &&
+            (timing.lastProbeAt == null ||
+                timing.lastAttemptAt!.isAfter(timing.lastProbeAt!))
+        ? timing.lastAttemptAt
+        : timing.lastProbeAt;
     final Widget card = PoolStandardCard(
       key: padded ? ValueKey<String>('exit-route-pool-${pool.id}') : null,
       kind: ProxyCardKind.pool,
@@ -4899,22 +5024,17 @@ class _DashboardPageState extends State<DashboardPage>
       dragHandle: dragHandle,
       primaryAction: ProxyCardPrimaryAction(
         label: speedTesting ? '测速中' : '测速',
-        icon: Icons.bolt_outlined,
         enabled: !speedTesting,
         busy: speedTesting,
         onTap: () => _speedTestPool(pool),
       ),
       extraActions: <Widget>[
         PoolBottomAction(
-          icon: Icons.edit_outlined,
           label: '编辑',
           onTap: () => _editPool(pool),
         ),
         if (poolCanSetDefaultExit(pool))
           PoolBottomAction(
-            icon: isDefault
-                ? Icons.check_circle_outline
-                : Icons.outlined_flag_outlined,
             label: isDefault ? '已是默认出口' : '设为默认出口',
             onTap: isDefault
                 ? null
@@ -4930,6 +5050,48 @@ class _DashboardPageState extends State<DashboardPage>
       // 走向说明与故障切换事件在面板信息段（同一模板一处，
       // 与代理页共用）；操作段只留链池操作，不重复事件。
       actions: pool.isChain ? _chainPoolOps(pool) : const SizedBox.shrink(),
+      // 历史快照：与代理/策略同一口径（成员 =
+      // poolMembers），首页卡就是代理出口池卡的复制，
+      // 信息行/历史/操作全共用，不另造一套。
+      historyMemberIds: <String>[for (final ProxyNode n in members) n.id],
+      historyMemberNames: <String, String>{
+        for (final ProxyNode n in members) n.id: n.name,
+      },
+      historyCurrentId: node?.id,
+      // 链池历史标签三页同一口径（整链 join，失效跳也
+      // 照写），跨页观察不误记当前切换。
+      historyCurrentLabel: pool.isChain
+          ? pool.chainNodeIds
+              .map((String id) => exitById[id]?.name ?? '失效跳')
+              .join(' → ')
+          : node?.name ??
+              switch (current.basis) {
+                CurrentExitBasis.direct => '直连',
+                CurrentExitBasis.reject => '拦截',
+                _ => '无',
+              },
+      historyChainIds: pool.chainNodeIds,
+      historyChainLabel: pool.chainNodeIds
+          .map((String id) => exitById[id]?.name ?? '失效跳')
+          .join(' → '),
+      historyProbeStamp: probeStamp,
+      historyProbeAllFailed: timing.lastAttemptAllFailed,
+      onHistoryRetest: () => _speedTestPool(pool),
+      onHistoryJumpNode: (String nodeId) {
+        final ExitNode? exit = exitById[nodeId];
+        if (exit == null) {
+          showSkySnackBar(context, '该节点已不存在，无法打开详情');
+          return;
+        }
+        showNodeDetailSheet(
+          context,
+          controller: widget.controller,
+          node: exit,
+          onConfigChanged: engine.notifyExternalConfigChange,
+        );
+      },
+      onHistoryUndo: (ScrollHistoryAction action) =>
+          _undoPoolHistory(context, pool, action),
     );
     if (!padded) return card;
     return Padding(
@@ -5116,19 +5278,15 @@ class _DashboardPageState extends State<DashboardPage>
                     // choosing goes through the editor below.
                     onSelectionOverride: (_) {},
                     onEditPoolOverride: () async {
-                      String labelOf(String nodeId) =>
-                          nodeId == kDirectMemberId
-                              ? '直连 DIRECT'
-                              : nodeId == kRejectMemberId
-                                  ? '拦截 REJECT'
-                                  : engine.nodes
-                                      .firstWhere(
-                                          (ProxyNode n) => n.id == nodeId)
-                                      .name;
-                      final Map<String, ExitNode> exitById =
-                          <String, ExitNode>{
-                        for (final ExitNode exit in widget.exits)
-                          exit.id: exit,
+                      String labelOf(String nodeId) => nodeId == kDirectMemberId
+                          ? '直连 DIRECT'
+                          : nodeId == kRejectMemberId
+                              ? '拦截 REJECT'
+                              : engine.nodes
+                                  .firstWhere((ProxyNode n) => n.id == nodeId)
+                                  .name;
+                      final Map<String, ExitNode> exitById = <String, ExitNode>{
+                        for (final ExitNode exit in widget.exits) exit.id: exit,
                       };
                       final PoolEditorResult? result =
                           await showPoolEditorSheet(
@@ -5161,8 +5319,8 @@ class _DashboardPageState extends State<DashboardPage>
                         otherPoolNames: <String>[
                           for (final ExitPool p in engine.profile.pools)
                             if (p.id != currentPool.id) p.name,
-                          for (final ExitPool p in engine
-                              .profile.preservedBuiltinPools.values)
+                          for (final ExitPool p
+                              in engine.profile.preservedBuiltinPools.values)
                             if (p.id != currentPool.id &&
                                 engine.profile.poolById(p.id) == null)
                               p.name,
@@ -5174,9 +5332,8 @@ class _DashboardPageState extends State<DashboardPage>
                         ],
                         allowDelete: false,
                         globalProbeUrl: engine.globalProbeUrl,
-                        probeUrlTester: (String url) =>
-                            engine.probeUrlReachable(url,
-                                poolId: currentPool.id),
+                        probeUrlTester: (String url) => engine
+                            .probeUrlReachable(url, poolId: currentPool.id),
                         boundRuleCount: engine.profile.policies
                             .where((FlowPolicy pol) =>
                                 pol.poolId == currentPool.id)
@@ -5494,7 +5651,7 @@ class _DashboardPageState extends State<DashboardPage>
                               ).pageTitle().copyWith(fontSize: AppType.metric),
                             ),
                           ),
-                          TextButton.icon(
+                          TextButton(
                             onPressed: _probing
                                 ? null
                                 : () {
@@ -5505,8 +5662,7 @@ class _DashboardPageState extends State<DashboardPage>
                                       }
                                     });
                                   },
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: Text(context.tr(_probing ? '测速中…' : '重新测速')),
+                            child: Text(context.tr(_probing ? '测速中…' : '重新测速')),
                           ),
                         ],
                       ),

@@ -1071,6 +1071,63 @@ class _NetworkCardState extends State<NetworkCard> {
   }) {
     final String family = ipv6 ? 'IPv6' : 'IPv4';
     final bool hasIp = state.ip.contains('.') || state.ip.contains(':');
+    final Widget badge = Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.sm,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.primarySolid.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text(
+        family,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: context.palette.primarySolid,
+          fontSize: AppType.label,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+    final Widget ipText = Text(
+      state.ip,
+      style: AppText.of(context).body().copyWith(
+            fontSize: AppType.bodyStrong,
+            fontWeight: FontWeight.w700,
+            fontFamily: hasIp ? AppFonts.mono : null,
+            color: state.failed
+                ? context.palette.warning
+                : context.palette.textPrimary,
+          ),
+    );
+    final Widget detailText = Text(
+      state.detail,
+      style: AppText.of(context).bodySmall().copyWith(
+            color: state.failed
+                ? context.palette.warning
+                : context.palette.textSecondary,
+          ),
+    );
+    final Widget? copyButton = !hasIp
+        ? null
+        : IconButton(
+            key: ValueKey<String>('network-exit-copy-${family.toLowerCase()}'),
+            tooltip: context.pick('复制 $family 出口 IP', 'Copy $family exit IP'),
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            padding: EdgeInsets.zero,
+            onPressed: () => _copy(state.ip, '$family 出口 IP'),
+            icon: Icon(
+              Icons.copy_outlined,
+              size: 18,
+              color: context.palette.textSecondary,
+            ),
+          );
+    final Widget chevron = Icon(
+      Icons.chevron_right,
+      size: 20,
+      color: context.palette.textSecondary,
+    );
     final Widget row = Container(
       constraints: const BoxConstraints(minHeight: 44),
       padding: const EdgeInsets.symmetric(
@@ -1083,75 +1140,53 @@ class _NetworkCardState extends State<NetworkCard> {
         borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: context.palette.border),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.sm,
-              vertical: AppSpacing.xs,
-            ),
-            decoration: BoxDecoration(
-              color: context.palette.primarySolid.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-            child: Text(
-              family,
-              style: TextStyle(
-                color: context.palette.primarySolid,
-                fontSize: AppType.label,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
+      // 流式卡展开区在右侧开关旁只有窄流区（320px+2x
+      // 字号时约 150px）：徽标+复制+箭头是固定宽，再
+      // 横排会溢出。窄时改上下排——徽标/复制/箭头一行
+      // （徽标可缩可换行），IP 与地区整宽在下换行，
+      // 不截断、不溢出，复制触控仍 44。
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.maxWidth < 200) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  state.ip,
-                  style: AppText.of(context).body().copyWith(
-                        fontSize: AppType.bodyStrong,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: hasIp ? AppFonts.mono : null,
-                        color: state.failed
-                            ? context.palette.warning
-                            : context.palette.textPrimary,
-                      ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Flexible(child: badge),
+                    const Spacer(),
+                    if (copyButton != null) copyButton,
+                    chevron,
+                  ],
                 ),
+                const SizedBox(height: AppSpacing.xs),
+                ipText,
                 const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  state.detail,
-                  style: AppText.of(context).bodySmall().copyWith(
-                        color: state.failed
-                            ? context.palette.warning
-                            : context.palette.textSecondary,
-                      ),
-                ),
+                detailText,
               ],
-            ),
-          ),
-          if (hasIp)
-            IconButton(
-              key:
-                  ValueKey<String>('network-exit-copy-${family.toLowerCase()}'),
-              tooltip: context.pick('复制 $family 出口 IP', 'Copy $family exit IP'),
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              padding: EdgeInsets.zero,
-              onPressed: () => _copy(state.ip, '$family 出口 IP'),
-              icon: Icon(
-                Icons.copy_outlined,
-                size: 18,
-                color: context.palette.textSecondary,
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              badge,
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    ipText,
+                    const SizedBox(height: AppSpacing.xxs),
+                    detailText,
+                  ],
+                ),
               ),
-            ),
-          Icon(
-            Icons.chevron_right,
-            size: 20,
-            color: context.palette.textSecondary,
-          ),
-        ],
+              if (copyButton != null) copyButton,
+              chevron,
+            ],
+          );
+        },
       ),
     );
     return Semantics(

@@ -7,8 +7,11 @@ import 'package:flutter/material.dart';
 import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import 'card_style.dart';
+import 'scroll_card.dart';
+import 'sky_card_template.dart';
 
 export 'card_style.dart';
+export 'scroll_card.dart';
 export 'sky_card_template.dart';
 
 /// Card system: built-in templates, visual resolution and the
@@ -29,6 +32,13 @@ export 'sky_card_template.dart';
 /// ([CardTemplates.blank], a plain surface with no decoration).
 /// Either way only the fields the user actually changes are
 /// written, as a sparse diff — see card_style.dart.
+///
+/// 流式卡定版：先排右侧开关再左侧文字（距开关一字才换行、
+/// 开关不随文字变动），剩余开关下方右往左满排续排，按钮
+/// 只文字（调色板/展开图标锚点），展开同规则，属性左到右
+/// 满排换行一字距，标题左、调色板/展开右，摘要四事实，
+/// 「更多」最右下。本层解析停用旧设置：左右间距/固定高度/
+/// 信息四档/徽标形/密度只兼容旧存档，不再影响排版。
 
 /// Full template definitions for the ten built-in appearances.
 abstract final class CardTemplates {
@@ -227,6 +237,8 @@ abstract final class CardTemplates {
       subtitleFontSize: AppType.bodySmall,
       latencyColor: latencyColor,
       latencyFontSize: AppType.bodyCompact,
+      // 徽标形/密度/高度/左右间距为停用兼容字段：模板副本
+      // 仍填默认值保持完整，解析不读用户存的值、保存不写。
       badgeShape: badgeShape,
       badgeBackgroundColor: badgeBackgroundColor,
       density: CardDensity.standard,
@@ -240,21 +252,49 @@ abstract final class CardTemplates {
       adaptiveHeight: true,
       fixedHeight: 168,
       railGap: CardCustomStyle.defaultRailGap,
+      // 滚动卡 defaults, filled so a materialised template is
+      // complete: scrolling on for every card, vertical, two
+      // lines, screen follows the theme. The colour twins
+      // (screen / info title / content / status) start from
+      // this template's own inks so the editor's swatches show
+      // real colours; diffing drops them again when untouched,
+      // so sparse styles keep following the theme.
+      scrollMode: ScrollCardMode.vertical,
+      scrollLines: 2,
+      scrollShowAll: false,
+      scrollInterval: 3,
+      scrollSpeed: 1,
+      scrollEnabled: true,
+      scrollHistoryEnabled: true,
+      scrollExpandScroll: false,
+      screenColorMode: ScrollScreenColorMode.followTheme,
+      screenBuiltin: 'deepSea',
+      screenColor: badgeBackgroundColor,
+      infoTitleColor: titleColor,
+      infoTitleSize: ScrollCardSettings.defaultTitleSize,
+      infoContentColor: subtitleColor,
+      infoContentSize: ScrollCardSettings.defaultContentSize,
+      statusTextColor: latencyColor,
+      statusTextSize: ScrollCardSettings.defaultStatusSize,
+      hiddenControls: const <String>[],
+      controlOrder: const <String>[],
     );
   }
 
   /// Fills [patch]'s sparse custom values from its appearance
   /// template, producing the complete copy custom editing starts
-  /// from. Appearance / info style / checked fields are decided
-  /// too (falling back to the factory defaults), so the result
-  /// can be saved as a named preset as-is.
+  /// from. Appearance is decided too (falling back to the
+  /// factory default); legacy info-style / checked fields are
+  /// carried only for archive compatibility. The result can be
+  /// saved as a named preset as-is.
   static CardStylePatch materialize(CardStylePatch patch, SkyPalette palette) {
     final CardAppearance appearance =
         patch.appearance ?? CardAppearance.creamGradient;
     final CardStylePatch template = of(appearance, palette);
     return CardStylePatch(
       appearance: appearance,
-      infoStyle: patch.infoStyle ?? template.infoStyle,
+      // 信息四档已停用：物化恒详细，旧预设的档位不复活。
+      infoStyle: CardInfoStyle.detailed,
       fields: patch.fields ?? template.fields,
       custom:
           (patch.custom ?? const CardCustomStyle()).mergeOver(template.custom!),
@@ -403,7 +443,7 @@ class CardVisualSpec {
   /// 0..1; see [shadows].
   final double shadowStrength;
 
-  /// Inner padding with the density factor already applied.
+  /// Inner padding (density no longer scales it).
   final double padding;
 
   final bool showAccentBar;
@@ -452,7 +492,11 @@ class CardVisualSpec {
   /// Label colour on a [dangerColor] fill (error badge/button).
   final Color onDangerColor;
 
+  /// Template-owned legacy badge shape; user archives no
+  /// longer override it （徽标形入口已删）。
   final CardBadgeShape badgeShape;
+
+  /// 卡内小块底色（theme colour, still editable).
   final Color badgeBackgroundColor;
 
   /// [badgeBackgroundColor] composited over each card
@@ -486,6 +530,8 @@ class CardVisualSpec {
   /// Shadow colour for nested surfaces on this card.
   final Color shadowColor;
 
+  /// Always [CardDensity.standard]: density is a legacy
+  /// archive field and no longer scales spacing.
   final CardDensity density;
 
   /// Text line-height multiplier.
@@ -504,18 +550,19 @@ class CardVisualSpec {
   /// derived text / shadow choices).
   final bool isDark;
 
-  /// 自适应高度 (default on): height fits content. Off: the
-  /// card is exactly [fixedHeight] tall, content scrolls.
+  /// Always true: 流式卡高度随内容，旧固定高度设置已停用。
   final bool adaptiveHeight;
+
+  /// Legacy fixed-height value, kept for API compatibility;
+  /// never applied.
   final double fixedHeight;
 
-  /// 左右间距 (8–32, default 14): gap between the left
-  /// information column and the right function rail of
-  /// `SkyCardTemplate`, template-filled and clamped.
+  /// Legacy 左右间距兼容读数，恒旧默认值。流式卡文字距开关
+  /// 固定一个中文字符，模板不再读这个值。
   final double railGap;
 
-  /// Gap between information rows, density-scaled.
-  double get rowGap => AppSpacing.sm * density.factor;
+  /// Gap between information rows (fixed; density retired).
+  double get rowGap => AppSpacing.sm;
 
   List<BoxShadow> get shadows {
     if (shadowStrength <= 0) return const <BoxShadow>[];
@@ -1068,7 +1115,7 @@ class CardVisualSpec {
     Color latencyColor =
         ensureTinted(c.latencyColor ?? template.latencyColor!, backgrounds);
 
-    // 徽标底： an explicit user fill is kept; a template fill
+    // 卡内小块底： an explicit user fill is kept; a template fill
     // is kept while title / subtitle / latency all pass on it,
     // nudged in lightness when only just short (palette
     // templates' latency on the muted chip), and re-seeded
@@ -1176,8 +1223,8 @@ class CardVisualSpec {
       borderWidth: c.borderWidth ?? 1,
       borderRainbow: c.borderRainbow ?? false,
       shadowStrength: c.shadowStrength ?? 0.45,
-      padding: (c.padding ?? AppSpacing.cardPadding) *
-          (c.density ?? CardDensity.standard).factor,
+      // 密度已停用：内边距只由 padding 本身决定。
+      padding: c.padding ?? AppSpacing.cardPadding,
       showAccentBar: c.showAccentBar ?? false,
       accentBarColor: c.accentBarColor ?? template.accentBarColor!,
       accentBarWidth: c.accentBarWidth ?? 4,
@@ -1199,7 +1246,8 @@ class CardVisualSpec {
       warningColor: warningColor,
       dangerColor: dangerColor,
       onDangerColor: ensureContrast(AppColors.white, <Color>[dangerColor]),
-      badgeShape: c.badgeShape ?? CardBadgeShape.pill,
+      // 徽标形已停用为用户设置：只取模板自带形状。
+      badgeShape: template.badgeShape ?? CardBadgeShape.pill,
       badgeBackgroundColor: badgeBackgroundColor,
       badgeBackgrounds: List<Color>.unmodifiable(badgeBackgrounds),
       badgeBackgroundExplicit: badgeExplicit,
@@ -1211,7 +1259,7 @@ class CardVisualSpec {
           ensureContrast(palette.capsuleSelectedText, <Color>[titleColor]),
       shadowColor: (isDark ? AppColors.black : const Color(0xFF3C2814))
           .withValues(alpha: 0.35),
-      density: c.density ?? CardDensity.standard,
+      density: CardDensity.standard,
       lineSpacing: c.lineSpacing ?? 1.35,
       fontScale: fontScale,
       blurSigma: c.blurSigma ?? 0,
@@ -1220,10 +1268,11 @@ class CardVisualSpec {
       borderEffectSpeed: c.borderEffectSpeed ?? 1,
       borderEffectIntensity: c.borderEffectIntensity ?? 0.7,
       isDark: isDark,
-      adaptiveHeight: c.adaptiveHeight ?? true,
-      fixedHeight: c.fixedHeight ?? 168,
-      railGap: (c.railGap ?? CardCustomStyle.defaultRailGap)
-          .clamp(CardCustomStyle.minRailGap, CardCustomStyle.maxRailGap),
+      // 流式卡停用项：卡高恒随内容、文字距开关恒一字，
+      // 旧存档的固定高度/左右间距解析时不读。
+      adaptiveHeight: true,
+      fixedHeight: 168,
+      railGap: CardCustomStyle.defaultRailGap,
     );
   }
 }
@@ -1389,9 +1438,9 @@ extension CardStyleContext on BuildContext {
       getInheritedWidgetOfExactType<_CardStyleScope>()?.setLibrary;
 }
 
-/// One information value a card can show. [field] decides whether
-/// the active info style renders it; [label] overrides the field
-/// name; [tone] colours the value / badge.
+/// One information value a card can show. [field] keys it
+/// against the resolved field set; [label] overrides the field
+/// name; [tone] colours the value.
 class CardInfoItem {
   const CardInfoItem({
     required this.field,
@@ -1408,10 +1457,12 @@ class CardInfoItem {
   final IconData? icon;
 }
 
-/// Renders [items] in the style's info layout: 简洁 one wrapped
-/// line, 详细 label/value rows, 徽标 chips, 自定义 checked fields
-/// as a two-column tile grid. Items outside the effective field
-/// set are dropped; latency always uses its own colour/size.
+/// Renders [items] as expanded information rows: label column
+/// left-aligned, value following it and wrapping in full
+/// （流式卡展开同规则）. The legacy 简洁/徽标/自定义 layouts are
+/// retired — every style renders these rows. Items outside
+/// the effective field set are dropped; latency always uses
+/// its own colour/size.
 class CardInfoView extends StatelessWidget {
   const CardInfoView({
     super.key,
@@ -1443,12 +1494,7 @@ class CardInfoView extends StatelessWidget {
     final List<CardInfoItem> visible = _visible;
     if (visible.isEmpty) return const SizedBox.shrink();
     final CardVisualSpec visual = spec ?? style.visual(context.palette);
-    return switch (style.infoStyle) {
-      CardInfoStyle.compact => _compact(context, visual, visible),
-      CardInfoStyle.detailed => _rows(context, visual, visible),
-      CardInfoStyle.badge => _badges(context, visual, visible),
-      CardInfoStyle.custom => _tiles(context, visual, visible),
-    };
+    return _rows(context, visual, visible);
   }
 
   String _label(BuildContext context, CardInfoItem item) =>
@@ -1492,27 +1538,7 @@ class CardInfoView extends StatelessWidget {
         color: visual.subtitleColor,
       );
 
-  Widget _compact(
-      BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
-    return Wrap(
-      spacing: AppSpacing.md * visual.density.factor,
-      runSpacing: visual.rowGap / 2,
-      children: <Widget>[
-        for (final CardInfoItem item in visible)
-          Text.rich(
-            TextSpan(children: <InlineSpan>[
-              TextSpan(
-                  text: '${_label(context, item)} ',
-                  style: _labelStyle(visual)),
-              TextSpan(
-                  text: item.value, style: _valueStyle(context, visual, item)),
-            ]),
-          ),
-      ],
-    );
-  }
-
-  /// 详细行（定版展开信息左对齐）：标签定宽一列——列宽取
+  /// 展开信息行（流式卡展开左对齐）：标签定宽一列——列宽取
   /// 本卡最长标签的实测宽（随样式字号与系统字号），每行
   /// 同宽；值紧跟标签左对齐、长值在值列内整宽换行。
   /// 不标签贴左值贴右成墙、不两端对齐。任一行有图标时
@@ -1568,7 +1594,7 @@ class CardInfoView extends StatelessWidget {
                   style: labelStyle,
                 ),
               ),
-              SizedBox(width: AppSpacing.sm * visual.density.factor),
+              const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
                   visible[i].value,
@@ -1584,59 +1610,12 @@ class CardInfoView extends StatelessWidget {
       ],
     );
   }
-
-  Widget _badges(
-      BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
-    return Wrap(
-      spacing: AppSpacing.sm * visual.density.factor,
-      runSpacing: AppSpacing.sm * visual.density.factor,
-      children: <Widget>[
-        for (final CardInfoItem item in visible)
-          CardInfoBadge(
-            label: _label(context, item),
-            value: item.value,
-            icon: item.icon,
-            tone: item.tone,
-            isLatency: item.field == CardInfoField.latency,
-            spec: visual,
-          ),
-      ],
-    );
-  }
-
-  Widget _tiles(
-      BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double gap = AppSpacing.sm * visual.density.factor;
-        final int columns = constraints.maxWidth >= 300 ? 2 : 1;
-        final double tileWidth =
-            (constraints.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: <Widget>[
-            for (final CardInfoItem item in visible)
-              SizedBox(
-                width: tileWidth,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(_label(context, item), style: _labelStyle(visual)),
-                    Text(item.value, style: _valueStyle(context, visual, item)),
-                  ],
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
 }
 
-/// One field chip in 徽标 style: shape and fill come from the
-/// spec; a user-picked badge fill wins over per-tone tints, and
-/// the latency badge keeps the latency colour.
+/// Legacy field chip, kept for API compatibility only:
+/// [CardInfoView] no longer renders chips （信息四档已停用，
+/// 属性由模板层左到右满排）。Shape/fill still read the spec
+/// if a caller builds one directly.
 class CardInfoBadge extends StatelessWidget {
   const CardInfoBadge({
     super.key,
@@ -1676,8 +1655,8 @@ class CardInfoBadge extends StatelessWidget {
     return Container(
       constraints: BoxConstraints(minHeight: height),
       padding: EdgeInsets.symmetric(
-        horizontal: AppSpacing.s10 * spec.density.factor,
-        vertical: AppSpacing.xs * spec.density.factor,
+        horizontal: AppSpacing.s10,
+        vertical: AppSpacing.xs,
       ),
       decoration: BoxDecoration(
         color: fill,
@@ -1905,22 +1884,22 @@ class SkyCard extends StatefulWidget {
   /// key numbers stay visible, body folds away).
   final Widget? collapsedSummary;
 
-  /// Key on the fold capsule, for tests / finders.
+  /// Key on the fold anchor, for tests / finders.
   final Key? foldKey;
 
-  /// Home shells opt out of fixed-height internal scrolling
-  /// (nested scroll on the home page is unusable); appearance
-  /// still follows the style.
+  /// Legacy opt-out kept for call-site compatibility: card
+  /// height always fits content now （固定高度已停用）, so this
+  /// no longer changes layout.
   final bool ignoreFixedHeight;
   final EdgeInsetsGeometry? margin;
 
   /// The wrapped content's own inner layout padding. The
-  /// style's padding / density still apply on top of it (see
-  /// [_SkyCardState._effectivePadding]), so those settings are
+  /// style's padding still applies on top of it (see
+  /// [_SkyCardState._effectivePadding]), so that setting is
   /// never dead on real cards that pass their own padding.
   final EdgeInsetsGeometry? contentPadding;
 
-  /// Keep trailing + fold capsule on the title row (top-right)
+  /// Keep trailing + fold anchor on the title row (top-right)
   /// even on narrow widths, instead of stacking them under the
   /// title. Home cards set this so the unified style button
   /// stays at the same top-right spot on a phone; the title /
@@ -1990,16 +1969,15 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (hasHeader) SizedBox(height: AppSpacing.md * spec.density.factor),
+          if (hasHeader) const SizedBox(height: AppSpacing.md),
           if (widget.items.isNotEmpty)
             CardInfoView(style: widget.style, items: widget.items, spec: spec),
           if (widget.child != null) ...<Widget>[
-            if (widget.items.isNotEmpty)
-              SizedBox(height: AppSpacing.md * spec.density.factor),
+            if (widget.items.isNotEmpty) const SizedBox(height: AppSpacing.md),
             _scaledContent(context, spec, widget.child!),
           ],
           if (widget.footer != null) ...<Widget>[
-            SizedBox(height: AppSpacing.md * spec.density.factor),
+            const SizedBox(height: AppSpacing.md),
             _scaledContent(context, spec, widget.footer!),
           ],
         ],
@@ -2012,7 +1990,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        if (hasHeader) SizedBox(height: AppSpacing.sm * spec.density.factor),
+        if (hasHeader) const SizedBox(height: AppSpacing.sm),
         _scaledContent(context, spec, widget.collapsedSummary!),
       ],
     );
@@ -2068,19 +2046,26 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
     // palette's text colours, so a dark appearance in the
     // light app theme (or a light one in the dark theme, or a
     // custom dark fill) never strands dark-on-dark content.
-    content = Theme(
-      data: spec.cardTheme(Theme.of(context)),
-      child: DefaultTextStyle.merge(
-        style: TextStyle(
-          fontFamily: AppFonts.ui,
-          fontFamilyFallback: AppFonts.uiFallback,
-          fontSize: AppType.body * spec.fontScale,
-          height: spec.lineSpacing,
-          color: spec.bodyColor,
-        ),
-        child: IconTheme.merge(
-          data: IconThemeData(color: spec.subtitleColor),
-          child: content,
+    // 滚动卡 settings ride down with the resolved style: every
+    // card scrolls by default, a scope layer retunes a card
+    // type, and a slot layer can stop one single card
+    // (scrollEnabled false) without touching the rest.
+    content = ScrollCardScope(
+      settings: widget.style.scrollSettings,
+      child: Theme(
+        data: spec.cardTheme(Theme.of(context)),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(
+            fontFamily: AppFonts.ui,
+            fontFamilyFallback: AppFonts.uiFallback,
+            fontSize: AppType.body * spec.fontScale,
+            height: spec.lineSpacing,
+            color: spec.bodyColor,
+          ),
+          child: IconTheme.merge(
+            data: IconThemeData(color: spec.subtitleColor),
+            child: content,
+          ),
         ),
       ),
     );
@@ -2183,15 +2168,8 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         child: card,
       );
     }
-    if (!spec.adaptiveHeight && !widget.ignoreFixedHeight) {
-      // Fixed-height layout: one height for every card in the
-      // list; content taller than the card scrolls inside it
-      // instead of being clipped away.
-      card = SizedBox(
-        height: spec.fixedHeight,
-        child: SingleChildScrollView(child: card),
-      );
-    }
+    // 卡高恒随内容（流式卡）：旧固定高度分支已删，
+    // spec.adaptiveHeight 恒真、ignoreFixedHeight 仅兼容。
     if (widget.margin != null) {
       card = Padding(padding: widget.margin!, child: card);
     }
@@ -2217,7 +2195,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
     );
   }
 
-  /// Style padding / density, truly applied: without
+  /// Style padding, truly applied: without
   /// [SkyCard.contentPadding] the style padding is the padding.
   /// With it, the content's own padding scales by
   /// style-padding / cardPadding (1 at the template default, so
@@ -2269,47 +2247,28 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
           ),
       ],
     );
-    final Widget? capsule = !widget.collapsible
+    // 展开/收起图标锚点（流式卡定版 §3/§7）：只留箭头
+    // 图标、语义标签保留「展开/收起」，与调色板图标
+    // 同高；点按仍由整行 header 的 GestureDetector 接。
+    final Widget? foldAnchor = !widget.collapsible
         ? null
-        : Container(
-            key: widget.foldKey,
-            constraints: const BoxConstraints(minHeight: 36),
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s10, vertical: AppSpacing.xs),
-            decoration: BoxDecoration(
-              color: spec.badgeBackgroundColor,
-              border: Border.all(color: spec.borderColor),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (!(widget.keepHeaderControlsInline &&
-                    MediaQuery.textScalerOf(context).scale(1) > 1.3))
-                  Flexible(
-                    child: Text(
-                      _isExpanded
-                          ? context.pick('收起', 'Collapse')
-                          : context.pick('展开', 'Expand'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: AppFonts.ui,
-                        fontFamilyFallback: AppFonts.uiFallback,
-                        fontSize: AppType.caption * spec.fontScale,
-                        fontWeight: FontWeight.w700,
-                        color: spec.badgeForegroundColor,
-                      ),
-                    ),
-                  ),
-                AnimatedRotation(
-                  turns: _isExpanded ? 0.5 : 0,
-                  duration: AppMotion.effective(context, AppMotion.quick),
-                  child: Icon(Icons.keyboard_arrow_down,
-                      size: 18 * spec.fontScale,
-                      color: spec.badgeForegroundColor),
-                ),
-              ],
+        : Semantics(
+            button: true,
+            expanded: _isExpanded,
+            label: _isExpanded
+                ? context.pick('收起', 'Collapse')
+                : context.pick('展开', 'Expand'),
+            child: SizedBox(
+              key: widget.foldKey,
+              width: SkyCardTemplate.expandCapsuleHeight,
+              height: SkyCardTemplate.expandCapsuleHeight,
+              child: AnimatedRotation(
+                turns: _isExpanded ? 0.5 : 0,
+                duration: AppMotion.effective(context, AppMotion.quick),
+                child: Icon(Icons.keyboard_arrow_down,
+                    size: 18 * spec.fontScale,
+                    color: spec.badgeForegroundColor),
+              ),
             ),
           );
     final Widget header = LayoutBuilder(
@@ -2319,9 +2278,9 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                 MediaQuery.textScalerOf(context).scale(1) > 1.3);
         final List<Widget> controls = <Widget>[
           if (widget.trailing != null) widget.trailing!,
-          if (capsule != null) ...<Widget>[
+          if (foldAnchor != null) ...<Widget>[
             const SizedBox(width: AppSpacing.sm),
-            capsule,
+            foldAnchor,
           ],
         ];
         if (stack && controls.isNotEmpty) {
@@ -2333,7 +2292,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                 children: <Widget>[
                   if (widget.leading != null) ...<Widget>[
                     widget.leading!,
-                    SizedBox(width: AppSpacing.md * spec.density.factor),
+                    const SizedBox(width: AppSpacing.md),
                   ],
                   Expanded(child: titleColumn),
                 ],
@@ -2352,7 +2311,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
           children: <Widget>[
             if (widget.leading != null) ...<Widget>[
               widget.leading!,
-              SizedBox(width: AppSpacing.md * spec.density.factor),
+              const SizedBox(width: AppSpacing.md),
             ],
             Expanded(child: titleColumn),
             if (widget.trailing != null)
@@ -2362,9 +2321,9 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                   child: widget.trailing!,
                 ),
               ),
-            if (capsule != null) ...<Widget>[
+            if (foldAnchor != null) ...<Widget>[
               const SizedBox(width: AppSpacing.sm),
-              capsule,
+              foldAnchor,
             ],
           ],
         );

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'scroll_card.dart';
+
 /// Card style system: data model (no rendering).
 ///
 /// Three layers decide how any card looks, weakest first:
@@ -35,6 +37,16 @@ import 'package:flutter/material.dart';
 /// into the config and blocks the layers below from showing
 /// through everywhere else.
 ///
+/// 流式卡定版（2027-01-02，旧卡规则全部作废）：先排右侧
+/// 开关再排左侧文字，文字距开关一个中文字符才换行，开关
+/// 不随文字变动；文字结束后剩余开关在下方右往左满排续排；
+/// 按钮只显示文字（调色板/展开为图标锚点），展开同规则；
+/// 属性左到右满排换行、间距一字，标题左、调色板与展开在
+/// 右，摘要最多四事实，「更多」在最右下。排版由模板层
+/// 实现；本层只保留主题/滚动屏等仍生效的设置，旧的左右
+/// 间距、自适应/固定高度、信息样式四档、徽标形、密度只
+/// 留模型字段兼容旧存档，解析时一律停用、不再露出入口。
+///
 /// Rendering lives in card_system.dart ([SkyCard] is re-exported
 /// from there together with this file), the draft editor (sticky
 /// real-card preview, save / cancel / undo) in
@@ -67,7 +79,10 @@ enum CardAppearance {
   }
 }
 
-/// How a card lays out its information fields.
+/// Legacy information-layout档位，兼容旧存档保留。
+/// 流式卡不再按四档排版：[CardStyleConfig.resolve] 一律
+/// 解析为 [CardInfoStyle.detailed]（字段全显、展开左对齐
+/// 行），编辑器不再露出四档入口，旧存档的值不生效。
 enum CardInfoStyle {
   compact('简洁', 'Compact'),
   detailed('详细', 'Detailed'),
@@ -87,10 +102,10 @@ enum CardInfoStyle {
   }
 }
 
-/// A checkable information field a card can show. Callers supply
-/// values keyed by field; the info style decides which of the
-/// supplied fields are actually rendered (custom = the user's
-/// checked set).
+/// An information field a card can show. Callers supply values
+/// keyed by field; the resolved field set is the card kind's
+/// full set (流式卡摘要四事实由模板层截取，展开全显），旧的
+/// 勾选字段集只兼容旧存档、不再决定显隐。
 enum CardInfoField {
   status('状态', 'Status'),
   route('走向', 'Route'),
@@ -113,12 +128,10 @@ enum CardInfoField {
     return null;
   }
 
-  /// Fields [style] shows on a [kind] card when the user has not
-  /// checked a custom set. Only fields that kind of card really
-  /// renders are ever returned, so 简洁 on a subscription card
-  /// keeps its traffic bar instead of hiding everything the card
-  /// has. [CardInfoStyle.custom] uses [customDefaults] (clipped
-  /// to the kind) until the user ticks their own fields.
+  /// Legacy per-style field matrix, kept only so old archives /
+  /// audits can still read it. Resolution no longer consults
+  /// the non-detailed rows: every kind resolves to its full
+  /// [CardKind.fields] set.
   static List<CardInfoField> defaultsFor(CardInfoStyle style,
       [CardKind kind = CardKind.all]) {
     List<CardInfoField> pick(List<CardInfoField> wanted) => <CardInfoField>[
@@ -190,11 +203,10 @@ enum CardStyleScope {
   }
 }
 
-/// Which real card a style lands on. Each kind renders only its
-/// own [fields] — the editor offers exactly those checkboxes and
-/// previews that card, instead of offering every field on every
-/// card (速度 / 连接数 / 时长 were removed from [CardInfoField]
-/// for the same reason: no real card ever rendered them).
+/// Which real card a style lands on. Each kind renders its
+/// own [fields] in full （流式卡展开全显） and the editor
+/// previews that card (速度 / 连接数 / 时长 were removed from
+/// [CardInfoField] because no real card ever rendered them).
 enum CardKind {
   rule('规则卡', 'Rule Card', <CardInfoField>[
     CardInfoField.status,
@@ -388,8 +400,9 @@ enum CardGradientDirection {
   }
 }
 
-/// Shape of the badges in [CardInfoStyle.badge] (and of field
-/// chips generally).
+/// Legacy badge shape,兼容旧存档保留。流式卡属性左到右满排
+/// 换行、一字间距，形状不再是用户设置：解析只取模板自带
+/// 值（见 card_system.dart），编辑器不再露出徽标形入口。
 enum CardBadgeShape {
   pill('胶囊', 'Pill'),
   rounded('圆角', 'Rounded'),
@@ -417,9 +430,9 @@ enum CardBadgeShape {
   }
 }
 
-/// Overall breathing room: scales card padding and the gaps
-/// between information rows (on top of the explicit padding /
-/// line-spacing values).
+/// Legacy density档位，兼容旧存档保留。流式卡间距由定版
+/// 规则决定（一字距等），密度不再缩放内边距/行距：解析
+/// 一律标准，编辑器不再露出密度入口。
 enum CardDensity {
   compact('紧凑', 'Compact', 0.75),
   standard('标准', 'Standard', 1),
@@ -430,7 +443,7 @@ enum CardDensity {
   final String label;
   final String labelEn;
 
-  /// Multiplier for padding and row gaps.
+  /// Legacy multiplier; resolution pins it to standard (1).
   final double factor;
 
   static CardDensity? parse(String? name) {
@@ -463,8 +476,7 @@ enum CardBorderEffect {
   }
 }
 
-/// Semantic tone of one information item; colours the value in
-/// badge style and tints it in the other styles.
+/// Semantic tone of one information item; colours its value.
 enum CardInfoTone { neutral, success, warning, danger, accent }
 
 const Object _unset = Object();
@@ -478,6 +490,20 @@ double? _clampNum(Object? raw, double min, double max) {
 
 Color? _colorOf(Object? raw) =>
     raw is num ? Color(raw.toInt() & 0xFFFFFFFF) : null;
+
+/// Control-id lists: blanks and duplicates dropped, order kept;
+/// null stays null ("follow below") while an explicit empty
+/// list stays empty ("hide nothing / default order").
+List<String>? _cleanControlIds(Object? raw) {
+  if (raw is! List) return null;
+  final List<String> out = <String>[];
+  for (final Object? item in raw) {
+    if (item is String && item.isNotEmpty && !out.contains(item)) {
+      out.add(item);
+    }
+  }
+  return List<String>.unmodifiable(out);
+}
 
 /// Every customisable visual value of a card. All fields are
 /// nullable: null means "follow the template / layer below".
@@ -520,10 +546,30 @@ class CardCustomStyle {
     this.adaptiveHeight,
     this.fixedHeight,
     this.railGap,
+    this.scrollMode,
+    this.scrollLines,
+    this.scrollShowAll,
+    this.scrollInterval,
+    this.scrollSpeed,
+    this.scrollEnabled,
+    this.scrollHistoryEnabled,
+    this.scrollExpandScroll,
+    this.screenColorMode,
+    this.screenBuiltin,
+    this.screenColor,
+    this.infoTitleColor,
+    this.infoTitleSize,
+    this.infoContentColor,
+    this.infoContentSize,
+    this.statusTextColor,
+    this.statusTextSize,
+    this.hiddenControls,
+    this.controlOrder,
   });
 
-  /// 左右间距 （标题 ↔ 标题行调色板/展开） range and default
-  /// (定版 2027-01-01): slider-adjustable 8–32, default 14.
+  /// Legacy 左右间距 range/default,兼容旧存档保留。流式卡
+  /// 文字距开关固定一个中文字符，不再有 8–32 滑杆设置；
+  /// 常量只供旧代码/存档兼容，解析不读用户存的值。
   static const double minRailGap = 8;
   static const double maxRailGap = 32;
   static const double defaultRailGap = 14;
@@ -562,7 +608,7 @@ class CardCustomStyle {
   /// 0..1; 0 removes the shadow entirely.
   final double? shadowStrength;
 
-  /// Inner padding, 4..32 (before the density factor).
+  /// Inner padding, 4..32.
   final double? padding;
 
   /// Left accent bar （左边条）.
@@ -587,12 +633,14 @@ class CardCustomStyle {
   /// Latency font size, 10..24 (before [fontScale]).
   final double? latencyFontSize;
 
+  /// Legacy:兼容旧存档，解析只取模板值（见 [CardBadgeShape]）。
   final CardBadgeShape? badgeShape;
 
-  /// Badge fill; badge text is derived for contrast. When unset,
-  /// badges use per-tone tints instead.
+  /// 卡内小块底色（历史/更多胶囊、嵌套面等）; text on it is derived
+  /// for contrast. This is a theme colour, still editable.
   final Color? badgeBackgroundColor;
 
+  /// Legacy:兼容旧存档，解析一律标准（见 [CardDensity]）。
   final CardDensity? density;
 
   /// Text line-height multiplier, 1.0..1.9.
@@ -616,22 +664,72 @@ class CardCustomStyle {
   /// Effect strength, 0..1 (highlight brightness / pulse depth).
   final double? borderEffectIntensity;
 
-  /// 自适应高度：true (default) the card height fits its
-  /// content; false the card takes [fixedHeight] and its
-  /// content scrolls inside, so every card in a list lines
-  /// up at one height without losing operations.
+  /// Legacy 自适应高度开关，兼容旧存档保留。流式卡高度一律
+  /// 随内容（滚动行数决定折叠高），解析恒为自适应，编辑器
+  /// 不再露出开关，旧存档的关/固定值不生效。
   final bool? adaptiveHeight;
 
-  /// Fixed card height when [adaptiveHeight] is off, 96..360.
+  /// Legacy 固定高度，兼容旧存档保留，解析不读。
   final double? fixedHeight;
 
-  /// 左右间距： minimum gap between the title and the
-  /// palette/expand controls on the standard card template's
-  /// title row
-  /// (`SkyCardTemplate`), [minRailGap]..[maxRailGap],
-  /// default [defaultRailGap]. Unset follows the layer
-  /// below / template, like every other field here.
+  /// Legacy 左右间距，兼容旧存档保留。流式卡文字距开关
+  /// 固定一个中文字符，解析不读用户存的值，编辑器不再
+  /// 露出滑杆。
   final double? railGap;
+
+  /// 滚动卡 (scroll card) flat fields, layered like every
+  /// other field here: null follows the layer below, so the
+  /// global layer can set the default for all cards, a scope
+  /// layer one card type, and a slot layer a single card —
+  /// including [scrollEnabled] false to stop just that card
+  /// while every other card keeps scrolling (the default).
+  /// [scrollSettings] assembles them into [ScrollCardSettings].
+  final ScrollCardMode? scrollMode;
+
+  /// Visible information lines, 1..50 (custom, not just 1/2/3).
+  final int? scrollLines;
+
+  /// 展示全部 information lines instead of scrolling.
+  final bool? scrollShowAll;
+
+  /// Dwell seconds per step, 0.5..30.
+  final double? scrollInterval;
+
+  /// Scroll speed multiplier, 0.25..4.
+  final double? scrollSpeed;
+
+  /// Master scroll switch; default on for all cards.
+  final bool? scrollEnabled;
+
+  final bool? scrollHistoryEnabled;
+
+  /// Keep scrolling while expanded (default: expanded shows
+  /// everything without scrolling).
+  final bool? scrollExpandScroll;
+
+  /// Information-screen colour source: follow theme / built-in
+  /// palette / custom [screenColor].
+  final ScrollScreenColorMode? screenColorMode;
+
+  /// Built-in screen palette id (see `scrollScreenPalettes`).
+  final String? screenBuiltin;
+
+  final Color? screenColor;
+
+  /// 信息标题 / 信息内容 / 状态 colour + size on the screen.
+  final Color? infoTitleColor;
+  final double? infoTitleSize;
+  final Color? infoContentColor;
+  final double? infoContentSize;
+  final Color? statusTextColor;
+  final double? statusTextSize;
+
+  /// Hidden control ids (`ScrollCardControls`), replaced
+  /// wholesale per layer like the checked-field set.
+  final List<String>? hiddenControls;
+
+  /// User-dragged control order (control ids).
+  final List<String>? controlOrder;
 
   bool get isEmpty =>
       backgroundColor == null &&
@@ -667,7 +765,26 @@ class CardCustomStyle {
       borderEffectIntensity == null &&
       adaptiveHeight == null &&
       fixedHeight == null &&
-      railGap == null;
+      railGap == null &&
+      scrollMode == null &&
+      scrollLines == null &&
+      scrollShowAll == null &&
+      scrollInterval == null &&
+      scrollSpeed == null &&
+      scrollEnabled == null &&
+      scrollHistoryEnabled == null &&
+      scrollExpandScroll == null &&
+      screenColorMode == null &&
+      screenBuiltin == null &&
+      screenColor == null &&
+      infoTitleColor == null &&
+      infoTitleSize == null &&
+      infoContentColor == null &&
+      infoContentSize == null &&
+      statusTextColor == null &&
+      statusTextSize == null &&
+      hiddenControls == null &&
+      controlOrder == null;
 
   /// True when every field carries a value (a materialised
   /// template copy, as the custom editor works on).
@@ -707,7 +824,26 @@ class CardCustomStyle {
       borderEffectIntensity != null &&
       adaptiveHeight != null &&
       fixedHeight != null &&
-      railGap != null;
+      railGap != null &&
+      scrollMode != null &&
+      scrollLines != null &&
+      scrollShowAll != null &&
+      scrollInterval != null &&
+      scrollSpeed != null &&
+      scrollEnabled != null &&
+      scrollHistoryEnabled != null &&
+      scrollExpandScroll != null &&
+      screenColorMode != null &&
+      screenBuiltin != null &&
+      screenColor != null &&
+      infoTitleColor != null &&
+      infoTitleSize != null &&
+      infoContentColor != null &&
+      infoContentSize != null &&
+      statusTextColor != null &&
+      statusTextSize != null &&
+      hiddenControls != null &&
+      controlOrder != null;
 
   /// This style laid over [base]: set fields win, null fields
   /// keep the base value.
@@ -747,6 +883,25 @@ class CardCustomStyle {
         adaptiveHeight: adaptiveHeight ?? base.adaptiveHeight,
         fixedHeight: fixedHeight ?? base.fixedHeight,
         railGap: railGap ?? base.railGap,
+        scrollMode: scrollMode ?? base.scrollMode,
+        scrollLines: scrollLines ?? base.scrollLines,
+        scrollShowAll: scrollShowAll ?? base.scrollShowAll,
+        scrollInterval: scrollInterval ?? base.scrollInterval,
+        scrollSpeed: scrollSpeed ?? base.scrollSpeed,
+        scrollEnabled: scrollEnabled ?? base.scrollEnabled,
+        scrollHistoryEnabled: scrollHistoryEnabled ?? base.scrollHistoryEnabled,
+        scrollExpandScroll: scrollExpandScroll ?? base.scrollExpandScroll,
+        screenColorMode: screenColorMode ?? base.screenColorMode,
+        screenBuiltin: screenBuiltin ?? base.screenBuiltin,
+        screenColor: screenColor ?? base.screenColor,
+        infoTitleColor: infoTitleColor ?? base.infoTitleColor,
+        infoTitleSize: infoTitleSize ?? base.infoTitleSize,
+        infoContentColor: infoContentColor ?? base.infoContentColor,
+        infoContentSize: infoContentSize ?? base.infoContentSize,
+        statusTextColor: statusTextColor ?? base.statusTextColor,
+        statusTextSize: statusTextSize ?? base.statusTextSize,
+        hiddenControls: hiddenControls ?? base.hiddenControls,
+        controlOrder: controlOrder ?? base.controlOrder,
       );
 
   /// Copy with fields replaced; pass null explicitly to clear a
@@ -786,6 +941,25 @@ class CardCustomStyle {
     Object? adaptiveHeight = _unset,
     Object? fixedHeight = _unset,
     Object? railGap = _unset,
+    Object? scrollMode = _unset,
+    Object? scrollLines = _unset,
+    Object? scrollShowAll = _unset,
+    Object? scrollInterval = _unset,
+    Object? scrollSpeed = _unset,
+    Object? scrollEnabled = _unset,
+    Object? scrollHistoryEnabled = _unset,
+    Object? scrollExpandScroll = _unset,
+    Object? screenColorMode = _unset,
+    Object? screenBuiltin = _unset,
+    Object? screenColor = _unset,
+    Object? infoTitleColor = _unset,
+    Object? infoTitleSize = _unset,
+    Object? infoContentColor = _unset,
+    Object? infoContentSize = _unset,
+    Object? statusTextColor = _unset,
+    Object? statusTextSize = _unset,
+    Object? hiddenControls = _unset,
+    Object? controlOrder = _unset,
   }) {
     return CardCustomStyle(
       backgroundColor: identical(backgroundColor, _unset)
@@ -886,6 +1060,63 @@ class CardCustomStyle {
       railGap: identical(railGap, _unset)
           ? this.railGap
           : (railGap as num?)?.toDouble(),
+      scrollMode: identical(scrollMode, _unset)
+          ? this.scrollMode
+          : scrollMode as ScrollCardMode?,
+      scrollLines: identical(scrollLines, _unset)
+          ? this.scrollLines
+          : (scrollLines as num?)?.toInt(),
+      scrollShowAll: identical(scrollShowAll, _unset)
+          ? this.scrollShowAll
+          : scrollShowAll as bool?,
+      scrollInterval: identical(scrollInterval, _unset)
+          ? this.scrollInterval
+          : (scrollInterval as num?)?.toDouble(),
+      scrollSpeed: identical(scrollSpeed, _unset)
+          ? this.scrollSpeed
+          : (scrollSpeed as num?)?.toDouble(),
+      scrollEnabled: identical(scrollEnabled, _unset)
+          ? this.scrollEnabled
+          : scrollEnabled as bool?,
+      scrollHistoryEnabled: identical(scrollHistoryEnabled, _unset)
+          ? this.scrollHistoryEnabled
+          : scrollHistoryEnabled as bool?,
+      scrollExpandScroll: identical(scrollExpandScroll, _unset)
+          ? this.scrollExpandScroll
+          : scrollExpandScroll as bool?,
+      screenColorMode: identical(screenColorMode, _unset)
+          ? this.screenColorMode
+          : screenColorMode as ScrollScreenColorMode?,
+      screenBuiltin: identical(screenBuiltin, _unset)
+          ? this.screenBuiltin
+          : screenBuiltin as String?,
+      screenColor: identical(screenColor, _unset)
+          ? this.screenColor
+          : screenColor as Color?,
+      infoTitleColor: identical(infoTitleColor, _unset)
+          ? this.infoTitleColor
+          : infoTitleColor as Color?,
+      infoTitleSize: identical(infoTitleSize, _unset)
+          ? this.infoTitleSize
+          : (infoTitleSize as num?)?.toDouble(),
+      infoContentColor: identical(infoContentColor, _unset)
+          ? this.infoContentColor
+          : infoContentColor as Color?,
+      infoContentSize: identical(infoContentSize, _unset)
+          ? this.infoContentSize
+          : (infoContentSize as num?)?.toDouble(),
+      statusTextColor: identical(statusTextColor, _unset)
+          ? this.statusTextColor
+          : statusTextColor as Color?,
+      statusTextSize: identical(statusTextSize, _unset)
+          ? this.statusTextSize
+          : (statusTextSize as num?)?.toDouble(),
+      hiddenControls: identical(hiddenControls, _unset)
+          ? this.hiddenControls
+          : hiddenControls as List<String>?,
+      controlOrder: identical(controlOrder, _unset)
+          ? this.controlOrder
+          : controlOrder as List<String>?,
     );
   }
 
@@ -926,6 +1157,25 @@ class CardCustomStyle {
         adaptiveHeight: adaptiveHeight,
         fixedHeight: _clampNum(fixedHeight, 96, 360),
         railGap: _clampNum(railGap, minRailGap, maxRailGap),
+        scrollMode: scrollMode,
+        scrollLines: scrollLines?.clamp(1, 50),
+        scrollShowAll: scrollShowAll,
+        scrollInterval: _clampNum(scrollInterval, 0.5, 30),
+        scrollSpeed: _clampNum(scrollSpeed, 0.25, 4),
+        scrollEnabled: scrollEnabled,
+        scrollHistoryEnabled: scrollHistoryEnabled,
+        scrollExpandScroll: scrollExpandScroll,
+        screenColorMode: screenColorMode,
+        screenBuiltin: (screenBuiltin?.isEmpty ?? true) ? null : screenBuiltin,
+        screenColor: screenColor,
+        infoTitleColor: infoTitleColor,
+        infoTitleSize: _clampNum(infoTitleSize, 9, 28),
+        infoContentColor: infoContentColor,
+        infoContentSize: _clampNum(infoContentSize, 9, 28),
+        statusTextColor: statusTextColor,
+        statusTextSize: _clampNum(statusTextSize, 9, 28),
+        hiddenControls: _cleanControlIds(hiddenControls),
+        controlOrder: _cleanControlIds(controlOrder),
       );
 
   Map<String, dynamic> toJson() {
@@ -970,6 +1220,30 @@ class CardCustomStyle {
       if (s.adaptiveHeight != null) 'adaptiveHeight': s.adaptiveHeight,
       if (s.fixedHeight != null) 'fixedHeight': s.fixedHeight,
       if (s.railGap != null) 'railGap': s.railGap,
+      if (s.scrollMode != null) 'scrollMode': s.scrollMode!.name,
+      if (s.scrollLines != null) 'scrollLines': s.scrollLines,
+      if (s.scrollShowAll != null) 'scrollShowAll': s.scrollShowAll,
+      if (s.scrollInterval != null) 'scrollInterval': s.scrollInterval,
+      if (s.scrollSpeed != null) 'scrollSpeed': s.scrollSpeed,
+      if (s.scrollEnabled != null) 'scrollEnabled': s.scrollEnabled,
+      if (s.scrollHistoryEnabled != null)
+        'scrollHistoryEnabled': s.scrollHistoryEnabled,
+      if (s.scrollExpandScroll != null)
+        'scrollExpandScroll': s.scrollExpandScroll,
+      if (s.screenColorMode != null) 'screenColorMode': s.screenColorMode!.name,
+      if (s.screenBuiltin != null) 'screenBuiltin': s.screenBuiltin,
+      if (s.screenColor != null) 'screenColor': s.screenColor!.toARGB32(),
+      if (s.infoTitleColor != null)
+        'infoTitleColor': s.infoTitleColor!.toARGB32(),
+      if (s.infoTitleSize != null) 'infoTitleSize': s.infoTitleSize,
+      if (s.infoContentColor != null)
+        'infoContentColor': s.infoContentColor!.toARGB32(),
+      if (s.infoContentSize != null) 'infoContentSize': s.infoContentSize,
+      if (s.statusTextColor != null)
+        'statusTextColor': s.statusTextColor!.toARGB32(),
+      if (s.statusTextSize != null) 'statusTextSize': s.statusTextSize,
+      if (s.hiddenControls != null) 'hiddenControls': s.hiddenControls,
+      if (s.controlOrder != null) 'controlOrder': s.controlOrder,
     };
   }
 
@@ -1011,6 +1285,31 @@ class CardCustomStyle {
       adaptiveHeight: flag('adaptiveHeight'),
       fixedHeight: _clampNum(json['fixedHeight'], 96, 360),
       railGap: _clampNum(json['railGap'], minRailGap, maxRailGap),
+      scrollMode: ScrollCardMode.parse(json['scrollMode'] as String?),
+      scrollLines: json['scrollLines'] is num
+          ? (json['scrollLines'] as num).toInt().clamp(1, 50)
+          : null,
+      scrollShowAll: flag('scrollShowAll'),
+      scrollInterval: _clampNum(json['scrollInterval'], 0.5, 30),
+      scrollSpeed: _clampNum(json['scrollSpeed'], 0.25, 4),
+      scrollEnabled: flag('scrollEnabled'),
+      scrollHistoryEnabled: flag('scrollHistoryEnabled'),
+      scrollExpandScroll: flag('scrollExpandScroll'),
+      screenColorMode:
+          ScrollScreenColorMode.parse(json['screenColorMode'] as String?),
+      screenBuiltin: json['screenBuiltin'] is String &&
+              (json['screenBuiltin'] as String).isNotEmpty
+          ? json['screenBuiltin'] as String
+          : null,
+      screenColor: _colorOf(json['screenColor']),
+      infoTitleColor: _colorOf(json['infoTitleColor']),
+      infoTitleSize: _clampNum(json['infoTitleSize'], 9, 28),
+      infoContentColor: _colorOf(json['infoContentColor']),
+      infoContentSize: _clampNum(json['infoContentSize'], 9, 28),
+      statusTextColor: _colorOf(json['statusTextColor']),
+      statusTextSize: _clampNum(json['statusTextSize'], 9, 28),
+      hiddenControls: _cleanControlIds(json['hiddenControls']),
+      controlOrder: _cleanControlIds(json['controlOrder']),
     );
   }
 
@@ -1094,14 +1393,15 @@ class CardCustomStyle {
             latencyFontSize != null && latencyFontSize != base.latencyFontSize
                 ? latencyFontSize
                 : null,
-        badgeShape: badgeShape != null && badgeShape != base.badgeShape
-            ? badgeShape
-            : null,
+        // 流式卡停用项（徽标形/密度/自适应·固定高度/左右
+        // 间距）永不写入：旧存档/旧预设带进来也在保存时
+        // 被稀疏 diff 丢弃，不再复活成死设置。
+        badgeShape: null,
         badgeBackgroundColor: badgeBackgroundColor != null &&
                 badgeBackgroundColor != base.badgeBackgroundColor
             ? badgeBackgroundColor
             : null,
-        density: density != null && density != base.density ? density : null,
+        density: null,
         lineSpacing: lineSpacing != null && lineSpacing != base.lineSpacing
             ? lineSpacing
             : null,
@@ -1122,15 +1422,113 @@ class CardCustomStyle {
                 borderEffectIntensity != base.borderEffectIntensity
             ? borderEffectIntensity
             : null,
-        adaptiveHeight:
-            adaptiveHeight != null && adaptiveHeight != base.adaptiveHeight
-                ? adaptiveHeight
-                : null,
-        fixedHeight: fixedHeight != null && fixedHeight != base.fixedHeight
-            ? fixedHeight
+        adaptiveHeight: null,
+        fixedHeight: null,
+        railGap: null,
+        scrollMode: scrollMode != null && scrollMode != base.scrollMode
+            ? scrollMode
             : null,
-        railGap: railGap != null && railGap != base.railGap ? railGap : null,
+        scrollLines: scrollLines != null && scrollLines != base.scrollLines
+            ? scrollLines
+            : null,
+        scrollShowAll:
+            scrollShowAll != null && scrollShowAll != base.scrollShowAll
+                ? scrollShowAll
+                : null,
+        scrollInterval:
+            scrollInterval != null && scrollInterval != base.scrollInterval
+                ? scrollInterval
+                : null,
+        scrollSpeed: scrollSpeed != null && scrollSpeed != base.scrollSpeed
+            ? scrollSpeed
+            : null,
+        scrollEnabled:
+            scrollEnabled != null && scrollEnabled != base.scrollEnabled
+                ? scrollEnabled
+                : null,
+        scrollHistoryEnabled: scrollHistoryEnabled != null &&
+                scrollHistoryEnabled != base.scrollHistoryEnabled
+            ? scrollHistoryEnabled
+            : null,
+        scrollExpandScroll: scrollExpandScroll != null &&
+                scrollExpandScroll != base.scrollExpandScroll
+            ? scrollExpandScroll
+            : null,
+        screenColorMode:
+            screenColorMode != null && screenColorMode != base.screenColorMode
+                ? screenColorMode
+                : null,
+        screenBuiltin:
+            screenBuiltin != null && screenBuiltin != base.screenBuiltin
+                ? screenBuiltin
+                : null,
+        screenColor: screenColor != null && screenColor != base.screenColor
+            ? screenColor
+            : null,
+        infoTitleColor:
+            infoTitleColor != null && infoTitleColor != base.infoTitleColor
+                ? infoTitleColor
+                : null,
+        infoTitleSize:
+            infoTitleSize != null && infoTitleSize != base.infoTitleSize
+                ? infoTitleSize
+                : null,
+        infoContentColor: infoContentColor != null &&
+                infoContentColor != base.infoContentColor
+            ? infoContentColor
+            : null,
+        infoContentSize:
+            infoContentSize != null && infoContentSize != base.infoContentSize
+                ? infoContentSize
+                : null,
+        statusTextColor:
+            statusTextColor != null && statusTextColor != base.statusTextColor
+                ? statusTextColor
+                : null,
+        statusTextSize:
+            statusTextSize != null && statusTextSize != base.statusTextSize
+                ? statusTextSize
+                : null,
+        hiddenControls: hiddenControls != null &&
+                !listEquals(hiddenControls, base.hiddenControls)
+            ? hiddenControls
+            : null,
+        controlOrder:
+            controlOrder != null && !listEquals(controlOrder, base.controlOrder)
+                ? controlOrder
+                : null,
       );
+
+  /// The scroll-card settings these flat fields assemble into:
+  /// unset fields take the 定版 defaults (scrolling on,
+  /// vertical, two lines), so a sparse layered style — global
+  /// < scope < slot already merged — yields the effective
+  /// settings for one card, including a single card's own
+  /// `scrollEnabled: false`.
+  ScrollCardSettings get scrollSettings {
+    final CardCustomStyle s = sanitized();
+    return ScrollCardSettings(
+      mode: s.scrollMode ?? ScrollCardMode.vertical,
+      lines: s.scrollLines ?? 2,
+      showAll: s.scrollShowAll ?? false,
+      intervalSeconds: s.scrollInterval ?? 3,
+      speed: s.scrollSpeed ?? 1,
+      scrollEnabled: s.scrollEnabled ?? true,
+      historyEnabled: s.scrollHistoryEnabled ?? true,
+      expandScroll: s.scrollExpandScroll ?? false,
+      screenColorMode: s.screenColorMode ?? ScrollScreenColorMode.followTheme,
+      screenBuiltin: s.screenBuiltin ?? 'deepSea',
+      screenColor: s.screenColor,
+      infoTitleColor: s.infoTitleColor,
+      infoTitleSize: s.infoTitleSize,
+      infoContentColor: s.infoContentColor,
+      infoContentSize: s.infoContentSize,
+      statusColor: s.statusTextColor,
+      statusSize: s.statusTextSize,
+      hiddenControls: (s.hiddenControls ?? const <String>[]).toSet(),
+      controlOrder: s.controlOrder ?? const <String>[],
+    ).sanitized();
+  }
 
   /// JSON keys of the fields set on this (sparse) style — what
   /// the editor's group headers use for their 已改动 dot.
@@ -1172,7 +1570,26 @@ class CardCustomStyle {
       other.borderEffectIntensity == borderEffectIntensity &&
       other.adaptiveHeight == adaptiveHeight &&
       other.fixedHeight == fixedHeight &&
-      other.railGap == railGap;
+      other.railGap == railGap &&
+      other.scrollMode == scrollMode &&
+      other.scrollLines == scrollLines &&
+      other.scrollShowAll == scrollShowAll &&
+      other.scrollInterval == scrollInterval &&
+      other.scrollSpeed == scrollSpeed &&
+      other.scrollEnabled == scrollEnabled &&
+      other.scrollHistoryEnabled == scrollHistoryEnabled &&
+      other.scrollExpandScroll == scrollExpandScroll &&
+      other.screenColorMode == screenColorMode &&
+      other.screenBuiltin == screenBuiltin &&
+      other.screenColor == screenColor &&
+      other.infoTitleColor == infoTitleColor &&
+      other.infoTitleSize == infoTitleSize &&
+      other.infoContentColor == infoContentColor &&
+      other.infoContentSize == infoContentSize &&
+      other.statusTextColor == statusTextColor &&
+      other.statusTextSize == statusTextSize &&
+      listEquals(other.hiddenControls, hiddenControls) &&
+      listEquals(other.controlOrder, controlOrder);
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1210,11 +1627,32 @@ class CardCustomStyle {
         adaptiveHeight,
         fixedHeight,
         railGap,
+        scrollMode,
+        scrollLines,
+        scrollShowAll,
+        scrollInterval,
+        scrollSpeed,
+        scrollEnabled,
+        scrollHistoryEnabled,
+        scrollExpandScroll,
+        screenColorMode,
+        screenBuiltin,
+        screenColor,
+        infoTitleColor,
+        infoTitleSize,
+        infoContentColor,
+        infoContentSize,
+        statusTextColor,
+        statusTextSize,
+        hiddenControls == null ? null : Object.hashAll(hiddenControls!),
+        controlOrder == null ? null : Object.hashAll(controlOrder!),
       ]);
 }
 
-/// One sparse layer of card style: appearance template, info
-/// style, checked fields and custom values. Null = follow below.
+/// One sparse layer of card style: appearance template and
+/// custom values. Null = follow below. [infoStyle] / [fields]
+/// are legacy archive fields only — resolution ignores them
+/// and diffing never writes them again.
 class CardStylePatch {
   const CardStylePatch({
     this.appearance,
@@ -1224,10 +1662,11 @@ class CardStylePatch {
   });
 
   final CardAppearance? appearance;
+
+  /// Legacy:兼容旧存档，解析一律详细（见 [CardInfoStyle]）。
   final CardInfoStyle? infoStyle;
 
-  /// Checked fields for [CardInfoStyle.custom]. An explicitly
-  /// empty set is honoured (show no fields); null follows below.
+  /// Legacy checked-field set，兼容旧存档，解析不读。
   final Set<CardInfoField>? fields;
 
   final CardCustomStyle? custom;
@@ -1270,8 +1709,9 @@ class CardStylePatch {
   }
 
   /// This patch reduced to what actually differs from the layer
-  /// below ([inherited]): an appearance / info style / checked
-  /// set equal to the inherited one is dropped, and custom
+  /// below ([inherited]): an appearance equal to the inherited
+  /// one is dropped, legacy info-style / checked fields are
+  /// never written again, and custom
   /// values are diffed against [customBaseline] (the inherited
   /// custom values laid over the effective template — the editor
   /// passes that, since templates live in card_system.dart;
@@ -1282,18 +1722,13 @@ class CardStylePatch {
     final CardCustomStyle customDiff = (custom ?? const CardCustomStyle())
         .diffAgainst(
             customBaseline ?? inherited.custom ?? const CardCustomStyle());
-    final Set<CardInfoField> inheritedChecked =
-        inherited.fields ?? CardInfoField.customDefaults.toSet();
     return CardStylePatch(
       appearance: appearance != null && appearance != inherited.appearance
           ? appearance
           : null,
-      infoStyle: infoStyle != null && infoStyle != inherited.infoStyle
-          ? infoStyle
-          : null,
-      fields: fields != null && !setEquals(fields, inheritedChecked)
-          ? fields
-          : null,
+      // 信息样式四档/勾选字段已停用：保存时丢弃，不复活。
+      infoStyle: null,
+      fields: null,
       custom: customDiff.isEmpty ? null : customDiff,
     );
   }
@@ -1348,9 +1783,10 @@ class CardStylePatch {
       );
 }
 
-/// A fully layered style, ready to render: appearance and info
-/// style are decided, [fields] is the effective field set for the
-/// info style, and [custom] carries the merged custom values
+/// A fully layered style, ready to render: appearance is
+/// decided, [infoStyle] is always detailed and [fields] the
+/// kind's full field set （流式卡）, and [custom] carries the
+/// merged custom values
 /// (still sparse — the template fills the gaps at render time,
 /// see `ResolvedCardStyle.visual` in card_system.dart).
 class ResolvedCardStyle {
@@ -1364,13 +1800,16 @@ class ResolvedCardStyle {
   });
 
   final CardAppearance appearance;
+
+  /// Always [CardInfoStyle.detailed] from resolution; the
+  /// legacy档位 no longer lays cards out.
   final CardInfoStyle infoStyle;
 
-  /// Fields to render, in catalog order.
+  /// Fields to render: the kind's full set, in catalog order.
   final List<CardInfoField> fields;
 
-  /// The user's checked set for custom style (defaults when the
-  /// user has never ticked anything); the editor binds to this.
+  /// Legacy checked set as archived (defaults when never
+  /// ticked); kept for archive round-trips, decides nothing.
   final Set<CardInfoField> checkedFields;
 
   final CardCustomStyle custom;
@@ -1379,11 +1818,14 @@ class ResolvedCardStyle {
   /// clipped to what that kind of card renders.
   final CardKind kind;
 
-  /// Effective 左右间距 for the standard card template:
-  /// the layered [CardCustomStyle.railGap], or the 定版
-  /// default 14 when no layer set it. (The paint-ready copy
-  /// is `CardVisualSpec.railGap` in card_system.dart.)
-  double get railGap => custom.railGap ?? CardCustomStyle.defaultRailGap;
+  /// Legacy 左右间距兼容读数：恒为旧默认值。流式卡文字距
+  /// 开关固定一个中文字符，模板不再读这个值，用户旧存档
+  /// 里存的间距也不再影响排版。
+  double get railGap => CardCustomStyle.defaultRailGap;
+
+  /// Effective scroll-card settings for this resolved style
+  /// (see [CardCustomStyle.scrollSettings]).
+  ScrollCardSettings get scrollSettings => custom.scrollSettings;
 
   /// The same style as it lands on a [kind] card: appearance and
   /// custom values unchanged, effective fields recomputed for
@@ -1393,13 +1835,10 @@ class ResolvedCardStyle {
     if (kind == this.kind) return this;
     return ResolvedCardStyle(
       appearance: appearance,
-      infoStyle: infoStyle,
-      fields: infoStyle == CardInfoStyle.custom
-          ? <CardInfoField>[
-              for (final CardInfoField f in kind.fields)
-                if (checkedFields.contains(f)) f,
-            ]
-          : CardInfoField.defaultsFor(infoStyle, kind),
+      // 流式卡：换卡种也恒详细 + 该卡种全字段，旧四档/勾选
+      // 不再改变显隐。
+      infoStyle: CardInfoStyle.detailed,
+      fields: kind.fields,
       checkedFields: checkedFields,
       custom: custom,
       kind: kind,
@@ -1431,12 +1870,12 @@ class CardStyleConfig {
     this.slots = const <String, CardStylePatch>{},
   });
 
-  /// Factory default: 奶油渐变 + 详细， no custom values.
+  /// Factory default: 奶油渐变， no custom values. （信息样式
+  /// 恒详细、卡高恒随内容、文字距开关恒一字——流式卡定版，
+  /// 不是可调设置，故不在出厂值里登记。）
   static const CardStylePatch factoryGlobal = CardStylePatch(
     appearance: CardAppearance.creamGradient,
     infoStyle: CardInfoStyle.detailed,
-    // 自适应高度默认开（推荐）：custom 未设置即开，
-    // 关则固定高度（见 CardVisualSpec.adaptiveHeight）。
   );
 
   static const CardStyleConfig factory = CardStyleConfig();
@@ -1572,20 +2011,15 @@ class CardStyleConfig {
     final CardStylePatch? slotPatch =
         slotId == null ? null : _slotPatch(slotId);
     if (slotPatch != null) merged = slotPatch.mergeOver(merged);
-    final CardInfoStyle infoStyle = merged.infoStyle ?? CardInfoStyle.detailed;
+    // 流式卡：旧存档的信息样式四档/勾选字段一律停用，恒
+    // 详细 + 该卡种全字段（摘要四事实/展开全显由模板截取）。
     final Set<CardInfoField> checked =
         merged.fields ?? CardInfoField.customDefaults.toSet();
     final CardKind kind = CardKind.of(scope: scope, slotId: slotId);
-    final List<CardInfoField> effective = infoStyle == CardInfoStyle.custom
-        ? <CardInfoField>[
-            for (final CardInfoField f in kind.fields)
-              if (checked.contains(f)) f,
-          ]
-        : CardInfoField.defaultsFor(infoStyle, kind);
     return ResolvedCardStyle(
       appearance: merged.appearance ?? CardAppearance.creamGradient,
-      infoStyle: infoStyle,
-      fields: effective,
+      infoStyle: CardInfoStyle.detailed,
+      fields: kind.fields,
       checkedFields: checked,
       custom: (merged.custom ?? const CardCustomStyle()).sanitized(),
       kind: kind,
@@ -1641,7 +2075,7 @@ class CardStyleConfig {
   }
 
   /// Clears only the custom values at one layer, keeping its
-  /// appearance / info-style choices.
+  /// appearance choice.
   CardStyleConfig resetCustom(
       {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
     return updatePatch((CardStylePatch p) => p.copyWith(custom: null),

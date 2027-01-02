@@ -185,6 +185,13 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
+    // 流式卡定版：宽 trailing 是右侧开关列的主操作，
+    // 标题/副标题在左侧距开关一字处换行往下流、卡高
+    // 随内容长，不截断不省略（旧滚动屏单行省略口径
+    // 已作废），宽操作本身也不被挤爆。
+    expect(_exceeded(tester, '卡片标题'), isFalse);
+    expect(find.text(subtitle), findsOneWidget);
     expect(_exceeded(tester, subtitle), isFalse);
+    expect(_exceeded(tester, '很宽的右侧操作区'), isFalse);
   });
 }

@@ -8,6 +8,7 @@ import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'manual_failover_switch.dart';
 import 'proxy_card_standard.dart';
+import 'scroll_card.dart';
 
 /// Short mode label for pool card headers everywhere （代理 /
 /// 策略 / 首页同一套）: 自动 / 智能 / 手动 / 故障转移 / 负载均衡.
@@ -157,19 +158,17 @@ class PoolAttributes {
         if (roleWording == PoolRoleWording.defaultExit)
           if (isDefaultExit)
             CardAttribute(CardAttributeSlot.role,
-                context.pick('默认出口', 'Default exit'),
-                context.palette.warning,
+                context.pick('默认出口', 'Default exit'), context.palette.warning,
                 fact: 'role')
           else if (profile?.finalDirect ?? false)
             CardAttribute(CardAttributeSlot.role,
-                context.pick('默认直连', 'Default direct'),
-                context.palette.success,
+                context.pick('默认直连', 'Default direct'), context.palette.success,
                 fact: 'role')
           else
             null
         else if (isDefaultExit)
-          CardAttribute(CardAttributeSlot.role,
-              context.pick('兜底', 'Fallback'), context.palette.warning,
+          CardAttribute(CardAttributeSlot.role, context.pick('兜底', 'Fallback'),
+              context.palette.warning,
               fact: 'role'),
         poolOwnershipAttribute(context, pool, profile),
         CardAttribute(CardAttributeSlot.mode, modeLabel, modeColor,
@@ -199,8 +198,7 @@ List<CardBadge> singleAttributeBadges(
   required bool policyEnabled,
 }) =>
     assembleCardAttributeBadges(<CardAttribute?>[
-      const CardAttribute(
-          CardAttributeSlot.ownership, '单一', AppColors.catAmber,
+      const CardAttribute(CardAttributeSlot.ownership, '单一', AppColors.catAmber,
           fact: 'ownership'),
       const CardAttribute(CardAttributeSlot.mode, '手动', AppColors.neutral,
           fact: 'mode'),
@@ -216,7 +214,8 @@ List<CardBadge> singleAttributeBadges(
 Color policyDispositionColor(core.FlowActionType type) => switch (type) {
       core.FlowActionType.route => AppColors.catIndigo,
       core.FlowActionType.direct => AppColors.catGreen,
-      core.FlowActionType.block || core.FlowActionType.reject =>
+      core.FlowActionType.block ||
+      core.FlowActionType.reject =>
         AppColors.catRed,
       core.FlowActionType.dns => AppColors.catAmber,
     };
@@ -289,8 +288,11 @@ List<CardBadge> subscriptionAttributeBadges({
           fact: 'mode'),
     ]);
 
-/// Fixed attribute row under a card name; wraps on narrow
-/// screens instead of squeezing the name.
+/// Attribute row紧接标题：no own left indent, centering
+/// or right alignment — left edge aligns with the title
+/// text left edge, wrapped rows stay left-aligned, and
+/// placement is the template's （流式卡定版）. Wraps on
+/// narrow screens instead of squeezing the name.
 class AttributeBadgeRow extends StatelessWidget {
   const AttributeBadgeRow({super.key, required this.badges});
   final List<CardBadge> badges;
@@ -298,6 +300,7 @@ class AttributeBadgeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (badges.isEmpty) return const SizedBox.shrink();
     return Wrap(
+      alignment: WrapAlignment.start,
       spacing: AppSpacing.s6,
       runSpacing: AppSpacing.xs,
       children: <Widget>[
@@ -856,33 +859,520 @@ List<ProxySummaryField> poolSummaryFields(
   ];
 }
 
-/// One bottom-bar action beside the primary action （编辑 /
+// ---------------------------------------------------------------------------
+// 流式卡信息行 + 历史接入（定版 2027-01-02）。
+//
+// 信息行顺序全站同一对象一致，组装只在这里（池/规则/
+// 订阅）与 node_picker（节点）两处，页面只传真实值：
+//   池：当前（永远第一）→ 成员 → 健康 → 已排除（有才有）
+//       → 测速 → 最近变化；单一：当前 → 成员 → 延迟 → 测速
+//       → 最近变化。
+//   规则：匹配 → 出口（含当前节点）→ 命中 → 最近变化。
+//   订阅：节点数 → 更新 → 流量 → 到期 → 最近变化。
+//   节点：协议 → 延迟 → 来源 → 所属池当前（node_picker）。
+// 文字左到右满排、距右侧开关一字距换行由模板管；
+// 这里只给真实字段，不拼多事实进一行。
+//
+// 历史：状态变化没有单一落点（编辑保存、订阅更新、内核
+// 自动切换、定时测速都改池状态），所以在卡组装层用快照
+// 差分记真变化：页面把成员 id 集 / 当前 id+名 / 链跳 /
+// 测速戳传进来，[ScrollCardHistoryTracker] 与上次所见
+// 对比，不同才记入 [ScrollCardHistoryStore]（每卡最近
+// 50 条由 store 封顶）。首次见到只建基线不记（不造假
+// 历史）；同一对象跨页传同一口径（成员=poolMembers），
+// 且与最新条同类同文时去重，翻页不重复记。分类只用
+// 定版四类：成员变化 / 当前切换 / 测速 / 链变化。
+// 条目点按动作由页面回调接：测速→重测、当前切换/链变化
+// →撤销（能安全撤销时）、成员变化→跳节点详情；接不上
+// 的页面不传回调，条目仍可看、不可点出假动作。
+// ---------------------------------------------------------------------------
+
+/// History key for one pool card, same on 首页 / 策略 / 代理.
+String poolScrollHistoryKey(String poolId) => 'pool.$poolId';
+
+/// History key for one single-node exit card (by policy id).
+String singleScrollHistoryKey(String policyId) => 'single.$policyId';
+
+/// History key for one subscription card.
+String subscriptionScrollHistoryKey(String sourceId) =>
+    'subscription.$sourceId';
+
+/// What a history entry can act on, kept beside the entry
+/// (the entry model itself carries no callback): the node
+/// to jump to, and the previous state an undo restores.
+class ScrollHistoryAction {
+  const ScrollHistoryAction({
+    required this.category,
+    this.nodeId,
+    this.previousNodeId,
+    this.previousChainIds,
+    this.previousMemberIds,
+  });
+
+  final String category;
+
+  /// Node the change landed on （当前切换的新当前 / 成员变化
+  /// 首个新增或移除 / 链变化的末跳）: 跳节点用。
+  final String? nodeId;
+
+  /// Current node before a 当前切换： 撤销（手动池恢复固定）
+  /// 用；null 表示之前无当前（直连/拦截/无）。
+  final String? previousNodeId;
+
+  /// Chain hops before a 链变化： 撤销恢复用。
+  final List<String>? previousChainIds;
+
+  /// Member ids before a 成员变化. Recorded for context;
+  /// membership undo is not offered (dynamic conditions
+  /// would silently re-add), pages jump to the node instead.
+  final List<String>? previousMemberIds;
+}
+
+class _PoolHistorySnapshot {
+  const _PoolHistorySnapshot({
+    required this.memberIds,
+    required this.memberNames,
+    required this.currentId,
+    required this.currentLabel,
+    required this.chainIds,
+    required this.chainLabel,
+    required this.probeStamp,
+    required this.probeAllFailed,
+  });
+
+  final Set<String> memberIds;
+  final Map<String, String> memberNames;
+  final String? currentId;
+  final String currentLabel;
+  final List<String> chainIds;
+  final String chainLabel;
+  final DateTime? probeStamp;
+  final bool probeAllFailed;
+}
+
+class _SubscriptionHistorySnapshot {
+  const _SubscriptionHistorySnapshot({
+    required this.nodeCount,
+    required this.updatedLabel,
+    required this.usedGb,
+  });
+
+  final int nodeCount;
+  final String updatedLabel;
+  final double usedGb;
+}
+
+/// Snapshot-diff history recorder over [ScrollCardHistoryStore].
+/// One app-wide instance: the same pool seen on 首页 / 策略 /
+/// 代理 shares one baseline and one 50-entry history.
+class ScrollCardHistoryTracker {
+  ScrollCardHistoryTracker._();
+
+  static final ScrollCardHistoryTracker instance = ScrollCardHistoryTracker._();
+
+  final ScrollCardHistoryStore store = ScrollCardHistoryStore();
+  final Map<String, _PoolHistorySnapshot> _poolSnapshots =
+      <String, _PoolHistorySnapshot>{};
+  final Map<String, _SubscriptionHistorySnapshot> _subscriptionSnapshots =
+      <String, _SubscriptionHistorySnapshot>{};
+  final Map<String, ScrollHistoryAction> _actions =
+      <String, ScrollHistoryAction>{};
+  int _counter = 0;
+
+  List<ScrollCardHistoryEntry> entries(String historyKey) =>
+      store.entriesFor(historyKey);
+
+  ScrollCardHistoryEntry? latest(String historyKey) {
+    final List<ScrollCardHistoryEntry> list = entries(historyKey);
+    return list.isEmpty ? null : list.last;
+  }
+
+  ScrollHistoryAction? actionFor(String entryId) => _actions[entryId];
+
+  void clear(String historyKey) {
+    for (final ScrollCardHistoryEntry entry in entries(historyKey)) {
+      _actions.remove(entry.id);
+    }
+    store.clear(historyKey);
+  }
+
+  void _record(
+    String historyKey,
+    String category,
+    String text,
+    ScrollHistoryAction action, {
+    DateTime? now,
+  }) {
+    final ScrollCardHistoryEntry? last = latest(historyKey);
+    // Cross-surface dedupe: another page re-observing the
+    // same change (its baseline was equally stale) produces
+    // the identical entry; never record it twice in a row.
+    if (last != null && last.category == category && last.text == text) {
+      return;
+    }
+    final DateTime at = now ?? DateTime.now();
+    final ScrollCardHistoryEntry entry = ScrollCardHistoryEntry(
+      id: '$historyKey-${at.microsecondsSinceEpoch}-${_counter++}',
+      category: category,
+      text: text,
+      time: at,
+    );
+    store.add(historyKey, entry);
+    _actions[entry.id] = action;
+    // Keep the action side-map bounded by the store's cap.
+    final Set<String> kept = <String>{
+      for (final ScrollCardHistoryEntry e in entries(historyKey)) e.id,
+    };
+    _actions.removeWhere(
+      (String id, ScrollHistoryAction _) =>
+          id.startsWith('$historyKey-') && !kept.contains(id),
+    );
+  }
+
+  static String _names(List<String> ids, Map<String, String> names) {
+    final List<String> shown = <String>[
+      for (final String id in ids.take(3)) names[id] ?? id,
+    ];
+    return shown.join('、') + (ids.length > 3 ? ' 等 ${ids.length} 个' : '');
+  }
+
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Observe one pool / single card's live state. First
+  /// sight only baselines; later real diffs record:
+  /// 链变化 (suppresses the member/current diffs the same
+  /// hop edit causes), 成员变化， 当前切换， 测速 (a newer
+  /// probe stamp than last seen).
+  void observePool({
+    required String historyKey,
+    required List<String> memberIds,
+    Map<String, String> memberNames = const <String, String>{},
+    String? currentId,
+    required String currentLabel,
+    List<String> chainIds = const <String>[],
+    String chainLabel = '',
+    DateTime? probeStamp,
+    bool probeAllFailed = false,
+    DateTime? now,
+  }) {
+    final _PoolHistorySnapshot next = _PoolHistorySnapshot(
+      memberIds: memberIds.toSet(),
+      memberNames: memberNames,
+      currentId: currentId,
+      currentLabel: currentLabel,
+      chainIds: List<String>.of(chainIds),
+      chainLabel: chainLabel,
+      probeStamp: probeStamp,
+      probeAllFailed: probeAllFailed,
+    );
+    final _PoolHistorySnapshot? prev = _poolSnapshots[historyKey];
+    _poolSnapshots[historyKey] = next;
+    if (prev == null) return;
+
+    final bool chainChanged = !_sameList(prev.chainIds, next.chainIds);
+    if (chainChanged) {
+      _record(
+        historyKey,
+        '链变化',
+        '代理链 ${prev.chainLabel.isEmpty ? '无' : prev.chainLabel} → '
+            '${next.chainLabel.isEmpty ? '无（已取消代理链）' : next.chainLabel}',
+        ScrollHistoryAction(
+          category: '链变化',
+          nodeId: next.chainIds.isEmpty ? null : next.chainIds.last,
+          previousChainIds: prev.chainIds,
+        ),
+        now: now,
+      );
+    } else {
+      final List<String> added = <String>[
+        for (final String id in next.memberIds)
+          if (!prev.memberIds.contains(id)) id,
+      ];
+      final List<String> removed = <String>[
+        for (final String id in prev.memberIds)
+          if (!next.memberIds.contains(id)) id,
+      ];
+      if (added.isNotEmpty || removed.isNotEmpty) {
+        final Map<String, String> names = <String, String>{
+          ...prev.memberNames,
+          ...next.memberNames,
+        };
+        _record(
+          historyKey,
+          '成员变化',
+          <String>[
+            '成员 ${prev.memberIds.length} → ${next.memberIds.length}',
+            if (added.isNotEmpty) '新增 ${_names(added, names)}',
+            if (removed.isNotEmpty) '移除 ${_names(removed, names)}',
+          ].join('，'),
+          ScrollHistoryAction(
+            category: '成员变化',
+            nodeId: added.isNotEmpty ? added.first : removed.first,
+            previousMemberIds: prev.memberIds.toList(),
+          ),
+          now: now,
+        );
+      }
+      if (prev.currentId != next.currentId ||
+          prev.currentLabel != next.currentLabel) {
+        _record(
+          historyKey,
+          '当前切换',
+          '${prev.currentLabel} → ${next.currentLabel}',
+          ScrollHistoryAction(
+            category: '当前切换',
+            nodeId: next.currentId,
+            previousNodeId: prev.currentId,
+          ),
+          now: now,
+        );
+      }
+    }
+    final DateTime? stamp = next.probeStamp;
+    if (stamp != null &&
+        (prev.probeStamp == null || stamp.isAfter(prev.probeStamp!))) {
+      final String clock =
+          '${stamp.hour.toString().padLeft(2, '0')}:${stamp.minute.toString().padLeft(2, '0')}';
+      _record(
+        historyKey,
+        '测速',
+        '$clock 测速完成${next.probeAllFailed ? '（全部失败）' : ''}',
+        const ScrollHistoryAction(category: '测速'),
+        now: now,
+      );
+    }
+  }
+
+  /// Observe one subscription card: node-count / update /
+  /// traffic diffs record as 成员变化 (the 定版 category
+  /// set has no 更新类； the text says what changed).
+  void observeSubscription({
+    required String historyKey,
+    required int nodeCount,
+    required String updatedLabel,
+    required double usedGb,
+    DateTime? now,
+  }) {
+    final _SubscriptionHistorySnapshot next = _SubscriptionHistorySnapshot(
+      nodeCount: nodeCount,
+      updatedLabel: updatedLabel,
+      usedGb: usedGb,
+    );
+    final _SubscriptionHistorySnapshot? prev =
+        _subscriptionSnapshots[historyKey];
+    _subscriptionSnapshots[historyKey] = next;
+    if (prev == null) return;
+    if (prev.nodeCount == next.nodeCount &&
+        prev.updatedLabel == next.updatedLabel &&
+        prev.usedGb == next.usedGb) {
+      return;
+    }
+    _record(
+      historyKey,
+      '成员变化',
+      <String>[
+        if (prev.nodeCount != next.nodeCount)
+          '节点数 ${prev.nodeCount} → ${next.nodeCount}',
+        if (prev.updatedLabel != next.updatedLabel)
+          '订阅已更新（${next.updatedLabel}）',
+        if (prev.usedGb != next.usedGb)
+          '流量 ${prev.usedGb.toStringAsFixed(1)} → '
+              '${next.usedGb.toStringAsFixed(1)} GB',
+      ].join('，'),
+      const ScrollHistoryAction(category: '成员变化'),
+      now: now,
+    );
+  }
+}
+
+/// 最近变化 queue line from the latest history entry, or an
+/// honest 暂无变化记录 before anything real changed (the
+/// baseline sighting never fabricates an entry).
+ScrollInfoLine scrollLatestChangeLine(String? historyKey) {
+  final ScrollCardHistoryEntry? entry = historyKey == null
+      ? null
+      : ScrollCardHistoryTracker.instance.latest(historyKey);
+  if (entry == null) {
+    return const ScrollInfoLine(
+      label: '最近变化',
+      value: '暂无变化记录',
+      key: 'latest-change',
+    );
+  }
+  final DateTime at = entry.time;
+  final String clock =
+      '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  return ScrollInfoLine(
+    label: '最近变化',
+    value: '$clock ${entry.category}：${entry.text}',
+    key: 'latest-change',
+  );
+}
+
+/// Pool / single scroll queue, assembled once from the same
+/// [PoolCardFields] every surface already shares, so 首页 /
+/// 策略 / 代理同一池信息行顺序与口径一致。当前永远第一行；
+/// 健康 / 已排除从 metaLine 拆成自己的行（一行一事）；
+/// 测速给完整 timingLine（下次/全部失败都在里面）。
+List<ScrollInfoLine> poolScrollInfoLines(
+  BuildContext context,
+  PoolCardFields fields, {
+  required bool isPool,
+  String? historyKey,
+}) {
+  String current = _currentLabelForDisplay(
+    fields.currentLabel,
+    fields.regionCode,
+  ).trim();
+  if (current.startsWith('本池当前')) {
+    current = current.substring(4).trimLeft();
+  } else if (current.startsWith('当前')) {
+    current = current.substring(2).trimLeft();
+  } else if (current.startsWith('Pool:')) {
+    current = current.substring(5).trimLeft();
+  }
+  final List<String> meta = poolDetailSegments(fields.metaLine);
+  final String? health =
+      meta.where((String s) => s.startsWith('健康')).firstOrNull;
+  final String? excluded =
+      meta.where((String s) => s.startsWith('已排除')).firstOrNull;
+  final int? memberCount = int.tryParse(
+    RegExp(r'^(\d+)').firstMatch(meta.firstOrNull ?? '')?.group(1) ?? '',
+  );
+  final int? healthyCount = health == null
+      ? null
+      : int.tryParse(RegExp(r'(\d+)').firstMatch(health)?.group(1) ?? '');
+  final String latency = fields.latencyText.trim();
+  final String timing = fields.timingLine.trim();
+  return <ScrollInfoLine>[
+    ScrollInfoLine(label: '当前', value: current, key: 'current'),
+    ScrollInfoLine(
+      label: '成员',
+      value: poolMemberSummaryValue(fields.metaLine),
+      key: 'members',
+    ),
+    if (health != null)
+      ScrollInfoLine(
+        label: '健康',
+        value: health.replaceFirst('健康', '').trim(),
+        tone: (memberCount != null && memberCount > 0 && healthyCount == 0)
+            ? ScrollInfoTone.danger
+            : ScrollInfoTone.neutral,
+        key: 'health',
+      ),
+    if (excluded != null)
+      ScrollInfoLine(
+        label: '已排除',
+        value: excluded.replaceFirst('已排除', '').trim(),
+        tone: ScrollInfoTone.warning,
+        key: 'excluded',
+      ),
+    if (!isPool && latency.isNotEmpty && latency != '无' && latency != '—')
+      ScrollInfoLine(label: '延迟', value: latency, key: 'latency'),
+    ScrollInfoLine(
+      label: '测速',
+      value: timing.isEmpty ? '未测速' : timing,
+      tone: timing.contains('全部失败')
+          ? ScrollInfoTone.danger
+          : timing.contains('测速中')
+              ? ScrollInfoTone.accent
+              : timing.contains('待测速') || timing.contains('待重试')
+                  ? ScrollInfoTone.warning
+                  : ScrollInfoTone.neutral,
+      key: 'probe',
+    ),
+    scrollLatestChangeLine(historyKey),
+  ];
+}
+
+/// Rule scroll queue: 匹配 → 出口（含当前节点，不另占一行）
+/// → 命中 → 最近变化（出口池的最新历史；直连/拦截无池
+/// 历史时诚实说暂无）。
+List<ScrollInfoLine> ruleScrollInfoLines({
+  required String match,
+  required String exit,
+  required String hit,
+  ScrollInfoTone hitTone = ScrollInfoTone.neutral,
+  String? historyKey,
+}) =>
+    <ScrollInfoLine>[
+      ScrollInfoLine(label: '匹配', value: match, key: 'match'),
+      ScrollInfoLine(label: '出口', value: exit, key: 'exit'),
+      ScrollInfoLine(label: '命中', value: hit, tone: hitTone, key: 'hits'),
+      scrollLatestChangeLine(historyKey),
+    ];
+
+/// Subscription scroll queue: 节点数 → 更新 → 流量 → 到期
+/// → 最近变化。无配额/无到期信息照实说，不编数。
+List<ScrollInfoLine> subscriptionScrollInfoLines({
+  required int nodeCount,
+  required String updatedLabel,
+  required bool updating,
+  required double usedGb,
+  required double totalGb,
+  required String expiresLabel,
+  String? historyKey,
+}) {
+  final bool hasQuota = totalGb > 0;
+  final double fraction = hasQuota ? usedGb / totalGb : 0;
+  return <ScrollInfoLine>[
+    ScrollInfoLine(label: '节点数', value: '$nodeCount 个', key: 'nodes'),
+    ScrollInfoLine(
+      label: '更新',
+      value: updating ? '更新中…' : updatedLabel,
+      tone: updating ? ScrollInfoTone.accent : ScrollInfoTone.neutral,
+      key: 'updated',
+    ),
+    ScrollInfoLine(
+      label: '流量',
+      value: hasQuota
+          ? '${usedGb.toStringAsFixed(1)} / ${totalGb.toStringAsFixed(0)} GB'
+          : '无流量配额信息',
+      tone: fraction >= 1
+          ? ScrollInfoTone.danger
+          : fraction > 0.85
+              ? ScrollInfoTone.warning
+              : ScrollInfoTone.neutral,
+      key: 'traffic',
+    ),
+    ScrollInfoLine(
+      label: '到期',
+      value: expiresLabel.isEmpty ? '无到期信息' : expiresLabel,
+      key: 'expires',
+    ),
+    scrollLatestChangeLine(historyKey),
+  ];
+}
+
+/// One extra action beside the primary action （编辑 /
 /// 设为默认出口 / 换节点…): same height as the primary
 /// button, outlined so the primary stays the one filled
-/// action. Folded, the template allocates these
-/// right-to-left from the bottom-right corner （更多最右下，
-/// 其次移出、主操作，再附加操作）; expanded, they move up
-/// into the 操作 section (see [poolExpandedOpsThenContent])
-/// so 编辑 / 测速 stay first-screen in the expansion —
-/// moved, never duplicated.
+/// action. 按钮只保留文字（「编辑」就是两个字，没有
+/// 笔图标）。折叠与展开都走模板槽位：先排右侧开关，
+/// 文字结束后剩余按钮在下方右往左满排续排、「更多」
+/// 最右下；展开时从展开位置向下续排 — 同一批操作，
+/// 不上移操作段、不重复一份。
 class PoolBottomAction extends StatelessWidget {
   const PoolBottomAction({
     super.key,
-    required this.icon,
     required this.label,
     required this.onTap,
   });
 
-  final IconData icon;
   final String label;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return OutlinedButton.icon(
+    return OutlinedButton(
       onPressed: onTap,
-      icon: Icon(icon, size: 16),
-      label: Text(context.tr(label)),
+      child: Text(context.tr(label)),
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
@@ -892,79 +1382,22 @@ class PoolBottomAction extends StatelessWidget {
   }
 }
 
-/// Expanded pool-card body order （定版：信息→操作→内容，
-/// 内容只留信息不列成员；折叠不变）: the 操作 section —
-/// primary / extra bottom actions （测速 / 编辑 /
-/// 设为默认出口…) plus the caller's [actions] （重命名 /
-/// 改共用 / 改专属…) — renders above the 内容 section (the
-/// information panel), so every operation is first-screen.
-/// Callers append this under their 信息 widget and pass
-/// empty 内容 / 操作 slots plus no bottom primary/extra
-/// actions while expanded; folded, the bottom bar keeps them
-/// exactly as before. Section titles/keys stay the standard
-/// ones (`$keyPrefix-操作` / `$keyPrefix-内容`), so the one
-/// template reads identically on 代理 / 策略 / 首页.
-///
-/// Integration point: if the standard card ever grows a
-/// native section-order option, this composition collapses
-/// into passing the three sections in this order directly.
-Widget poolExpandedOpsThenContent(
-  BuildContext context, {
-  required String keyPrefix,
-  required ProxyCardPrimaryAction? primaryAction,
-  required List<Widget> extraActions,
-  required Widget actions,
-  required Widget content,
-}) {
-  final bool hasBar = primaryAction != null || extraActions.isNotEmpty;
-  final bool hasActions = actions is! SizedBox;
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      if (hasBar || hasActions) ...<Widget>[
-        const SizedBox(height: ProxyCardStandard.sectionGap),
-        ProxyCardSection(
-          section: 2,
-          keyPrefix: keyPrefix,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (hasBar)
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.sm,
-                  children: <Widget>[
-                    if (primaryAction != null)
-                      proxyPrimaryActionButton(context, primaryAction),
-                    ...extraActions,
-                  ],
-                ),
-              if (hasBar && hasActions) const SizedBox(height: AppSpacing.md),
-              if (hasActions) actions,
-            ],
-          ),
-        ),
-      ],
-      const SizedBox(height: ProxyCardStandard.sectionGap),
-      ProxyCardSection(section: 1, keyPrefix: keyPrefix, child: content),
-    ],
-  );
-}
-
-/// The one pool / single card on every surface （首页其他路线 /
-/// 策略出口池 / 代理出口）: [ProxyStandardCard] fed from the
-/// unified [PoolCardFields] — pool name as title, 调色板 +
-/// 展开文字 on the title row, attribute badges under the
-/// title, 当前 / 成员节点数 / 测速一头 summary (one fact per field), expanded
-/// 信息 / 操作 / 内容 sections, then the bottom action bar
-/// allocated right-to-left with 「更多」 at the bottom-right.
-/// Same slot id as the proxy page (`proxy.pool.<id>` /
-/// `proxy.single.<id>`), so one pool has one appearance and
-/// one size wherever it appears; callers only supply the
-/// content / actions sections and the bottom actions, never
-/// a second head layout.
+/// The one pool / single card on every surface （首页兜底/
+/// 其他路线 / 策略出口池 / 代理出口直接复制同一张卡）:
+/// [ProxyStandardCard] fed from the unified
+/// [PoolCardFields] — pool name as title （左）, 调色板 +
+/// 展开 （右）, attribute badges紧接标题满排换行，
+/// 当前 / 成员节点数 / 测速一头 summary (one fact per
+/// field, at most four), expanded 信息 / 内容 / 操作
+/// sections in the text flow （展开只留信息、无节点
+/// 列表，选节点走「编辑」）, switches/buttons in the
+/// template slots （文字后下方右往左续排、「更多」最
+/// 右下）. Same slot id as the proxy page
+/// (`proxy.pool.<id>` / `proxy.single.<id>`), so one pool
+/// has one appearance, one size and the same operations
+/// wherever it appears; callers only supply the content /
+/// actions sections and the slot actions, never a second
+/// head layout or a home variant.
 class PoolStandardCard extends StatelessWidget {
   const PoolStandardCard({
     super.key,
@@ -984,6 +1417,17 @@ class PoolStandardCard extends StatelessWidget {
     this.switches = const <Widget>[],
     this.sectionKeyPrefix,
     this.summaryFieldKeyPrefix,
+    this.historyMemberIds,
+    this.historyMemberNames = const <String, String>{},
+    this.historyCurrentId,
+    this.historyCurrentLabel,
+    this.historyChainIds = const <String>[],
+    this.historyChainLabel = '',
+    this.historyProbeStamp,
+    this.historyProbeAllFailed = false,
+    this.onHistoryJumpNode,
+    this.onHistoryUndo,
+    this.onHistoryRetest,
   });
 
   /// [ProxyCardKind.pool] or [ProxyCardKind.single].
@@ -997,20 +1441,21 @@ class PoolStandardCard extends StatelessWidget {
 
   /// 内容 section: the shared pool panel
   /// (`embeddedInStandardCard: true`, so it repeats neither
-  /// the summary nor the bottom actions).
+  /// the summary nor the slot actions; 展开只信息、
+  /// 无节点列表）.
   final Widget content;
 
   /// 操作 section: real extra operations only; the primary
-  /// action and 「更多」 live in the bottom bar and are not
-  /// repeated here.
+  /// action and 「更多」 live in the template slots and are
+  /// not repeated here.
   final Widget actions;
   final ProxyCardPrimaryAction? primaryAction;
 
-  /// Bottom附加操作 （编辑 / 设为默认出口…), most frequent
-  /// first; allocated right-to-left after the primary.
+  /// 附加操作 （编辑 / 设为默认出口…，只文字）, most
+  /// frequent first; 文字结束后下方右往左续排.
   final List<Widget> extraActions;
 
-  /// 「更多」 entry; the template pins it bottom-right.
+  /// 「更多」 entry; the template pins it 最右下.
   final Widget? moreAction;
   final Widget? removeAction;
   final Widget? dragHandle;
@@ -1020,10 +1465,69 @@ class PoolStandardCard extends StatelessWidget {
   final String? sectionKeyPrefix;
   final String? summaryFieldKeyPrefix;
 
+  /// 历史快照（页面传真实值，口径全站一致：成员 =
+  /// poolMembers 的 id 集）。全为 null 时不观察、不记历史
+  /// （测试/预览卡不污染真历史）；传了就差分记真变化，
+  /// 历史入口与最近变化行共用同一份记录。
+  final List<String>? historyMemberIds;
+  final Map<String, String> historyMemberNames;
+  final String? historyCurrentId;
+  final String? historyCurrentLabel;
+  final List<String> historyChainIds;
+  final String historyChainLabel;
+
+  /// Latest probe stamp (max of lastProbeAt / lastAttemptAt
+  /// from the engine ledger); a newer stamp records 测速.
+  final DateTime? historyProbeStamp;
+  final bool historyProbeAllFailed;
+
+  /// 历史条目点按：成员变化跳节点详情、当前切换/链变化
+  /// 撤销、测速重测。页面接不上哪项就不传哪项（条目只看
+  /// 不假装能点）；重测缺省走主操作（测速）本身。
+  final ValueChanged<String>? onHistoryJumpNode;
+  final ValueChanged<ScrollHistoryAction>? onHistoryUndo;
+  final VoidCallback? onHistoryRetest;
+
   @override
   Widget build(BuildContext context) {
     final List<CardBadge> badges = fields.badges;
     final String sectionPrefix = sectionKeyPrefix ?? 'pool-card-section-$id';
+    final bool isPool = kind == ProxyCardKind.pool;
+    final String historyKey =
+        isPool ? poolScrollHistoryKey(id) : singleScrollHistoryKey(id);
+    final ScrollCardHistoryTracker tracker = ScrollCardHistoryTracker.instance;
+    if (historyMemberIds != null || historyCurrentLabel != null) {
+      tracker.observePool(
+        historyKey: historyKey,
+        memberIds: historyMemberIds ?? const <String>[],
+        memberNames: historyMemberNames,
+        currentId: historyCurrentId,
+        currentLabel: historyCurrentLabel ?? fields.currentLabel,
+        chainIds: historyChainIds,
+        chainLabel: historyChainLabel,
+        probeStamp: historyProbeStamp,
+        probeAllFailed: historyProbeAllFailed,
+      );
+    }
+    void onHistoryTap(ScrollCardHistoryEntry entry) {
+      final ScrollHistoryAction? action = tracker.actionFor(entry.id);
+      switch (entry.category) {
+        case '测速':
+          (onHistoryRetest ?? primaryAction?.onTap)?.call();
+        case '当前切换':
+        case '链变化':
+          if (action != null && onHistoryUndo != null) {
+            onHistoryUndo!(action);
+          } else if (action?.nodeId != null && onHistoryJumpNode != null) {
+            onHistoryJumpNode!(action!.nodeId!);
+          }
+        default: // 成员变化：跳到变化涉及的节点。
+          if (action?.nodeId != null && onHistoryJumpNode != null) {
+            onHistoryJumpNode!(action!.nodeId!);
+          }
+      }
+    }
+
     final Widget info = PoolCardAttributeBadges(
       fields: fields,
       showTiming: false,
@@ -1040,42 +1544,40 @@ class PoolStandardCard extends StatelessWidget {
       sectionKeyPrefix: sectionPrefix,
       summaryFieldKeyPrefix: summaryFieldKeyPrefix ?? 'pool-card-summary-$id',
       attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
-      summaryFields: poolSummaryFields(
+      summaryFields: poolSummaryFields(context, fields, isPool: isPool),
+      // 信息行（定版顺序，见 poolScrollInfoLines）；
+      // summaryFields 保留作模板回退/存量键。历史：
+      // 条目/清空/点按都接同一 tracker，无历史不占位由
+      // 模板按 entries 为空处理。
+      infoLines: poolScrollInfoLines(
         context,
         fields,
-        isPool: kind == ProxyCardKind.pool,
+        isPool: isPool,
+        historyKey: historyKey,
       ),
-      // 折叠不变：测速/编辑在底部条。展开：同一批操作上移
-      // 操作段（信息→操作→内容），底部条只留移出/更多/开关层。
-      primaryAction: expanded ? null : primaryAction,
-      extraActions: expanded ? const <Widget>[] : extraActions,
+      historyEntries: tracker.entries(historyKey),
+      onHistoryTap: onHistoryTap,
+      onClearHistory: () => tracker.clear(historyKey),
+      // 折叠展开同一批槽位操作（测速/编辑/设为默认）：
+      // 流式规则由模板排（右侧开关先排、文字一字距
+      // 换行、剩余按钮文字后下方右往左续排、展开从
+      // 展开位置向下），页面层不把操作上移操作段、
+      // 不另造展开变体。
+      primaryAction: primaryAction,
+      extraActions: extraActions,
       removeAction: removeAction,
       dragHandle: dragHandle,
       headerExtra: moreAction,
       mainSwitch: mainSwitch,
       switches: switches,
-      // 属性在标题下属性行，摘要说当前/成员节点数/测速一头
+      // 属性紧接标题满排，摘要说当前/成员节点数/测速一头
       // 且展开保留，信息段补健康/排除/下次/当前延迟/详情，
-      // 状态只说一次。展开时信息段后接操作→内容（成员最后）。
-      info: expanded
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                info,
-                poolExpandedOpsThenContent(
-                  context,
-                  keyPrefix: sectionPrefix,
-                  primaryAction: primaryAction,
-                  extraActions: extraActions,
-                  actions: actions,
-                  content: content,
-                ),
-              ],
-            )
-          : info,
-      content: expanded ? const SizedBox.shrink() : content,
-      actions: expanded ? const SizedBox.shrink() : actions,
+      // 状态只说一次。展开文字流：信息 → 内容（只信息、
+      // 无节点列表）→ 操作（调用方真操作，按钮文字后
+      // 下方右往左由各 Wrap 对齐）；槽位按钮不进这里。
+      info: info,
+      content: content,
+      actions: actions,
     );
   }
 }

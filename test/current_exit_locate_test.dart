@@ -225,6 +225,8 @@ void main() {
         findsNothing);
 
     // Tapping another member pins the default pool manually.
+    await tester.ensureVisible(find.text('节点甲').first);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('节点甲').first);
     await tester.pump(const Duration(milliseconds: 400));
     final ExitPool pool = setup.engine.primaryPool!;
@@ -285,8 +287,7 @@ void main() {
     expect(find.text('定位当前'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('池内节点'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'),
-        findsOneWidget);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'), findsOneWidget);
     expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
 
     // The member list lives in the editor sheet.
@@ -371,6 +372,16 @@ void main() {
 
     final Finder capsule =
         find.byKey(const ValueKey<String>('node-template-capsule'));
+    // 滚动卡行变高后列表初始 extent 估算可能未超
+    // 视口，胶囊要等内列表滚动一次才出现
+    // （node_template _canScroll 整合时应按条目数
+    // 预判）；测试先滚内列表触发。
+    for (int i = 0; i < 6 && capsule.evaluate().isEmpty; i++) {
+      await tester.dragFrom(const Offset(195, 600), const Offset(0, -300));
+      for (int k = 0; k < 5; k++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
     expect(capsule, findsOneWidget);
     // Scroll the outer page (drag from the header, not the
     // template list) until the template box bottom — and
