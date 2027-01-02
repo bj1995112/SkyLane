@@ -204,8 +204,10 @@ void main() {
         ),
       );
       await tester.pump();
-      // Summary head + expanded-信息 remainder, identical on both.
-      expect(find.textContaining('测速 08:00 已测'), findsNWidgets(2));
+      // Expanded scroll screen shows the full 测速 line on
+      // both; expanded-信息 remainder identical too.
+      expect(find.textContaining('测速  08:00 已测 · 下次 08:15'),
+          findsNWidgets(2));
       expect(find.text('测速 下次 08:15'), findsNWidgets(2));
       expect(find.textContaining('已到期'), findsNothing);
       expect(tester.takeException(), isNull);

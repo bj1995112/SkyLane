@@ -113,28 +113,34 @@ void main() {
     final List<SkyCard> cards =
         tester.widgetList<SkyCard>(find.byType(SkyCard)).toList();
     expect(cards, hasLength(2));
-    // 节点行高度随内容，与代理标准卡一致忽略固定高度。
+    // 节点行高度随内容（流式卡卡高恒随内容）。
     expect(cards.every((SkyCard c) => c.ignoreFixedHeight), isTrue);
     expect(
       cards.every(
           (SkyCard c) => c.style.appearance == CardAppearance.deepSeaNight),
       isTrue,
     );
-    // Slot-compact row hides protocol; detailed row shows it.
-    expect(find.text('VLESS'), findsOneWidget);
-    // Detailed row keeps the bare latency pill; compact row
-    // renders label+value inline （延迟 42 ms).
-    expect(find.text('42 ms'), findsOneWidget);
-    expect(find.textContaining('延迟 42 ms'), findsOneWidget);
-    // Node rows collapse by default; chevron expands details
-    // (region · city · source) without selecting.
+    // 滚动卡口径：折叠露 2 行（协议/延迟），两行都一样，
+    // 信息版式（compact/detailed）不再改变折叠队列；
+    // 来源/所属池当前在后面轮换，折叠时不露。
+    expect(
+        find.textContaining('协议  VLESS', findRichText: true), findsNWidgets(2));
+    expect(
+        find.textContaining('延迟  42 ms', findRichText: true), findsNWidgets(2));
+    expect(find.textContaining('来源', findRichText: true), findsNothing);
+    // Node rows collapse by default; 展开文字 expands details
+    // (region · city · source) without selecting, and the
+    // scroll screen then shows every line.
     expect(find.textContaining('日本 · 东京'), findsNothing);
     await tester.tap(find.text('展开').last);
     await tester.pumpAndSettle();
     expect(find.textContaining('日本 · 东京'), findsOneWidget);
+    // 展开全显：来源/所属池当前两行也露出来（只展开那张）。
+    expect(find.textContaining('来源  订阅A', findRichText: true), findsOneWidget);
+    expect(find.textContaining('所属池当前', findRichText: true), findsOneWidget);
   });
 
-  test('info-style field matrix per card kind (audit)', () {
+  test('legacy info matrix readable, resolution full fields', () {
     List<String> fields(CardInfoStyle style, CardKind kind) =>
         CardInfoField.defaultsFor(style, kind)
             .map((CardInfoField f) => f.name)
@@ -159,8 +165,13 @@ void main() {
         <String>['status', 'route', 'latency', 'updatedAt']);
     expect(fields(CardInfoStyle.badge, CardKind.rule),
         <String>['status', 'route']);
-    // Appearance-only kinds expose no info fields at all, so the
-    // picker hides the info-style row for them.
+    // Resolution ignores the legacy matrix: full kind fields.
+    expect(
+        const CardStyleConfig(
+          global: CardStylePatch(infoStyle: CardInfoStyle.compact),
+        ).resolve(scope: CardStyleScope.proxy, slotId: 'node.n1').fields,
+        CardKind.node.fields);
+    // Appearance-only kinds expose no info fields at all.
     for (final CardKind kind in <CardKind>[
       CardKind.home,
       CardKind.homeConnection,
@@ -172,7 +183,7 @@ void main() {
     }
   });
 
-  testWidgets('node info layouts really differ per style (badge != detailed)',
+  testWidgets('node row scroll queue is the same per info style',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1200);
     tester.view.devicePixelRatio = 1;
@@ -197,39 +208,28 @@ void main() {
       await tester.pump();
     }
 
-    // 详细：标准版式，协议纯文字 + 延迟胶囊，无字段芯片。
-    await pumpStyle(CardInfoStyle.detailed);
-    expect(find.byType(CardInfoBadge), findsNothing);
-    expect(find.text('VLESS'), findsOneWidget);
-    expect(find.text('42 ms'), findsOneWidget);
-    // 徽标：字段相同，但协议/延迟变成带标签的芯片。
-    await pumpStyle(CardInfoStyle.badge);
-    expect(find.byType(CardInfoBadge), findsNWidgets(2));
-    expect(find.text('协议 VLESS'), findsOneWidget);
-    expect(find.text('延迟 42 ms'), findsOneWidget);
-    // 简洁：一行文字，只留延迟（协议字段被简洁隐藏）。
-    await pumpStyle(CardInfoStyle.compact);
-    expect(find.byType(CardInfoBadge), findsNothing);
-    expect(find.text('VLESS'), findsNothing);
-    expect(find.textContaining('延迟 42 ms'), findsOneWidget);
-    // 自定义：两列小格，标签在值上方。
-    await pumpStyle(CardInfoStyle.custom);
-    expect(find.byType(CardInfoBadge), findsNothing);
-    expect(find.text('延迟'), findsOneWidget);
-    expect(find.text('42 ms'), findsOneWidget);
+    // 滚动卡口径：旧四种信息版式存档下节点行折叠都露滚动屏前
+    // 2 行（协议/延迟），无字段芯片；版式差异不再体现在
+    // 节点行折叠队列上。
+    for (final CardInfoStyle infoStyle in CardInfoStyle.values) {
+      await pumpStyle(infoStyle);
+      expect(find.byType(CardInfoBadge), findsNothing, reason: infoStyle.name);
+      expect(
+          find.textContaining('协议  VLESS', findRichText: true), findsOneWidget,
+          reason: infoStyle.name);
+      expect(
+          find.textContaining('延迟  42 ms', findRichText: true), findsOneWidget,
+          reason: infoStyle.name);
+      expect(find.textContaining('来源', findRichText: true), findsNothing,
+          reason: infoStyle.name);
+    }
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('adaptive height: default on, off fixes SkyCard height',
-      (WidgetTester tester) async {
+  testWidgets('卡高恒随内容：旧固定高度存档不生效', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    // Unset = adaptive on (recommended default).
-    expect(
-      CardStyleConfig.factory.resolve().custom.adaptiveHeight,
-      isNull,
-    );
     Widget card(bool adaptive) => MaterialApp(
           theme: AppTheme.light(),
           home: Scaffold(
@@ -240,6 +240,7 @@ void main() {
                   custom: CardCustomStyle(
                     adaptiveHeight: adaptive,
                     fixedHeight: 140,
+                    railGap: 32,
                   ),
                 ),
               ).resolve(),
@@ -256,22 +257,24 @@ void main() {
             ),
           ),
         );
-    await tester.pumpWidget(card(true));
-    await tester.pump();
-    final double adaptiveHeight = tester
-        .getSize(find.byKey(const ValueKey<String>('adaptive-card')))
-        .height;
-    expect(adaptiveHeight, greaterThan(140));
-    await tester.pumpWidget(card(false));
-    await tester.pump();
+    for (final bool adaptive in <bool>[true, false]) {
+      await tester.pumpWidget(card(adaptive));
+      await tester.pump();
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey<String>('adaptive-card')))
+            .height,
+        greaterThan(140),
+        reason: 'adaptiveHeight=$adaptive 旧存档不决定卡高',
+      );
+      expect(find.byType(SingleChildScrollView), findsNothing);
+    }
+    // 旧左右间距存档解析恒旧默认值，模板不再读。
     expect(
-      tester
-          .getSize(find.byKey(const ValueKey<String>('adaptive-card')))
-          .height,
-      140,
-    );
-    // Fixed-height content scrolls instead of being clipped.
-    expect(find.byType(SingleChildScrollView), findsOneWidget);
+        const CardStyleConfig(
+          global: CardStylePatch(custom: CardCustomStyle(railGap: 32)),
+        ).resolve().railGap,
+        CardCustomStyle.defaultRailGap);
   });
 
   testWidgets('single-card entry opens the same picker template',
@@ -634,7 +637,10 @@ void main() {
     await tester.tap(recommended);
     await tester.pumpAndSettle();
     expect(find.textContaining('卡片样式'), findsWidgets);
-    expect(find.textContaining('奶油渐变 · 详细'), findsWidgets);
+    expect(find.textContaining('奶油渐变'), findsWidgets);
+    // 旧左右间距/固定高度/信息四档不进推荐差异预览。
+    expect(find.textContaining('卡片左右间距'), findsNothing);
+    expect(find.textContaining('左右间距 14'), findsNothing);
     await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(controller.settings.cardStyleConfig, CardStyleConfig.factory);
@@ -643,7 +649,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('左右间距滑杆第一屏常显，不用先点以模板为起点', (WidgetTester tester) async {
+  testWidgets('旧入口已删，滚动卡第一屏常显', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -660,25 +666,31 @@ void main() {
       ),
     );
     await tester.pump();
-    // 未点「以模板为起点」、未展开任何分组，滑杆与间距
-    // 预览条已在，且滑杆在自定义编辑入口上方（第一屏）。
-    final Finder slider = find.byKey(const ValueKey<String>('card-rail-gap'));
-    expect(slider, findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('card-rail-gap-preview')),
-        findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('card-rail-gap-reset')),
-        findsOneWidget);
+    for (final String key in <String>[
+      'card-rail-gap',
+      'card-rail-gap-preview',
+      'card-rail-gap-reset',
+      'card-adaptive-height',
+      'card-info-custom',
+    ]) {
+      expect(find.byKey(ValueKey<String>(key)), findsNothing, reason: key);
+    }
+    expect(find.text('左右间距'), findsNothing);
+    expect(find.text('信息样式'), findsNothing);
+    expect(find.text('卡片高度'), findsNothing);
+    // 滚动卡设置第一屏常显，在自定义编辑入口上方。
+    final Finder scroll = find.text('滚动卡').first;
+    expect(scroll, findsOneWidget);
     expect(
-      tester.getTopLeft(slider).dy,
+      tester.getTopLeft(scroll).dy,
       lessThan(tester
           .getTopLeft(find.byKey(const ValueKey<String>('card-start-custom')))
           .dy),
     );
-    expect(tester.getRect(slider).bottom, lessThanOrEqualTo(1200));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('自适应高度只在全局/规则层显示，代理/订阅层不放死设置', (WidgetTester tester) async {
+  testWidgets('自适应/固定高度入口各层都不显示', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -691,8 +703,6 @@ void main() {
           theme: AppTheme.light(),
           home: Scaffold(
             body: CardStylePicker(
-              // Fresh state per layer: initialScope only
-              // applies on first build.
               key: ValueKey<String>('${scope.name}-$slotId'),
               config: CardStyleConfig.factory,
               initiallyExpanded: true,
@@ -707,28 +717,21 @@ void main() {
       await tester.pump();
     }
 
-    final Finder adaptive =
-        find.byKey(const ValueKey<String>('card-adaptive-height'));
-    // 全局/规则能改到规则卡固定高度：显示。
-    await pumpPicker();
-    expect(adaptive, findsOneWidget);
-    await pumpPicker(scope: CardStyleScope.rules);
-    expect(adaptive, findsOneWidget);
-    // 代理/订阅真卡忽略固定高度：不显示，给说明去向。
-    await pumpPicker(scope: CardStyleScope.proxy);
-    expect(adaptive, findsNothing);
-    expect(find.textContaining('固定高度只对规则卡生效'), findsOneWidget);
-    await pumpPicker(scope: CardStyleScope.subscription);
-    expect(adaptive, findsNothing);
-    // 单卡槽位（池/节点）同样不显示。
+    for (final CardStyleScope scope in CardStyleScope.values) {
+      await pumpPicker(scope: scope);
+      expect(find.byKey(const ValueKey<String>('card-adaptive-height')),
+          findsNothing,
+          reason: scope.name);
+      expect(find.text('自适应高度'), findsNothing, reason: scope.name);
+      expect(find.text('固定高度'), findsNothing, reason: scope.name);
+    }
     await pumpPicker(scope: CardStyleScope.proxy, slotId: 'proxy.pool.p1');
-    expect(adaptive, findsNothing);
-    await pumpPicker(scope: CardStyleScope.proxy, slotId: 'node.n1');
-    expect(adaptive, findsNothing);
+    expect(find.byKey(const ValueKey<String>('card-adaptive-height')),
+        findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('预览与真卡一致：池预览忽略固定高，规则预览定高', (WidgetTester tester) async {
+  testWidgets('预览与真卡一致：各卡种卡高随内容', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -754,13 +757,12 @@ void main() {
     await tester.pump();
     SkyCard preview() => tester.widget<SkyCard>(
         find.byKey(const ValueKey<String>('card-style-preview')));
-    // 全局默认预览池卡：真池卡忽略固定高，预览也忽略。
     expect(preview().ignoreFixedHeight, isTrue);
     await tester
         .tap(find.byKey(const ValueKey<String>('card-preview-kind-rule')));
     await tester.pump();
-    // 规则真卡定高，预览才定高。
-    expect(preview().ignoreFixedHeight, isFalse);
+    // 规则预览同样卡高随内容，旧固定高度存档不生效。
+    expect(preview().ignoreFixedHeight, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

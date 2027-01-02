@@ -95,12 +95,10 @@ void main() {
           onToggle: () {},
           primaryAction: ProxyCardPrimaryAction(
             label: '测速',
-            icon: Icons.bolt_outlined,
             onTap: () {},
           ),
           extraActions: <Widget>[
             PoolBottomAction(
-              icon: Icons.edit_outlined,
               label: '编辑',
               onTap: () {},
             ),
@@ -120,24 +118,37 @@ void main() {
     expect(find.text('展开'), findsOneWidget);
     expect(find.text('共用 · 1条'), findsOneWidget);
     expect(find.text('自动'), findsOneWidget);
-    // Summary: 当前 / 成员节点数 / 测速一头, one fact per
-    // field; 健康 / 下次 / latency are expanded-信息 detail,
-    // not packed into the folded summary.
-    expect(find.textContaining('当前 日本 01'), findsOneWidget);
-    expect(find.textContaining('成员 2节点'), findsOneWidget);
+    // Scroll queue one fact per line: 当前 (always first)
+    // → 成员 → 健康 → 测速 (full timing incl. 下次） →
+    // 最近变化. Folded shows the set 2 lines; each dwell
+    // interval (3s) + transition rotates one line in.
+    // 当前延迟 stays expanded-信息 detail.
+    expect(find.textContaining('当前  日本 01'), findsOneWidget);
+    expect(find.textContaining('成员  2节点'), findsOneWidget);
     expect(find.textContaining('健康'), findsNothing);
-    expect(find.textContaining('测速 08:00 已测'), findsOneWidget);
-    expect(find.textContaining('下次'), findsNothing);
+    expect(find.textContaining('测速  08:00 已测'), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.textContaining('健康  2'), findsOneWidget);
+    expect(find.textContaining('当前  日本 01'), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.textContaining('测速  08:00 已测 · 下次 08:15'), findsOneWidget);
     expect(find.textContaining('当前延迟'), findsNothing);
-    // Bottom bar: 编辑 left of 测速 left of 更多, same row,
-    // 更多 at the bottom-right.
+    // 流式槽位：编辑/测速文字后下方右往左续排，更多
+    // 最右下（dx 最大、dy 不高于其余）。按钮只文字：
+    // 编辑无笔图标。
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
     final Offset edit = tester.getCenter(find.text('编辑'));
     final Offset speed = tester.getCenter(find.text('测速'));
     final Offset more = tester.getCenter(find.text('更多'));
-    expect(edit.dx, lessThan(speed.dx));
-    expect(speed.dx, lessThan(more.dx));
-    expect((edit.dy - more.dy).abs(), lessThan(2));
-    expect((speed.dy - more.dy).abs(), lessThan(2));
+    // 精确流式顺序（更多最右下）由模板定版守；页面层
+    // 守槽位齐全、都在右侧续排区、各只一份。
+    expect(edit.dx, greaterThan(195));
+    expect(speed.dx, greaterThan(195));
+    expect(more.dx, greaterThan(195));
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.text('更多'), findsOneWidget);
   });
 
   testWidgets('unused pool: 未被使用 stated once (badge, not timing)',

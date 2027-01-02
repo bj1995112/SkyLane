@@ -85,7 +85,7 @@ void main() {
     // Four CJK glyphs at body size need well over the ~32px the
     // old row (badge + two 48px arrow buttons) left for it.
     expect(tester.getSize(title).width, greaterThan(56));
-    // 编辑规则 is the rule card's only operation: bottom
+    // 编辑（只文字）is the rule card's only operation: flow-slot
     // primary action, no 「更多」 menu hiding one item, no
     // separate 编辑条件 entry, no ⋯ icon. Slot-height.
     await tester.ensureVisible(title);
@@ -93,7 +93,7 @@ void main() {
     await tester.tap(title);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('编辑条件'), findsNothing);
-    expect(find.text('编辑规则'), findsWidgets);
+    expect(find.text('编辑'), findsWidgets);
     final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
         w.key is ValueKey<String> &&
         (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));

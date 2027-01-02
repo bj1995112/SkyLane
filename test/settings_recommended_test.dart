@@ -15,6 +15,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/ui/pages/settings_page.dart';
+import 'package:skylane/ui/widgets/card_system.dart';
 
 Finder _recommended(String group) =>
     find.byKey(ValueKey<String>('recommended-$group'));
@@ -605,6 +606,51 @@ void main() {
     expect(engine.profile.blockQuic, isFalse);
     expect(engine.profile.logLevel, 'debug');
     expect(find.textContaining('已撤销'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+  testWidgets('卡片样式/滚动卡登记推荐，旧间距高度四档不登记且可撤销', (tester) async {
+    final AppController controller = AppController();
+    const CardStyleConfig deviating = CardStyleConfig(
+      global: CardStylePatch(
+        appearance: CardAppearance.starrySky,
+        // 旧停用项存档：不进差异预览，恢复推荐随整包回出厂。
+        infoStyle: CardInfoStyle.compact,
+        custom: CardCustomStyle(
+          railGap: 32,
+          adaptiveHeight: false,
+          fixedHeight: 140,
+          density: CardDensity.spacious,
+          badgeShape: CardBadgeShape.square,
+          scrollLines: 5,
+          scrollEnabled: false,
+        ),
+      ),
+    );
+    controller.settings.cardStyleConfig = deviating;
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await pumpSettings(tester, controller, engine);
+
+    await tester.ensureVisible(_recommended('显示与省电'));
+    await tester.pump();
+    await tester.tap(_recommended('显示与省电'));
+    await tester.pumpAndSettle();
+    // 差异预览登记卡片样式与滚动卡，不登记已停用旧项。
+    expect(find.textContaining('卡片样式'), findsWidgets);
+    expect(find.textContaining('滚动卡'), findsWidgets);
+    expect(find.textContaining('卡片左右间距'), findsNothing);
+    expect(find.textContaining('左右间距 14'), findsNothing);
+    expect(find.textContaining('固定高度'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.pump();
+    expect(controller.settings.cardStyleConfig, CardStyleConfig.factory);
+    // 撤销快照整份恢复（含滚动卡偏离值）。
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(controller.settings.cardStyleConfig, deviating);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
   });

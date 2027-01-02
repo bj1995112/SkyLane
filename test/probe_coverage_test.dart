@@ -439,16 +439,17 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-template-probe')),
         findsOneWidget);
     expect(find.textContaining('手动固定不自动测速'), findsOneWidget);
-    expect(find.text('未测速'), findsWidgets);
+    // 延迟 line of the node scroll queue （协议/延迟 first two).
+    expect(find.textContaining('延迟  未测速'), findsWidgets);
 
     // External sweep lands while open: row refreshes in place.
     controller.recordLatencies(<String, int?>{'hk2': 42});
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('42 ms'), findsOneWidget);
+    expect(find.textContaining('延迟  42 ms'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('node-template-probe')));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('66 ms'), findsWidgets);
+    expect(find.textContaining('延迟  66 ms'), findsWidgets);
     expect(find.text('测速完成'), findsOneWidget);
   });
 

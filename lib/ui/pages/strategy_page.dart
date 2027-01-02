@@ -44,6 +44,7 @@ import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/proxy_card_standard.dart';
+import '../widgets/scroll_card.dart';
 import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/scene_switch_residue.dart';
 import '../widgets/status_dot.dart';
@@ -1707,7 +1708,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
       expanded: !_contentCollapsed,
       onExpansionChanged: (bool e) => setState(() => _contentCollapsed = !e),
-      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,
@@ -2095,9 +2095,9 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// 当前场景区块卡（标准模板：左信息右功能区）。左边
+  /// 当前场景区块卡（流式卡标准模板）。文字
   /// 场景名（+已修改徽标）/ 启用条数 / 兜底三字段摘要；
-  /// 功能区调色板+展开、主操作「切换场景」、「更多」菜单
+  /// 调色板/展开在标题右、主操作「切换场景」、「更多」菜单
   /// （复制为新模板/重命名/导出/导入/恢复内置原版）；
   /// 展开内容整宽在下：说明、四等分处置统计、QUIC 开关。
   /// 内置场景直接改并持久化，不自动复制；改过标「已修改」。
@@ -2128,7 +2128,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.strategy, 'strategy.scene');
 
-    // 主操作小胶囊：功能区主操作，只出现一次。
+    // 主操作小胶囊：模板槽位主操作，只出现一次。
     final Widget switchCapsule = FilledButton.tonal(
       key: const ValueKey<String>('strategy-scene-switch'),
       onPressed: _showTemplates,
@@ -2144,24 +2144,23 @@ class _StrategyPageState extends State<StrategyPage> {
     );
     // 属性行：已修改芯片（未修改不占位）；摘要：场景名 /
     // 启用条数 / 兜底，名称不截断，属性不重复。
+    // 属性行不自带缩进/对齐：左边缘对齐标题文字左
+    // 边缘、换行仍左对齐，统一交模板。
     final Widget? attributeRow = !modified
         ? null
-        : Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-              decoration: BoxDecoration(
-                color: context.palette.warning.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-              child: Text(
-                context.pick('已修改', 'Modified'),
-                style: TextStyle(
-                    color: context.palette.warning,
-                    fontSize: AppType.label,
-                    fontWeight: FontWeight.w700),
-              ),
+        : Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: context.palette.warning.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+            child: Text(
+              context.pick('已修改', 'Modified'),
+              style: TextStyle(
+                  color: context.palette.warning,
+                  fontSize: AppType.label,
+                  fontWeight: FontWeight.w700),
             ),
           );
     final Widget summary = Column(
@@ -2204,7 +2203,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         );
 
-    // 「更多」 进功能区 moreAction，不进卡头、不藏展开区。
+    // 「更多」 进模板 moreAction 槽位（最右下），不藏展开区。
     final Widget sceneMenu = SkyMoreActionsButton<String>(
       key: const ValueKey<String>('strategy-scene-menu'),
       tooltip: context.pick('场景操作', 'Scene actions'),
@@ -2283,7 +2282,7 @@ class _StrategyPageState extends State<StrategyPage> {
           style: AppText.of(context).bodySmall(),
         ),
         const SizedBox(height: AppSpacing.sm),
-        // QUIC 开关行（展开内容里的设置项，主操作已在功能区）。
+        // QUIC 开关行（展开内容里的设置项，主操作已在槽位）。
         Wrap(
           spacing: AppSpacing.sm,
           runSpacing: AppSpacing.xs,
@@ -2330,7 +2329,6 @@ class _StrategyPageState extends State<StrategyPage> {
       onExpansionChanged: (bool e) => _setSceneCollapsed(!e),
       primaryAction: switchCapsule,
       moreAction: sceneMenu,
-      gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: expandedBody,
     );
     if (style == null) {
@@ -2506,7 +2504,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
       expanded: !_flowCollapsed,
       onExpansionChanged: (bool e) => _setFlowCollapsed(!e),
-      gap: flowStyle?.railGap ?? CardCustomStyle.defaultRailGap,
       child: flowContent,
     );
     if (flowStyle == null) {
@@ -2657,6 +2654,16 @@ class _StrategyPageState extends State<StrategyPage> {
   /// separate class/behaviour/policy/route-chain sub-pages.
   Widget _policyCardStream({bool showNewAction = true}) {
     final List<FlowPolicy> policies = _profile.policies;
+    // 命中诊断整表算一次（规则卡信息行命中行用），不逐卡
+    // 全量 diagnosePolicies。
+    final Map<String, PolicyDiagnosis> diagnosisByPolicyId =
+        <String, PolicyDiagnosis>{
+      for (final PolicyDiagnosis d in diagnosePolicies(
+        _profile,
+        _engine.outboundHits,
+      ))
+        d.policy.id: d,
+    };
     final String query = _policyQuery.trim();
     final List<int> hits = <int>[
       for (int i = 0; i < policies.length; i++)
@@ -2741,7 +2748,8 @@ class _StrategyPageState extends State<StrategyPage> {
             children: <Widget>[
               for (int j = 0; j < shown; j++)
                 _policyCard(policies[hits[j]], hits[j], policies.length,
-                    draggable: false),
+                    draggable: false,
+                    diagnosis: diagnosisByPolicyId[policies[hits[j]].id]),
             ],
           )
         else
@@ -2759,8 +2767,9 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: child,
               );
             },
-            itemBuilder: (BuildContext context, int i) =>
-                _policyCard(policies[i], i, policies.length),
+            itemBuilder: (BuildContext context, int i) => _policyCard(
+                policies[i], i, policies.length,
+                diagnosis: diagnosisByPolicyId[policies[i].id]),
           ),
         _showMoreRow(
           shown,
@@ -2806,7 +2815,7 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   Widget _policyCard(FlowPolicy policy, int index, int total,
-      {bool draggable = true}) {
+      {bool draggable = true, PolicyDiagnosis? diagnosis}) {
     final bool catchAll = _isCatchAll(policy);
     // 折叠一行走向（名称 → 出口，默认出口标明）；展开后
     // 处置 / 匹配（条件实际值）/ 出口（池名 + 默认·专属·共用
@@ -2866,17 +2875,63 @@ class _StrategyPageState extends State<StrategyPage> {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.rules, 'policy.${policy.id}');
     final bool expanded = _expandedPolicies.contains(policy.id);
-    // Standard template: left name (never truncated, no
-    // sequence number) + badges/route summary, right
-    // function column palette+expand -> enable switch ->
-    // drag handle (directly under the switch). 编辑规则 is
-    // the card's only operation, so it is the bottom
-    // primary action — no 「更多」 menu hiding a single
-    // item (cards with real secondary actions keep theirs).
-    // Expanded 匹配 / 出口 / 当前 fields span the full
-    // width below; the enable state is said once, by the
-    // switch. Conditions live inside the editor; there is
-    // no separate 编辑条件 entry.
+    // 信息行命中行：诊断整表算一次传入（见
+    // _policyCardStream），口径与命中分析页一致（共用
+    // 出口不硬拆、拦截/DNS 不可验证、未记录明说）。
+    String bytesLabel(int bytes) => bytes >= 1024 * 1024
+        ? '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+        : bytes >= 1024
+            ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+            : '$bytes B';
+    final (String hitLabel, ScrollInfoTone hitTone) = switch (diagnosis?.kind) {
+      PolicyDiagnosisKind.hit => (
+          '本次会话 ${diagnosis!.connections} 次连接'
+              '${diagnosis.totalBytes > 0 ? ' · ${bytesLabel(diagnosis.totalBytes)}' : ''}',
+          ScrollInfoTone.neutral,
+        ),
+      PolicyDiagnosisKind.sharedHit => (
+          '本次会话 ${diagnosis!.connections} 次连接（与共用出口合并统计）',
+          ScrollInfoTone.neutral,
+        ),
+      PolicyDiagnosisKind.zero => ('本次会话 0 次', ScrollInfoTone.warning),
+      PolicyDiagnosisKind.sharedZero => (
+          '本次会话 0 次（共用出口）',
+          ScrollInfoTone.warning,
+        ),
+      PolicyDiagnosisKind.disabled => ('规则已停用', ScrollInfoTone.neutral),
+      PolicyDiagnosisKind.logHitsOff => (
+          '未开启「记录命中」，未统计',
+          ScrollInfoTone.warning,
+        ),
+      PolicyDiagnosisKind.unverifiable => (
+          '拦截/DNS 不回传出口，不可验证',
+          ScrollInfoTone.neutral,
+        ),
+      PolicyDiagnosisKind.rulesetUnavailable => (
+          '规则集未就绪，本次未参与匹配',
+          ScrollInfoTone.danger,
+        ),
+      null => ('暂无命中数据', ScrollInfoTone.neutral),
+    };
+    // 最近变化/历史入口：规则本身不单独记，读出口池的
+    // 历史（成员/当前/测速/链变化都在池上记）；直连/拦截
+    // 无池则无历史、不占位。点条目跳到出口池页看池卡。
+    final String? ruleHistoryKey =
+        isRoute && exitPool != null ? poolScrollHistoryKey(exitPool.id) : null;
+    final ScrollCardHistoryTracker historyTracker =
+        ScrollCardHistoryTracker.instance;
+    // 流式卡标准模板: name left (never truncated, no
+    // sequence number), palette/expand right, attribute
+    // badges紧接标题满排， summary 四事实内；先排右侧
+    // 开关（启用主开关+拖拽图标控件），文字距开关一
+    // 字距换行、开关不随文字变动。编辑规则 is the
+    // card's only operation, so it is the text-only
+    // primary action below the text — no 「更多」 menu
+    // hiding a single item. Expanded 匹配 / 出口 / 当前
+    // fields span the full width in the text flow; the
+    // enable state is said once, by the switch.
+    // Conditions live inside the editor; there is no
+    // separate 编辑条件 entry.
     Widget fieldRow(String label, String value) => Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.xs),
           child: Row(
@@ -2991,6 +3046,34 @@ class _StrategyPageState extends State<StrategyPage> {
                           ],
                         ),
                       ),
+                // 信息行：匹配（全量明细）→ 出口（含当前
+                // 节点）→ 命中 → 最近变化；summaryWidget
+                // 保留作模板回退。历史读出口池同一份记录，
+                // 点条目跳出口池页；清空清的是池历史。
+                infoLines: ruleScrollInfoLines(
+                  match: matchLabel,
+                  exit: isRoute
+                      ? '$exitLabel$frontLabel · 当前 $currentLabel'
+                      : '$exitLabel$frontLabel',
+                  hit: hitLabel,
+                  hitTone: hitTone,
+                  historyKey: ruleHistoryKey,
+                ),
+                historyEntries: ruleHistoryKey == null
+                    ? const <ScrollCardHistoryEntry>[]
+                    : historyTracker.entries(ruleHistoryKey),
+                onHistoryTap: ruleHistoryKey == null
+                    ? null
+                    : (ScrollCardHistoryEntry entry) {
+                        if (_layout == StrategyLayout.tabs) {
+                          _switchStrategyTab('出口池');
+                        } else {
+                          _goTo('出口池');
+                        }
+                      },
+                onClearHistory: ruleHistoryKey == null
+                    ? null
+                    : () => historyTracker.clear(ruleHistoryKey),
                 palette: CardStyleEntryButton(
                   slotId: 'policy.${policy.id}',
                   slotLabel: policy.name,
@@ -3001,12 +3084,12 @@ class _StrategyPageState extends State<StrategyPage> {
                 onExpansionChanged: (bool e) => setState(() => e
                     ? _expandedPolicies.add(policy.id)
                     : _expandedPolicies.remove(policy.id)),
-                // 主开关进摘要下方的开关层（展开正下方），拖拽在它
-                // 前面；底部条是主操作「编辑规则」。
+                // 先排右侧开关（主开关+拖拽图标控件），文字
+                // 距开关一字距换行；主操作只文字「编辑」
+                // 无笔图标，参与流式排布不沉底不藏更多。
                 mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
-                  // Same column width as the drag handle
-                  // before it in the switch layer.
+                  // Same width as the drag handle slot.
                   child: SizedBox(
                     width: narrow ? 40 : 44,
                     child: Center(
@@ -3032,8 +3115,8 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
                   ),
                 ),
-                // Drag handle before the main switch in the
-                // switch layer (catch-all lock / search-disabled
+                // Drag handle (icon control) in the right-side
+                // switch area (catch-all lock / search-disabled
                 // handle take the same slot). Handle style and
                 // drag mode unchanged (immediate
                 // ReorderableDragStartListener, no long-press).
@@ -3083,11 +3166,10 @@ class _StrategyPageState extends State<StrategyPage> {
                 // 唯一操作提到底部当主操作（定版：编辑与测速/
                 // 更新/连接同级，不藏「更多」；只剩一项时去
                 // 掉「更多」）。样式同代理卡主操作胶囊。
-                primaryAction: FilledButton.icon(
+                primaryAction: FilledButton(
                   key: ValueKey<String>('policy-edit-${policy.id}'),
                   onPressed: () => _editPolicy(policy),
-                  icon: const Icon(Icons.edit_outlined, size: 16),
-                  label: Text(context.pick('编辑规则', 'Edit rule')),
+                  child: Text(context.pick('编辑', 'Edit')),
                   style: FilledButton.styleFrom(
                     minimumSize:
                         const Size(0, SkyCardTemplate.railSlotMaxHeight),
@@ -3096,7 +3178,6 @@ class _StrategyPageState extends State<StrategyPage> {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
-                gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
                 child: Padding(
                   // Full card width below the template head:
                   // the outer right padding is sm, so sm more
@@ -3137,7 +3218,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             // 信息样式：匹配/出口是走向字段，
                             // 当前是节点字段；简洁/徽标只留走向，
                             // 详细全显，自定义按勾选。状态只由
-                            // 功能区开关说一次，不进字段区。
+                            // 右侧开关说一次，不进字段区。
                             : CardInfoView(
                                 style: style,
                                 items: <CardInfoItem>[
@@ -3410,22 +3491,20 @@ class _StrategyPageState extends State<StrategyPage> {
             _subscriptionTemplateRow(template),
             const SizedBox(height: AppSpacing.cardGap),
           ],
-          OutlinedButton.icon(
+          OutlinedButton(
             onPressed: () => _exportTemplate(_profile),
-            icon: const Icon(Icons.ios_share_outlined, size: 16),
-            label: Text('导出当前方案「${_profile.name}」'),
+            child: Text('导出当前方案「${_profile.name}」'),
           ),
           if (_engine.hasSnapshot) ...<Widget>[
             const SizedBox(height: AppSpacing.cardGap),
-            OutlinedButton.icon(
+            OutlinedButton(
               onPressed: () async {
                 if (!await _confirmDiscardUnsaved()) return;
                 if (!mounted) return;
                 _engine.rollbackSnapshot();
                 showSkySnackBar(context, '已回滚到快照「${_engine.snapshotName}」');
               },
-              icon: const Icon(Icons.restore, size: 16),
-              label: Text('回滚到切换前快照（${_engine.snapshotName}）'),
+              child: Text('回滚到切换前快照（${_engine.snapshotName}）'),
             ),
           ],
         ],
@@ -4008,18 +4087,11 @@ class _StrategyPageState extends State<StrategyPage> {
                       child: Center(
                         widthFactor: 1,
                         heightFactor: 1,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            const Icon(Icons.edit_outlined, size: 16),
-                            const SizedBox(width: AppSpacing.xs),
-                            Text(
-                              context.pick('重命名', 'Rename'),
-                              style: AppText.of(context)
-                                  .bodySmall()
-                                  .copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ],
+                        child: Text(
+                          context.pick('重命名', 'Rename'),
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontWeight: FontWeight.w700),
                         ),
                       ),
                     ),
@@ -5028,7 +5100,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ? null
             : ProxyCardPrimaryAction(
                 label: _poolSpeedTesting ? '测速中' : '测速',
-                icon: Icons.bolt_outlined,
                 enabled: !_poolSpeedTesting,
                 busy: _poolSpeedTesting,
                 onTap: () => _speedTestSingleNode(node),
@@ -5040,18 +5111,41 @@ class _StrategyPageState extends State<StrategyPage> {
         ),
         // 操作段无真功能（测速在底部主操作）：不写占位句。
         actions: const SizedBox.shrink(),
+        // 单一卡历史：固定节点切换记当前切换，点条目
+        // 撤销回上一个固定节点；测速条目重测本节点。
+        historyMemberIds: <String>[
+          if (policy.directNodeId != null) policy.directNodeId!,
+        ],
+        historyMemberNames: <String, String>{
+          if (node != null) node.id: node.name,
+        },
+        historyCurrentId: policy.directNodeId,
+        historyCurrentLabel: node?.name ?? policy.directNodeId ?? '单一节点',
+        onHistoryRetest: widget.controller == null || node == null
+            ? null
+            : () => _speedTestSingleNode(node),
+        onHistoryUndo: (ScrollHistoryAction action) {
+          if (action.category == '当前切换' && action.previousNodeId != null) {
+            _engine.updatePolicy(
+              policy.id,
+              selectedNodeId: action.previousNodeId,
+            );
+            showSkySnackBar(context, '已撤销切换，恢复上一个固定节点');
+          }
+        },
       ),
     );
   }
 
   /// One exit pool as the standard pool card （首页 / 代理 →
-  /// 出口同一模板、同一槽位）: pool name + 调色板 + 展开文字，
-  /// attribute badges, 当前 / 成员 / 测速 summary, expanded
-  /// 信息 / 内容 / 操作， bottom bar 测速 (primary) with 编辑 /
-  /// 设为默认出口 allocated right-to-left. The 内容 panel is
-  /// embedded, so it repeats neither the summary (no current
-  /// banner), the scope note (stated once in the panel) nor
-  /// the bottom actions.
+  /// 出口直接复制同一张卡、同一槽位）: pool name 左 +
+  /// 调色板/展开右， attribute badges 紧接标题满排，
+  /// 当前 / 成员 / 测速 summary, expanded 信息 / 内容 /
+  /// 操作 （展开只信息、无节点列表）, slot 测速 (primary)
+  /// with 编辑 / 设为默认出口文字后下方右往左续排. The
+  /// 内容 panel is embedded, so it repeats neither the
+  /// summary (no current banner), the scope note (stated
+  /// once in the panel) nor the slot actions.
   Widget _poolRow(_Pool pool) {
     final ExitPool? model = _profile.poolById(pool.id);
     final bool inactive = model != null && _profile.isPoolInactive(model);
@@ -5075,6 +5169,7 @@ class _StrategyPageState extends State<StrategyPage> {
       CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
       _ => '当前 ${current!.node!.name}',
     };
+    final probeTiming = model == null ? null : _engine.poolProbeTiming(model);
     final PoolCardFields fields = model == null
         ? PoolCardFields(
             name: pool.name,
@@ -5110,7 +5205,7 @@ class _StrategyPageState extends State<StrategyPage> {
             timingLine: inactive
                 ? (_profile.isUnusedPool(model) ? '未被使用 · 不测速' : '规则已关闭 · 不测速')
                 : () {
-                    final timing = _engine.poolProbeTiming(model);
+                    final timing = probeTiming!;
                     return poolTimingLine(
                       lastProbeAt: timing.lastProbeAt,
                       nextProbeAt: timing.nextProbeAt,
@@ -5192,7 +5287,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ? null
             : ProxyCardPrimaryAction(
                 label: _poolSpeedTesting ? '测速中' : '测速',
-                icon: Icons.bolt_outlined,
                 enabled: !_poolSpeedTesting,
                 busy: _poolSpeedTesting,
                 onTap: () {
@@ -5203,17 +5297,13 @@ class _StrategyPageState extends State<StrategyPage> {
               ),
         extraActions: <Widget>[
           PoolBottomAction(
-            icon: Icons.edit_outlined,
-            // Pen icon + 「编辑」 everywhere （定版）; chain
+            // 「编辑」只文字、无笔图标（流式卡定版）; chain
             // hop order shows in the panel information.
             label: '编辑',
             onTap: () => _editPool(pool),
           ),
           if (model != null && poolCanSetDefaultExit(model))
             PoolBottomAction(
-              icon: isDefault
-                  ? Icons.check_circle_outline
-                  : Icons.outlined_flag_outlined,
               label: isDefault ? '已是默认出口' : '设为默认出口',
               onTap: isDefault
                   ? null
@@ -5256,8 +5346,79 @@ class _StrategyPageState extends State<StrategyPage> {
         // 操作段无真功能（编辑/测速/设为默认都在底部）：
         // 不写占位句。
         actions: const SizedBox.shrink(),
+        // 历史快照（成员 = poolMembers，与首页/
+        // 代理同一口径）；本页无节点详情入口，成员变化
+        // 条目只看，当前/链变化可撤销，测速可重测。
+        historyMemberIds: model == null
+            ? null
+            : <String>[for (final ProxyNode n in members) n.id],
+        historyMemberNames: <String, String>{
+          for (final ProxyNode n in members) n.id: n.name,
+        },
+        historyCurrentId: current?.node?.id,
+        // 链池当前标签与首页/代理同一口径（整链 join），
+        // 否则跨页观察会误记当前切换。
+        historyCurrentLabel: model == null
+            ? null
+            : model.isChain
+                ? model.chainNodeIds
+                    .map((String id) => _nodeById(id)?.name ?? '失效跳')
+                    .join(' → ')
+                : switch (current?.basis) {
+                    CurrentExitBasis.direct => '直连',
+                    CurrentExitBasis.reject => '拦截',
+                    CurrentExitBasis.none ||
+                    null =>
+                      members.isEmpty ? '暂无节点' : '未选',
+                    _ => current!.node!.name,
+                  },
+        historyChainIds: model?.chainNodeIds ?? const <String>[],
+        historyChainLabel: (model?.chainNodeIds ?? const <String>[])
+            .map((String id) => _nodeById(id)?.name ?? '失效跳')
+            .join(' → '),
+        historyProbeStamp: probeTiming?.lastAttemptAt != null &&
+                (probeTiming!.lastProbeAt == null ||
+                    probeTiming.lastAttemptAt!.isAfter(
+                      probeTiming.lastProbeAt!,
+                    ))
+            ? probeTiming.lastAttemptAt
+            : probeTiming?.lastProbeAt,
+        historyProbeAllFailed: probeTiming?.lastAttemptAllFailed ?? false,
+        onHistoryRetest: widget.controller == null || model == null
+            ? null
+            : () {
+                final (ExitGroup group, List<ExitNode> nodes) = groupAndNodes();
+                _speedTestPool(group, nodes);
+              },
+        onHistoryUndo: model == null
+            ? null
+            : (ScrollHistoryAction action) => _undoPoolHistory(model, action),
       ),
     );
+  }
+
+  /// 历史条目撤销（当前切换 / 链变化），与首页同一口径：
+  /// 链恢复上一组跳；手动池恢复上一个固定节点；自动类
+  /// 模式明说不能直接撤销。
+  void _undoPoolHistory(ExitPool pool, ScrollHistoryAction action) {
+    if (action.category == '链变化' && action.previousChainIds != null) {
+      _engine.upsertPool(pool.copyWith(chainNodeIds: action.previousChainIds));
+      showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
+      return;
+    }
+    if (action.category == '当前切换') {
+      if (pool.selectorType == SelectorType.manual) {
+        _engine.upsertPool(
+          pool.copyWith(
+            selectedNodeId: action.previousNodeId,
+            clearSelectedNodeId: action.previousNodeId == null,
+          ),
+        );
+        showSkySnackBar(context, '已撤销当前切换，恢复上一个固定节点');
+      } else {
+        showSkySnackBar(context, '自动类模式的当前由测速决定，不能直接撤销切换；点「编辑」可改模式或固定节点');
+      }
+    }
   }
 
   // ------------------------------------------------------------------
@@ -5368,7 +5529,7 @@ class _StrategyPageState extends State<StrategyPage> {
               style: AppText.of(context).sectionTitle().copyWith(
                   fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700),
             ),
-            TextButton.icon(
+            TextButton(
               onPressed: _engine.rulesetUpdating
                   ? null
                   : () async {
@@ -5376,14 +5537,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           await _engine.updateRuleSets(force: true);
                       if (mounted) showSkySnackBar(context, message);
                     },
-              icon: _engine.rulesetUpdating
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_download_outlined, size: 16),
-              label: Text(_engine.rulesetUpdating ? '更新中' : '全部更新'),
+              child: Text(_engine.rulesetUpdating ? '更新中' : '全部更新'),
             ),
           ],
         ),
@@ -5526,10 +5680,9 @@ class _StrategyPageState extends State<StrategyPage> {
               // Always present — including while a custom source
               // is in use — so the library can grow without first
               // switching away from the active source.
-              TextButton.icon(
+              TextButton(
                 onPressed: () => _showCustomSourceEditor(),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('新增来源'),
+                child: const Text('新增来源'),
               ),
             ],
           ),
@@ -5658,7 +5811,7 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.s10),
           Align(
             alignment: Alignment.centerRight,
-            child: FilledButton.icon(
+            child: FilledButton(
               onPressed: plan.isNoop || _engine.rulesetUpdating
                   ? null
                   : () {
@@ -5666,8 +5819,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           _engine.enableRecommendedRuleSets();
                       showSkySnackBar(context, message);
                     },
-              icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
-              label: Text(plan.isNoop ? '已是推荐状态' : '一键启用推荐'),
+              child: Text(plan.isNoop ? '已是推荐状态' : '一键启用推荐'),
             ),
           ),
         ],
@@ -5840,7 +5992,7 @@ class _StrategyPageState extends State<StrategyPage> {
               ],
             )
           else
-            TextButton.icon(
+            TextButton(
               onPressed: adding || _engine.rulesetUpdating
                   ? null
                   : () async {
@@ -5854,14 +6006,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         message.split('\n').take(2).join(' '),
                       );
                     },
-              icon: adding
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.add, size: 16),
-              label: Text(adding ? '添加中' : '添加'),
+              child: Text(adding ? '添加中' : '添加'),
             ),
         ],
       ),
@@ -6208,10 +6353,9 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               if (widget.onOpenInsights != null)
-                TextButton.icon(
+                TextButton(
                   onPressed: widget.onOpenInsights,
-                  icon: const Icon(Icons.insights_outlined, size: 16),
-                  label: const Text('查看会话去向'),
+                  child: const Text('查看会话去向'),
                 ),
             ],
           ),
@@ -9496,13 +9640,11 @@ class _StrategyPageState extends State<StrategyPage> {
                                                     resultPool, draftBase);
                                             if (!definitionUnchanged) {
                                               draftPool = resultPool.copyWith(
-                                                selectorType:
-                                                    pool.selectorType,
+                                                selectorType: pool.selectorType,
                                                 selectedNodeId:
                                                     pool.selectedNodeId,
                                                 clearSelectedNodeId:
-                                                    pool.selectedNodeId ==
-                                                        null,
+                                                    pool.selectedNodeId == null,
                                               );
                                               draftBasePoolId = pool.id;
                                               draftMembersEdited = true;
@@ -10593,16 +10735,15 @@ class _StrategyPageState extends State<StrategyPage> {
         selection.selected < selection.total;
     final DateTime? updated = _engine.sourceUpdatedAt(source.id);
     final String host = customRulesetTemplateHost(source.urlTemplate);
+    // 按钮只保留文字（流式卡定版），不带图标。
     Widget action({
-      required IconData icon,
       required String label,
       required VoidCallback? onPressed,
       bool danger = false,
     }) {
-      return TextButton.icon(
+      return TextButton(
         onPressed: onPressed,
-        icon: Icon(icon, size: 16),
-        label: Text(label),
+        child: Text(label),
         style: TextButton.styleFrom(
           foregroundColor:
               danger ? context.palette.danger : context.palette.textSecondary,
@@ -10700,12 +10841,10 @@ class _StrategyPageState extends State<StrategyPage> {
                 spacing: AppSpacing.xs,
                 children: <Widget>[
                   action(
-                    icon: Icons.edit_outlined,
                     label: '编辑',
                     onPressed: () => _showCustomSourceEditor(existing: source),
                   ),
                   action(
-                    icon: Icons.copy_outlined,
                     label: '复制',
                     onPressed: () async {
                       final CustomRulesetSourceResult result =
@@ -10714,7 +10853,6 @@ class _StrategyPageState extends State<StrategyPage> {
                     },
                   ),
                   action(
-                    icon: Icons.refresh,
                     label: '刷新',
                     onPressed: _engine.rulesetUpdating
                         ? null
@@ -10728,7 +10866,6 @@ class _StrategyPageState extends State<StrategyPage> {
                           },
                   ),
                   action(
-                    icon: Icons.delete_outline,
                     label: '删除',
                     danger: true,
                     onPressed: _engine.rulesetUpdating
@@ -11240,7 +11377,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         const SizedBox(height: AppSpacing.sm),
                         Row(
                           children: <Widget>[
-                            OutlinedButton.icon(
+                            OutlinedButton(
                               onPressed: busy
                                   ? null
                                   : () async {
@@ -11268,8 +11405,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                         }
                                       });
                                     },
-                              icon: const Icon(Icons.content_paste, size: 16),
-                              label: const Text('从剪贴板粘贴'),
+                              child: const Text('从剪贴板粘贴'),
                             ),
                             if (controller.text.isNotEmpty) ...<Widget>[
                               const SizedBox(width: AppSpacing.sm),

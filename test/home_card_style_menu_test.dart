@@ -1,5 +1,5 @@
-// 首页非池卡统一样式按钮（只留调色板图标，右上角同一
-// 位置）：菜单含折叠样式 / 展开样式 / 主题。默认出口是
+// 首页非池卡统一样式按钮（按钮只展示文字「调色板」，
+// 右上角同一位置）：菜单含折叠样式 / 展开样式 / 主题。默认出口是
 // 出口池标准卡（PoolStandardCard），调色板走代理池 slot，
 // 没有首页样式菜单/小格/紧凑密度这一套首页版。
 import 'package:flutter/material.dart';
@@ -214,20 +214,40 @@ void main() {
       engine.setNodes(<ProxyNode>[_node('1', '香港 01')]);
     });
 
-    testWidgets('非池卡同一位置调色板图标，出口池卡走池调色板', (WidgetTester tester) async {
+    testWidgets('非池卡同一位置调色板文字，与出口池卡一致', (WidgetTester tester) async {
       await pumpDashboard(tester);
-      // No text capsule anywhere; one palette icon per card.
+      // No 样式 text capsule anywhere. 按钮只文字口径：
+      // 连接/流量/网络三张非池卡与出口池卡一样是「调色板」
+      // 文字按钮，全页无调色板图标。
       expect(find.text('样式'), findsNothing);
-      expect(find.byIcon(Icons.palette_outlined), findsNWidgets(4));
-      // Exit pool card: palette in the pool template, no
-      // home style menu.
+      expect(find.byIcon(Icons.palette_outlined), findsNothing);
+      expect(find.byIcon(Icons.palette), findsNothing);
+      for (final String cardId in <String>[
+        HomeCards.connection,
+        HomeCards.trafficSession,
+        HomeCards.network,
+      ]) {
+        expect(
+            find.descendant(
+                of: find.byKey(ValueKey<String>('home-$cardId-style-menu')),
+                matching: find.text('调色板')),
+            findsOneWidget,
+            reason: cardId);
+      }
+      // Exit pool card: 调色板 text in the pool template,
+      // no home style menu, no palette icon on that card.
       expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
           findsNothing);
       expect(
           find.descendant(
               of: find.byKey(const ValueKey<String>('home-exit-card')),
-              matching: find.byIcon(Icons.palette_outlined)),
+              matching: find.text('调色板')),
           findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey<String>('home-exit-card')),
+              matching: find.byIcon(Icons.palette_outlined)),
+          findsNothing);
       const Map<String, String> foldKeys = <String, String>{
         HomeCards.connection: 'home-connection-fold',
         HomeCards.trafficSession: 'home-traffic-collapse-toggle',

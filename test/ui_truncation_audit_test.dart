@@ -60,16 +60,27 @@ void main() {
     ));
     expect(tester.takeException(), isNull);
     // Five digits at 2x render wider than the old fixed 58px
-    // FittedBox column that shrank them back down.
-    expect(tester.getSize(find.text('12345 ms')).width, greaterThan(58));
+    // FittedBox column that shrank them back down. The
+    // latency is the scroll screen's second line
+    // （「延迟  12345 ms」label/value rich text), folded
+    // two lines show 协议/延迟 first.
+    expect(
+        tester.getSize(find.textContaining('12345 ms')).width, greaterThan(58));
     // Node fields only （协议/延迟/来源）: no score badge, and
     // selected is the check badge, not a 当前 summary field.
     expect(find.text('评分'), findsNothing);
     expect(find.text('当前'), findsNothing);
-    // Source line is uncapped (wraps in full).
+    // Source line is the scroll screen's third line;
+    // folded rotation brings it in. Scroll lines are
+    // single-line by design （折叠露设定行数滚动）, so a
+    // long source ellipsizes on its line instead of
+    // wrapping the card taller.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 600));
     final Text subtitle = tester
         .widget<Text>(find.textContaining('A Very Long Fake Subscription'));
-    expect(subtitle.maxLines, isNull);
+    expect(subtitle.maxLines, 1);
+    expect(subtitle.overflow, TextOverflow.ellipsis);
   });
 
   testWidgets('app picker shows long name and package in full at 2x',

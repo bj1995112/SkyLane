@@ -51,15 +51,15 @@ Future<EngineController> _pumpStrategy(
   }
   await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  // Rule cards are collapsed by default: 编辑规则 is the
-  // bottom primary action (only operation, no 更多 menu)
+  // Rule cards are collapsed by default: 编辑（只文字）is the
+  // flow-slot primary action (only operation, no 更多 menu)
   // and opens the unified editor — no 编辑条件 entry.
   await tester.ensureVisible(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 400));
   expect(find.text('编辑条件'), findsNothing);
-  expect(find.text('编辑规则'), findsWidgets);
+  expect(find.text('编辑'), findsWidgets);
   final Finder ruleActions = find.byWidgetPredicate((Widget w) =>
       w.key is ValueKey<String> &&
       (w.key! as ValueKey<String>).value.startsWith('policy-edit-'));
@@ -70,7 +70,7 @@ Future<EngineController> _pumpStrategy(
   await tester.pump(const Duration(milliseconds: 700));
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
-  // The bottom 编辑规则 primary opens the unified editor.
+  // The slot 编辑 primary opens the unified editor.
   expect(find.text('1 匹配什么'), findsOneWidget);
   expect(find.text('2 怎么处置'), findsOneWidget);
   return engine;
@@ -109,7 +109,8 @@ void main() {
     // Information + operations only — no member list, no
     // locate; picking goes through 编辑出口池.
     expect(find.byType(PoolExpansionPanel), findsOneWidget);
-    expect(find.text('编辑'), findsOneWidget);
+    // 规则卡编辑（只文字）与面板编辑同名，各一份。
+    expect(find.text('编辑'), findsWidgets);
     expect(
       find.descendant(
         of: find.byType(PoolExpansionPanel),
@@ -136,9 +137,9 @@ void main() {
     // Pick JP 01 through 编辑出口池 (NodeTemplate edit):
     // manual mode, tap the checked JP 01 row to make it the
     // current selection, save the editor.
-    await tester.ensureVisible(find.text('编辑'));
+    await tester.ensureVisible(find.text('编辑').last);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('编辑'));
+    await tester.tap(find.text('编辑').last);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.ensureVisible(find.text('手动').last);
     await tester.pump(const Duration(milliseconds: 300));

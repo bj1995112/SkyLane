@@ -30,6 +30,7 @@ import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/proxy_card_standard.dart';
+import '../widgets/scroll_card.dart';
 import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/probe_url_field.dart';
 import '../widgets/qr_share.dart';
@@ -2067,7 +2068,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             ),
             _menuTile(
               sheetContext,
-              Icons.edit_outlined,
+              null,
               '编辑节点',
               'edit',
               subtitle: isManual
@@ -2195,7 +2196,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   Widget _menuTile(
     BuildContext sheetContext,
-    IconData icon,
+    IconData? icon,
     String label,
     String value, {
     bool danger = false,
@@ -2205,7 +2206,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         danger ? context.palette.danger : context.palette.textPrimary;
     return ListTile(
       contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, size: 18, color: color),
+      // 编辑项无笔图标（只文字「编辑」口径）：icon 为
+      // null 时留同宽占位，文字左边缘仍对齐。
+      leading: icon == null
+          ? const SizedBox(width: 18)
+          : Icon(icon, size: 18, color: color),
       title: Text(label, style: AppText.of(context).body(color)),
       subtitle: subtitle == null
           ? null
@@ -2353,8 +2358,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   initialNotice: sanitizedResult.notice,
                   poolCurrentExitNameOf: engine == null
                       ? null
-                      : (core.ExitPool p) =>
-                          engine.currentExitOf(p).node?.name,
+                      : (core.ExitPool p) => engine.currentExitOf(p).node?.name,
                 ),
                 if (error != null) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
@@ -2840,7 +2844,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return <Widget>[
       Row(
         children: <Widget>[
-          _capsuleAction(Icons.refresh, '全部更新', () async {
+          _capsuleAction('全部更新', () async {
             final (int ok, int failed, int skipped) =
                 await widget.controller.updateAllSubscriptions();
             if (mounted) {
@@ -2851,7 +2855,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             }
           }, expand: true),
           const SizedBox(width: AppSpacing.sm),
-          _capsuleAction(Icons.delete_outline, '清空全部', () async {
+          _capsuleAction('清空全部', () async {
             final bool? yes = await showDialog<bool>(
               context: context,
               builder: (BuildContext c) => AlertDialog(
@@ -2967,11 +2971,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 index: i,
                 child: Tooltip(
                   message: context.pick('拖动排序', 'Drag to reorder'),
+                  // 拖拽把手是图标控件（流式卡例外）：参与
+                  // 右侧开关列/续排，不沉底部行。
                   child: SizedBox(
-                    width: 28,
+                    width: 40,
                     height: 44,
                     child: Icon(
-                      Icons.drag_handle,
+                      Icons.drag_indicator,
                       size: 20,
                       color: context.palette.textMuted,
                     ),
@@ -2985,18 +2991,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// One subscription as a proxy standard card （一种模板）:
-  /// left status dot + full name, 属性行 （含策略 / 格式） and
-  /// a folded summary of at most four fields （节点 / 更新）;
-  /// palette+展开 on the title row, 拖拽 → 启用主开关 in the
-  /// switch layer, and the bottom bar right-to-left: 「更多」
-  /// rightmost, then 更新主操作， then 测速 as the extra action
-  /// (手动添加's primary is 测速 itself, so no extra copy).
-  /// Expanding hides the summary — its 节点 / 更新 fields move
-  /// into 信息 instead of being said twice — and 信息 / 内容 /
-  /// 操作 run full width below; 操作 only points at the bottom
-  /// bar / 「更多」, never repeating a bottom-bar action. The
-  /// 「更多」 menu keeps every management entry.
+  /// One subscription as a proxy standard card （流式卡
+  /// 一种模板）: status dot + full name 左， 调色板/展开右，
+  /// 属性行紧接标题满排（含策略 / 格式）, summary at most
+  /// four facts （节点 / 更新）, 状态只说一次；先排右侧
+  /// 开关（启用主开关+拖拽图标控件），文字距开关一字距
+  /// 换行，剩余按钮文字后下方右往左续排：「更多」最右下，
+  /// then 更新主操作， then 测速 extra (手动添加's primary
+  /// is 测速 itself, so no extra copy). Expanding shows
+  /// every info line （节点数 / 更新 / 流量 / 到期 / 最近
+  /// 变化） in the text flow, so 信息 only adds the host
+  /// the lines lack and 内容 only the quota remainder —
+  /// nothing is said twice. 信息 / 内容 / 操作 run full
+  /// width in the flow; 操作 only points at the slot
+  /// actions / 「更多」, never repeating one. The 「更多」
+  /// menu keeps every management entry.
   Widget _sourceCard(
     BuildContext context,
     SubscriptionSource source, {
@@ -3030,6 +3039,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         formatLabel: source.formatLabel,
       ),
     );
+    // 历史：节点数/更新/流量真变化才记（首次只
+    // 建基线）；最近变化与历史入口共用同一记录。
+    final String sourceHistoryKey = subscriptionScrollHistoryKey(source.id);
+    final ScrollCardHistoryTracker historyTracker =
+        ScrollCardHistoryTracker.instance;
+    historyTracker.observeSubscription(
+      historyKey: sourceHistoryKey,
+      nodeCount: source.nodeCount,
+      updatedLabel: source.updatedLabel,
+      usedGb: source.usedGb,
+    );
     return Opacity(
       opacity: source.enabled ? 1 : 0.55,
       child: ProxyStandardCard(
@@ -3048,8 +3068,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         expanded: expanded,
         onToggle: () => _toggleCard(ProxyCardKind.subscription, source.id),
-        // 主开关进摘要下方的开关层（展开正下方），拖拽在它前面；
-        // 底部条只剩主操作 + 「更多」。
+        // 先排右侧开关（启用主开关+拖拽图标控件），文字
+        // 距开关一字距换行；主操作/「更多」文字后下方
+        // 右往左续排、「更多」最右下。
         mainSwitch: Switch(
           key: ValueKey<String>('source-enabled-${source.id}'),
           value: source.enabled,
@@ -3117,13 +3138,43 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     value: source.updatedLabel,
                   ),
               ],
-        // Rail primary action, folded and expanded alike
+        // 信息行：节点数 → 更新 → 流量 → 到期 → 最近
+        // 变化（不按样式字段门控，信息行是整卡信息屏；
+        // summaryFields 保留回退）。历史点条目：有回滚
+        // 记录就撤销上次更新，没有就重新更新（手动添加
+        // 重测其节点）。
+        infoLines: subscriptionScrollInfoLines(
+          nodeCount: source.nodeCount,
+          updatedLabel: source.updatedLabel,
+          updating: updating,
+          usedGb: source.usedGb,
+          totalGb: source.totalGb,
+          expiresLabel: source.expiresLabel,
+          historyKey: sourceHistoryKey,
+        ),
+        historyEntries: historyTracker.entries(sourceHistoryKey),
+        onHistoryTap: (ScrollCardHistoryEntry entry) {
+          if (source.id == 'manual') {
+            _speedTestNodes(
+              _sourceNodes(source),
+              scopeLabel: '「${source.name}」',
+              forceTcp: !source.enabled,
+              coverAll: true,
+            );
+          } else if (widget.controller.subscriptionRollbackOf(source.id) !=
+              null) {
+            _rollbackUpdate(source);
+          } else {
+            _updateSource(source);
+          }
+        },
+        onClearHistory: () => historyTracker.clear(sourceHistoryKey),
+        // Slot primary action, folded and expanded alike
         // (never repeated in 操作）. 手动添加 has no update,
         // so its primary action is 测速.
         primaryAction: source.id == 'manual'
             ? ProxyCardPrimaryAction(
                 label: _speedTesting ? '测速中' : '测速',
-                icon: Icons.bolt_outlined,
                 enabled: !_speedTesting,
                 busy: _speedTesting,
                 onTap: () => _speedTestNodes(
@@ -3135,19 +3186,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               )
             : ProxyCardPrimaryAction(
                 label: updating ? '更新中…' : '更新',
-                icon: Icons.refresh,
                 enabled: !updating,
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 测速并入底部条右往左排：更多（最右）→ 更新主操作
+        // 测速走模板槽位、文字后下方右往左续排：更多（最右下）→ 更新主操作
         // → 测速附加操作，折叠展开都在，不再只藏在操作段。
         // 手动添加主操作就是测速，不再加一份。测速在停用时
         // 仍可用（手动测速/更新不受停用影响）。
         extraActions: source.id == 'manual'
             ? const <Widget>[]
             : <Widget>[
-                OutlinedButton.icon(
+                // Text only （定版）: no bolt glyph, no spinner;
+                // 「测速中」+ disabled state carry the busy fact.
+                OutlinedButton(
                   key: ValueKey<String>('source-speedtest-${source.id}'),
                   onPressed: _speedTesting
                       ? null
@@ -3157,14 +3209,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             forceTcp: !source.enabled,
                             coverAll: true,
                           ),
-                  icon: _speedTesting
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.bolt_outlined, size: 16),
-                  label: Text(context.pick(_speedTesting ? '测速中' : '测速',
+                  child: Text(context.pick(_speedTesting ? '测速中' : '测速',
                       _speedTesting ? 'Testing' : 'Speed test')),
                   style: OutlinedButton.styleFrom(
                     minimumSize:
@@ -3175,9 +3220,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ),
               ],
-        // 属性行已说含策略/代理拉取/格式；展开隐藏摘要后，
-        // 信息段接过摘要的节点 / 更新（只说一次），外加摘要
-        // 没说的主机（长主机独占一行，不挤芯片）。
+        // 展开去重：节点数 / 更新 / 流量 / 到期已在中区
+        // 信息文字全显，信息段只留信息文字没有的主机明细
+        // （长主机独占一行，不挤芯片），状态只说一次。
         info: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -3210,51 +3255,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 context.pick('主机字段已在卡片样式中隐藏', 'Host hidden by card style'),
                 style: AppText.of(context).caption(),
               ),
-            if (shows(CardInfoField.node) ||
-                shows(CardInfoField.updatedAt)) ...<Widget>[
-              const SizedBox(height: AppSpacing.xs),
-              Wrap(
-                spacing: AppSpacing.s7,
-                runSpacing: AppSpacing.xs,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  if (shows(CardInfoField.node))
-                    _countCapsule(source.nodeCount),
-                  if (shows(CardInfoField.updatedAt))
-                    Text(
-                      context.pick(
-                        '更新 ${source.updatedLabel}',
-                        'Updated ${source.updatedLabel}',
-                      ),
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                  // 到期只在展开信息说一次（摘要不拼），
-                  // 与更新同属更新时间字段门控。
-                  if (shows(CardInfoField.updatedAt) &&
-                      source.expiresLabel.isNotEmpty)
-                    Text(
-                      source.expiresLabel,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                ],
-              ),
-            ],
           ],
         ),
+        // 内容段同理不重说信息文字的已用/总量：有配额只补
+        // 信息文字没有的剩余与已用占比（进度条同源）；无
+        // 配额信息文字已说「无流量配额信息」，改补信息文字
+        // 没有的自动更新周期（手动添加无此项，不占位）。
         content: badgeOrCustom
-            ? CardInfoView(style: style, items: <CardInfoItem>[
-                CardInfoItem(
-                  field: CardInfoField.traffic,
-                  value: hasQuota
-                      ? '${source.usedGb.toStringAsFixed(1)} / '
-                          '${source.totalGb.toStringAsFixed(0)} GB'
-                      : context.pick('无流量配额信息', 'No quota info'),
-                ),
-              ])
+            ? (hasQuota || source.id != 'manual'
+                ? CardInfoView(style: style, items: <CardInfoItem>[
+                    CardInfoItem(
+                      field: CardInfoField.traffic,
+                      value: hasQuota
+                          ? context.pick(
+                              '剩余 ${(source.totalGb - source.usedGb).clamp(0, double.infinity).toStringAsFixed(1)} GB · 已用 ${(source.usageFraction * 100).round()}%',
+                              '${(source.totalGb - source.usedGb).clamp(0, double.infinity).toStringAsFixed(1)} GB left · ${(source.usageFraction * 100).round()}% used',
+                            )
+                          : context.pick(
+                              '自动更新 ${source.autoUpdateLabel}',
+                              'Auto-update: ${source.autoUpdateLabel}',
+                            ),
+                    ),
+                  ])
+                : const SizedBox.shrink())
             : !shows(CardInfoField.traffic)
                 ? Text(
                     context.pick(
@@ -3273,28 +3296,35 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           ),
                           const SizedBox(width: AppSpacing.md),
                           Text(
-                            '${source.usedGb.toStringAsFixed(1)} / '
-                            '${source.totalGb.toStringAsFixed(0)} GB',
+                            context.pick(
+                              '剩余 ${(source.totalGb - source.usedGb).clamp(0, double.infinity).toStringAsFixed(1)} GB · 已用 ${(source.usageFraction * 100).round()}%',
+                              '${(source.totalGb - source.usedGb).clamp(0, double.infinity).toStringAsFixed(1)} GB left · ${(source.usageFraction * 100).round()}% used',
+                            ),
                             style: AppText.of(context).mono(
                                 size: 12, color: context.palette.textSecondary),
                           ),
                         ],
                       )
-                    : Text(
-                        '无流量配额信息',
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontSize: AppType.bodyCompact),
-                      ),
-        // 操作段只说明去向，不重复底部条：启用主开关在
-        // 开关层、更新与测速在底部条右往左排、删除等
+                    : source.id == 'manual'
+                        ? const SizedBox.shrink()
+                        : Text(
+                            context.pick(
+                              '自动更新 ${source.autoUpdateLabel}',
+                              'Auto-update: ${source.autoUpdateLabel}',
+                            ),
+                            style: AppText.of(context)
+                                .bodySmall()
+                                .copyWith(fontSize: AppType.bodyCompact),
+                          ),
+        // 操作段只说明去向，不重复槽位操作：启用开关在
+        // 右侧、更新与测速在文字下方右往左排、删除等
         // 管理在「更多」里。
         actions: Text(
           source.id == 'manual'
-              ? context.pick('启用开关在开关层，测速是底部条的主操作，删除等管理在「更多」里。',
-                  'The enable switch sits in the switch layer, speed test is the bottom bar primary action, and management lives in More.')
-              : context.pick('启用开关在开关层，更新与测速在底部条，删除等管理在「更多」里。',
-                  'The enable switch sits in the switch layer, update and speed test are in the bottom bar, and management lives in More.'),
+              ? context.pick('启用开关在右侧，测速在文字下方，删除等管理在「更多」里。',
+                  'The enable switch sits on the right, speed test below the text, and management lives in More.')
+              : context.pick('启用开关在右侧，更新与测速在文字下方，删除等管理在「更多」里。',
+                  'The enable switch sits on the right, update and speed test below the text, and management lives in More.'),
           style: AppText.of(context).caption(),
         ),
       ),
@@ -3484,11 +3514,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
-                FilledButton.icon(
+                FilledButton(
                   key: const ValueKey<String>('new-exit-button'),
                   onPressed: _openNewExitSheet,
-                  icon: const Icon(Icons.add, size: 16),
-                  label: Text(context.pick('新建出口', 'New exit')),
+                  child: Text(context.pick('新建出口', 'New exit')),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 40),
                     padding:
@@ -3542,8 +3571,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
+  /// 文字胶囊按钮（流式卡定版：按钮只保留文字，
+  /// 不带图标）。
   Widget _capsuleAction(
-    IconData icon,
     String label,
     VoidCallback? onTap, {
     bool expand = false,
@@ -3572,8 +3602,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon, size: 16, color: context.palette.primarySolid),
-              const SizedBox(width: AppSpacing.s5),
               Flexible(
                 child: Text(
                   context.tr(label),
@@ -3852,7 +3880,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 KeyedSubtree(
                   key: ValueKey<String>('detach-dedicated-${policy.id}'),
                   child: _capsuleAction(
-                    Icons.alt_route_outlined,
                     '剥离专属',
                     () => _detachRuleToDedicated(pool, policy),
                   ),
@@ -4264,15 +4291,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
-        OutlinedButton.icon(
-          key: ValueKey<String>('chain-pool-delete-${pool.id}'),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 44),
-            foregroundColor: context.palette.danger,
+        // 文字结束后按钮下方右往左续排（只文字）。
+        Align(
+          alignment: Alignment.centerRight,
+          child: OutlinedButton(
+            key: ValueKey<String>('chain-pool-delete-${pool.id}'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              foregroundColor: context.palette.danger,
+            ),
+            onPressed: () => _deleteChainPool(pool),
+            child: const Text('删除代理链'),
           ),
-          onPressed: () => _deleteChainPool(pool),
-          icon: const Icon(Icons.delete_outline, size: 17),
-          label: const Text('删除代理链'),
         ),
       ],
     );
@@ -4284,17 +4314,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     if (pool == null || engine == null) return const SizedBox.shrink();
     final List<core.FlowPolicy> bound =
         engine.profile.policiesUsingPool(pool.id);
+    // 展开文字结束后按钮下方右往左满排续排（流式卡）。
     return Wrap(
       spacing: AppSpacing.sm,
       runSpacing: AppSpacing.sm,
+      textDirection: TextDirection.rtl,
       children: <Widget>[
         if (pool.isDedicatedPool) ...<Widget>[
-          _capsuleAction(
-              Icons.edit_outlined, '重命名', () => _renameDedicated(pool)),
+          _capsuleAction('重命名', () => _renameDedicated(pool)),
           if (engine.profile.isPoolInactive(pool))
-            _capsuleAction(
-                Icons.delete_outline, '删除停用池', () => _deleteInactivePool(pool)),
-          _capsuleAction(Icons.group_outlined, '改共用', () async {
+            _capsuleAction('删除停用池', () => _deleteInactivePool(pool)),
+          _capsuleAction('改共用', () async {
             final bool ok = await _confirmExitConvert(
               '改成共用出口？',
               '当前共用规则：${bound.isEmpty ? '无' : bound.map((p) => p.name).join('、')}。\n改后其他规则可共用它，改节点/模式一起变。',
@@ -4311,7 +4341,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         // Shared pools have no whole-pool convert action:
         // rules detach one at a time in 使用本池的规则 below.
         if (engine.profile.isUnusedPool(pool))
-          _capsuleAction(Icons.delete_outline, '删除未被使用池', () {
+          _capsuleAction('删除未被使用池', () {
             final bool done = engine.deletePool(pool.id);
             showSkySnackBar(
               context,
@@ -4412,7 +4442,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         // 全部延迟），文案写清，不冒充只测本节点。
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速全部节点',
-          icon: Icons.bolt_outlined,
           enabled: !_speedTesting,
           busy: _speedTesting,
           onTap: () => _speedTestNodes(
@@ -4447,10 +4476,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         actions: Wrap(
           spacing: AppSpacing.sm,
           runSpacing: AppSpacing.sm,
+          // 文字结束后按钮下方右往左满排续排（流式卡）。
+          textDirection: TextDirection.rtl,
           children: <Widget>[
-            _capsuleAction(Icons.swap_horiz_outlined, '换节点',
-                () => _pickSingleNode(policy)),
-            _capsuleAction(Icons.alt_route_outlined, '改专属', () {
+            _capsuleAction('换节点', () => _pickSingleNode(policy)),
+            _capsuleAction('改专属', () {
               widget.engine?.updatePolicy(
                 policy.id,
                 poolId: policy.poolId,
@@ -4459,7 +4489,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               );
               showSkySnackBar(context, '已改成专属出口');
             }),
-            _capsuleAction(Icons.group_outlined, '改共用', () async {
+            _capsuleAction('改共用', () async {
               final List<core.ExitPool> shared = <core.ExitPool>[
                 for (final core.ExitPool p
                     in widget.engine?.profile.pools ?? const <core.ExitPool>[])
@@ -4494,6 +4524,37 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             }),
           ],
         ),
+        // 单一卡历史：固定节点切换记当前切换，点条目
+        // 撤销回上一个固定节点；成员变化跳节点详情；
+        // 测速条目重测全部节点（与主操作同口径）。
+        historyMemberIds: <String>[
+          if (policy.directNodeId != null) policy.directNodeId!,
+        ],
+        historyMemberNames: <String, String>{
+          if (node != null) node.id: node.name,
+        },
+        historyCurrentId: policy.directNodeId,
+        historyCurrentLabel: node?.name ?? policy.directNodeId ?? '单一节点',
+        onHistoryRetest: () => _speedTestNodes(
+          group.candidateIds.map(_nodeById).toList(),
+          scopeLabel: '全部节点',
+        ),
+        onHistoryJumpNode: (String nodeId) {
+          if (!_nodes.any((ExitNode n) => n.id == nodeId)) {
+            showSkySnackBar(context, '该节点已不存在，无法打开详情');
+            return;
+          }
+          _openNodeDetail(_nodeById(nodeId));
+        },
+        onHistoryUndo: (ScrollHistoryAction action) {
+          if (action.category == '当前切换' && action.previousNodeId != null) {
+            widget.engine?.updatePolicy(
+              policy.id,
+              selectedNodeId: action.previousNodeId,
+            );
+            showSkySnackBar(context, '已撤销切换，恢复上一个固定节点');
+          }
+        },
       ),
     );
   }
@@ -4605,6 +4666,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ? context.palette.textMuted
                 : context.palette.latencyColor(selected.latencyMs),
           );
+    final probeTiming = pool == null || widget.engine == null
+        ? null
+        : widget.engine!.poolProbeTiming(pool);
+    final Set<String> memberIdSet = group.candidateIds.toSet();
     final bool hasKindActions = pool != null &&
         (pool.isDedicatedPool ||
             (widget.engine?.profile.isUnusedPool(pool) ?? false));
@@ -4614,7 +4679,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       opacity: inactive ? 0.55 : 1,
       // 一套模板：与首页/策略同一 PoolStandardCard（展开
       // 信息→操作→内容，重命名/改共用/编辑/测速第一屏，
-      // 内容只留信息不列成员；折叠底部条不变）。
+      // 内容只留信息不列成员；折叠展开槽位操作不变）。
       child: PoolStandardCard(
         kind: ProxyCardKind.pool,
         id: group.id,
@@ -4625,7 +4690,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         summaryFieldKeyPrefix: 'proxy-summary-pool-${group.id}',
         primaryAction: ProxyCardPrimaryAction(
           label: _speedTesting ? '测速中' : '测速',
-          icon: Icons.bolt_outlined,
           enabled: !_speedTesting,
           busy: _speedTesting,
           onTap: () => _speedTestNodes(
@@ -4636,7 +4700,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         extraActions: <Widget>[
           PoolBottomAction(
-            icon: Icons.edit_outlined,
             label: '编辑',
             onTap: () => group.isChain
                 ? _openChainEditor(existing: group)
@@ -4647,9 +4710,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               widget.engine != null &&
               poolCanSetDefaultExit(pool))
             PoolBottomAction(
-              icon: poolIsDefaultExit(profile, pool)
-                  ? Icons.check_circle_outline
-                  : Icons.outlined_flag_outlined,
               label: poolIsDefaultExit(profile, pool) ? '已是默认出口' : '设为默认出口',
               onTap: poolIsDefaultExit(profile, pool)
                   ? null
@@ -4708,8 +4768,77 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   _showOnHomeRow(group),
                 ],
               ),
+        // 历史快照（成员 = poolMembers 口径的
+        // candidateIds，与首页/策略一致）；条目点按：
+        // 成员变化跳节点详情、当前/链变化撤销、测速重测。
+        historyMemberIds: group.candidateIds,
+        historyMemberNames: <String, String>{
+          for (final ExitNode n in _nodes)
+            if (memberIdSet.contains(n.id)) n.id: n.name,
+        },
+        historyCurrentId: selected?.id,
+        // 链池历史标签三页同一口径（整链 join）。
+        historyCurrentLabel: group.isChain
+            ? chainNames.join(' → ')
+            : selected?.name ??
+                switch (_currentByPoolId[group.id]?.basis) {
+                  CurrentExitBasis.direct => '直连',
+                  CurrentExitBasis.reject => '拦截',
+                  _ => '无',
+                },
+        historyChainIds: group.chainIds,
+        historyChainLabel: chainNames.join(' → '),
+        historyProbeStamp: probeTiming?.lastAttemptAt != null &&
+                (probeTiming!.lastProbeAt == null ||
+                    probeTiming.lastAttemptAt!.isAfter(
+                      probeTiming.lastProbeAt!,
+                    ))
+            ? probeTiming.lastAttemptAt
+            : probeTiming?.lastProbeAt,
+        historyProbeAllFailed: probeTiming?.lastAttemptAllFailed ?? false,
+        onHistoryRetest: () => _speedTestNodes(
+          group.candidateIds.map(_nodeById).toList(),
+          scopeLabel: '本组',
+          poolId: _isPoolGroup(group.id) ? group.id : null,
+        ),
+        onHistoryJumpNode: (String nodeId) {
+          if (!_nodes.any((ExitNode n) => n.id == nodeId)) {
+            showSkySnackBar(context, '该节点已不存在，无法打开详情');
+            return;
+          }
+          _openNodeDetail(_nodeById(nodeId));
+        },
+        onHistoryUndo: pool == null
+            ? null
+            : (ScrollHistoryAction action) => _undoPoolHistory(pool, action),
       ),
     );
+  }
+
+  /// 历史条目撤销（当前切换 / 链变化），与首页/策略同一
+  /// 口径：链恢复上一组跳；手动池恢复上一个固定节点；
+  /// 自动类模式明说不能直接撤销。
+  void _undoPoolHistory(core.ExitPool pool, ScrollHistoryAction action) {
+    if (action.category == '链变化' && action.previousChainIds != null) {
+      widget.engine?.upsertPool(
+        pool.copyWith(chainNodeIds: action.previousChainIds),
+      );
+      showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
+      return;
+    }
+    if (action.category == '当前切换') {
+      if (pool.selectorType == core.SelectorType.manual) {
+        widget.engine?.upsertPool(
+          pool.copyWith(
+            selectedNodeId: action.previousNodeId,
+            clearSelectedNodeId: action.previousNodeId == null,
+          ),
+        );
+        showSkySnackBar(context, '已撤销当前切换，恢复上一个固定节点');
+      } else {
+        showSkySnackBar(context, '自动类模式的当前由测速决定，不能直接撤销切换；点「编辑」可改模式或固定节点');
+      }
+    }
   }
 
   /// Create / edit an exit pool through the unified editor shared
@@ -5366,14 +5495,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// 全部节点浏览：卡头折叠摘要（节点总数 / 当前）保留在本页，
   /// 展开内容直接套 NodeTemplate browse —— 池属性不显示
   /// （不传 header），当前选中 = 兜底池出口，测速 + 改测速
-  /// 链接保留，筛选收纳已选 × 标签，悬浮定位/跳底胶囊在
-  /// 模板列表内。本页不再自绘筛选抽屉/列表/定位。
-  /// 展开不用一整张 ProxyStandardCard 再套模板：模板列表
-  /// 右侧已为悬浮胶囊留位，外层卡 padding 会把节点名列
-  /// 再压窄一截；沿用展开容器外壳（DecoratedSliver +
-  /// ProxyStandardCardHeader + 信息/操作/内容三段，段内
-  /// 只留 sm 内边距），节点行保持可读宽度。折叠时仍是
-  /// 标准卡，只剩摘要 + 测速主操作。
+  /// 链接保留，筛选收纳已选 × 标签。本页不再自绘筛选
+  /// 抽屉/列表/定位。
+  /// 定位+下滑悬浮胶囊悬浮在节点卡上面、遮挡没关系
+  /// （流式卡定版）：不再为胶囊预留占位挤窄节点，节点框
+  /// 铺满到右边距、与搜索框/筛选行同宽，标题不被挤成
+  /// 三行。页面层段内只留 sm 内边距且左右对称，节点
+  /// 列表本身的右内边距归模板（node_template）清零。
+  /// 展开不用一整张 ProxyStandardCard 再套模板：沿用展开
+  /// 容器外壳（DecoratedSliver + ProxyStandardCardHeader
+  /// + 信息/操作/内容三段）。折叠时仍是标准卡，只剩
+  /// 摘要 + 测速主操作。
   /// 模板需要有界高度：内容段 SizedBox 给合理高度，模板
   /// 内 ListView.builder 懒建行（297 个节点也只建视口
   /// 附近行，不一次全建；模板本身没有 60 一页的显示更多
@@ -5409,7 +5541,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             summaryFields: summaryFields,
             primaryAction: ProxyCardPrimaryAction(
               label: _speedTesting ? '测速中' : '测速全部节点',
-              icon: Icons.bolt_outlined,
               enabled: !_speedTesting,
               busy: _speedTesting,
               onTap: () => _speedTestAll(),
@@ -5439,9 +5570,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _ungroupedNodes.map((ExitNode n) => n.id).toSet();
     final double templateHeight =
         (MediaQuery.sizeOf(context).height * 0.62).clamp(360, 760).toDouble();
-    // List-container inset: narrower than a block card's
-    // padding so the template list and node names keep
-    // their width at large text scales.
+    // List-container inset: symmetric sm on both sides so
+    // the template (search / filter / node cards) fills to
+    // the same right margin; the floating locate/scroll
+    // capsule overlays node cards and reserves no width.
     const EdgeInsets sectionPadding =
         EdgeInsets.symmetric(horizontal: AppSpacing.sm);
     Widget sectionBox(int section, Widget child) => SliverToBoxAdapter(
@@ -5502,12 +5634,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   onToggle: () => _toggleCard(ProxyCardKind.allNodes),
                   summaryFields: summaryFields,
                   summaryFieldKeyPrefix: 'proxy-summary-allNodes',
-                  gap: context.hasCardStyleProvider
-                      ? context
-                          .resolvedCardStyle(
-                              scope: CardStyleScope.proxy, slotId: slotId)
-                          .railGap
-                      : null,
                   trailing: context.hasCardStyleProvider
                       ? CardStyleEntryButton(
                           slotId: slotId,
@@ -5564,12 +5690,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               2,
               Align(
                 alignment: Alignment.centerLeft,
-                child: TextButton.icon(
+                child: TextButton(
                   key: const ValueKey<String>('all-nodes-probe-url'),
                   style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
                   onPressed: _openProbeUrlSheet,
-                  icon: const Icon(Icons.link_outlined, size: 17),
-                  label: const Text('改测速链接'),
+                  child: const Text('改测速链接'),
                 ),
               ),
             ),
@@ -6305,16 +6430,14 @@ class _ImportFormatPicker extends StatelessWidget {
               spacing: AppSpacing.sm,
               runSpacing: AppSpacing.xs,
               children: <Widget>[
-                TextButton.icon(
+                TextButton(
                   onPressed: () => _editTemplate(context, null),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建模板'),
+                  child: const Text('新建模板'),
                 ),
                 if (template != null)
-                  TextButton.icon(
+                  TextButton(
                     onPressed: () => _editTemplate(context, template),
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    label: const Text('编辑模板'),
+                    child: const Text('编辑模板'),
                   ),
               ],
             ),

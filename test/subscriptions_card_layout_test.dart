@@ -119,11 +119,12 @@ void main() {
     // column; the name still gets a readable left column.
     expect(tester.getSize(find.text(_subName)).width, greaterThan(170));
 
-    // Chips wrap on their own line; format + count are chips too.
+    // Attribute chips wrap on their own line; the node
+    // count is the scroll screen's first queue line.
     expect(find.text('含策略'), findsOneWidget);
     expect(find.text('代理拉取'), findsOneWidget);
     expect(find.text('Clash YAML'), findsOneWidget);
-    expect(find.text('3 节点'), findsOneWidget);
+    expect(find.textContaining('节点数  3 个'), findsOneWidget);
 
     // Cards are collapsed by default; expand for host details.
     await tester.tap(find.text(_subName));
@@ -161,7 +162,7 @@ void main() {
     expect(find.textContaining('3节点'), findsOneWidget);
     // 已排除是明细，进展开信息；折叠摘要成员只说节点数。
     expect(find.textContaining('已排除 1'), findsNothing);
-    expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
+    expect(find.textContaining('当前  $_nodeName'), findsOneWidget);
     // Pool summary is 当前/成员/测速； current latency
     // lives in expanded 信息， not the folded summary.
     expect(find.text('38 ms'), findsNothing);
@@ -178,7 +179,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('1节点'), findsOneWidget);
-    expect(find.textContaining('当前 无'), findsWidgets);
+    expect(find.textContaining('当前  无'), findsWidgets);
     // No bare 延迟 无 repeating 当前 无 (status stated once).
     expect(find.text('无'), findsNothing);
     expect(find.textContaining('测速'), findsWidgets);
@@ -229,10 +230,13 @@ void main() {
     // than the pre-template list; it still wraps in full at
     // a readable width instead of squeezing to a stub.
     expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(110));
-    // Protocol/detour line wraps in full (no two-line cap).
-    final Text protocol = tester
-        .widgetList<Text>(find.textContaining('VLESS'))
-        .firstWhere((Text t) => t.maxLines == null);
-    expect(protocol.data, contains('VLESS'));
+    // Protocol is the node scroll queue's first line
+    // （协议 → 延迟 → 来源 → 所属池当前）, one fixed row;
+    // the name above still wraps in full.
+    expect(find.textContaining('协议  VLESS'), findsWidgets);
+    final Text protocol =
+        tester.widget<Text>(find.textContaining('协议  VLESS').first);
+    expect(protocol.maxLines, 1);
+    expect(protocol.textSpan!.toPlainText(), '协议  VLESS');
   });
 }

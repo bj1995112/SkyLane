@@ -185,6 +185,13 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
-    expect(_exceeded(tester, subtitle), isFalse);
+    // 滚动卡三区：宽 trailing 是底部一排的主操作，
+    // 不再挤标题列，标题整宽不截断；副标题进中区
+    // 滚动屏成一行，单行省略是滚动行口径（折叠露
+    // 设定行数滚动），不再折行撑高卡片。
+    expect(_exceeded(tester, '卡片标题'), isFalse);
+    expect(find.text(subtitle), findsOneWidget);
+    expect(_exceeded(tester, subtitle), isTrue);
+    expect(_exceeded(tester, '很宽的右侧操作区'), isFalse);
   });
 }

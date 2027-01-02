@@ -13,6 +13,7 @@ import 'exit_node_tile.dart';
 import 'node_template.dart';
 import 'card_style_picker.dart';
 import 'node_detail_sheet.dart';
+import 'scroll_card.dart';
 
 /// Unsupported-node wording: [ExitNode.isUnsupported] covers both
 /// xhttp transports and Tailscale endpoints, but they are different
@@ -323,24 +324,94 @@ Future<void> showNodeFavoriteScopeMenu(
   );
 }
 
+/// Node scroll queue （定版 2027-01-02): 协议 → 延迟 → 来源
+/// → 所属池当前， same order on every entrance. 所属池当前
+/// states where this node is the current exit: this
+/// entrance's [currentLabel] first, else the other pools
+/// whose current it is, else an honest 无. Info/unsupported
+/// nodes say so on the protocol line instead of a fake
+/// protocol. Default scrolling on, like every card.
+List<ScrollInfoLine> nodeScrollInfoLines(
+  BuildContext context, {
+  required ExitNode node,
+  required bool selected,
+  String? currentLabel,
+  List<String> otherPoolNames = const <String>[],
+}) {
+  final String poolCurrent = currentLabel ??
+      (otherPoolNames.isNotEmpty
+          ? context.pick(
+              '${otherPoolNames.join('、')} 当前',
+              'Current in ${otherPoolNames.join(', ')}',
+            )
+          : selected
+              ? context.pick('本入口已选中', 'Selected here')
+              : context.pick('无', 'None'));
+  return <ScrollInfoLine>[
+    ScrollInfoLine(
+      label: context.pick('协议', 'Protocol'),
+      value: node.isInfo
+          ? context.tr('订阅信息 · 不是可用出口')
+          : node.isUnsupported
+              ? context.tr(unsupportedNodeDetailLabel(node))
+              : node.protocol,
+      tone: node.isInfo || node.isUnsupported
+          ? ScrollInfoTone.warning
+          : ScrollInfoTone.neutral,
+      key: 'protocol',
+    ),
+    ScrollInfoLine(
+      label: context.pick('延迟', 'Latency'),
+      value: node.isInfo
+          ? context.tr('信息')
+          : node.latencyLabel.isEmpty
+              ? context.pick('未测速', 'Not probed')
+              : node.latencyLabel,
+      tone: !node.isInfo &&
+              node.latencyMs <= 0 &&
+              node.latencyLabel.isNotEmpty &&
+              node.latencyLabel != '未测速'
+          ? ScrollInfoTone.danger
+          : ScrollInfoTone.neutral,
+      key: 'latency',
+    ),
+    ScrollInfoLine(
+      label: context.pick('来源', 'Source'),
+      value: node.sourceName.isEmpty
+          ? context.pick('手动添加', 'Manual')
+          : node.sourceName,
+      key: 'source',
+    ),
+    ScrollInfoLine(
+      label: context.pick('所属池当前', 'Pool current'),
+      value: poolCurrent,
+      key: 'pool-current',
+    ),
+  ];
+}
+
 /// The one rich node row for every node-picking entrance （代理 →
 /// 全部 / 未分组 / 分组展开， 策略 → 出口池 / 规则手动指定， 首页
 /// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
 /// 编辑多选， 池编辑成员勾选， 全局搜索定位）, rendered through
-/// the one [SkyCardTemplate] （定版 2027-01-01): left the flag
-/// badge, bold full-wrapping name and a summary hard-capped
-/// at four fields （协议 / 延迟 / 来源； hop / other-pool
-/// chips — capped, overflow counted — live in the attribute
-/// row, favorite state only on the star); bottom bar
-/// right-to-left — 「更多」 rightmost, then [removeAction],
-/// then the favorite star (no ⓘ anywhere). Selected state is
-/// stated exactly once, by a check: the entrance's own
-/// checkbox ([memberChecked], 池编辑成员）, the hop chip
+/// the one [SkyCardTemplate] （流式卡定版 2027-01-02):
+/// flag badge + bold full-wrapping name 左， 调色板/展开
+/// 右， attribute chips 紧接标题满排换行 (hop / other-pool
+/// chips capped, overflow counted; favorite state only on
+/// the star), summary hard-capped at four facts （协议 /
+/// 延迟 / 来源）, 状态只说一次；先排右侧开关/控件
+/// （收藏/拖拽图标控件除外按钮只文字），文字距开关一
+/// 字距换行、开关不随文字变动，剩余控件文字后下方
+/// 右往左满排续排 — 「更多」最右下， then [removeAction]
+/// (no ⓘ anywhere). Selected state is stated exactly
+/// once, by a check: the entrance's own checkbox
+/// ([memberChecked], 池编辑成员）, the hop chip
 /// ([orderIndex], 代理链）, or a check badge on the flag —
-/// never a 当前 text on every card and never an empty circle
-/// propping up a bottom row. Expanding never moves the
-/// bottom bar; region / source / tag details run full width
-/// underneath. There are no generic widget slots: membership
+/// never a 当前 text on every card and never an empty
+/// circle propping the card taller. Expanding flows
+/// buttons from the expand position down; region / source
+/// / tag details run full width in the text flow. There
+/// are no generic widget slots: membership
 /// is the typed [memberChecked] checkbox, order is
 /// [orderIndex], removal is [removeAction] — entrances state
 /// what they mean instead of injecting arbitrary controls.
@@ -370,7 +441,8 @@ class NodePickerRow extends StatefulWidget {
   final FavoriteScope? favoriteScope;
   final VoidCallback? onFavoriteTap;
 
-  /// 「更多」 menu (proxy page), in the rail's more slot; also
+  /// 「更多」 menu (proxy page), in the template's more slot
+  /// （最右下）; also
   /// the long-press action. Hidden when null and no
   /// [onDetailTap] either.
   final VoidCallback? onNodeMenu;
@@ -409,8 +481,9 @@ class NodePickerRow extends StatefulWidget {
   /// for entrances that have not moved to the template.
   final String? currentLabel;
 
-  /// 移出 entry inside the card's bottom bar, tight left of
-  /// 「更多」 (the template's remove slot) — for pool members
+  /// 移出 entry in the template's remove slot, tight left
+  /// of 「更多」 in the below-text right-to-left flow — for
+  /// pool members
   /// being excluded/restored without a button hanging
   /// outside the card. Null = no remove entry.
   final Widget? removeAction;
@@ -425,9 +498,9 @@ class NodePickerRow extends StatefulWidget {
 
 class _NodePickerRowState extends State<NodePickerRow> {
   /// Collapsed by default: name + protocol/latency summary;
-  /// the rail's expand capsule opens region/source/tag
-  /// details full width below. Tapping the row itself still
-  /// selects the node.
+  /// the expand capsule （标题右） opens region/source/tag
+  /// details full width in the text flow. Tapping the row
+  /// itself still selects the node.
   bool _expanded = false;
 
   @override
@@ -450,7 +523,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // Card style: global < 代理 scope < this node's slot.
     // Appearance paints the row shell; the info style gates
     // 协议 / 延迟 / 地区 / 状态 chips (name always shows);
-    // the left/right gap follows the style's railGap.
+    // 文字与右侧开关一字距由模板定死，页面不传间距。
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
             scope: CardStyleScope.proxy,
@@ -463,7 +536,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // Attribute-row chips under the title （跳序 / 其他池
     // 当前 / 信息·不支持）; the summary below keeps
     // protocol / latency / source, nothing said twice.
-    // 收藏只由右列星标表示（颜色+圆点分作用域，点按改），
+    // 收藏只由右侧星标表示（颜色+圆点分作用域，点按改），
     // 不再叠一枚收藏芯片重复状态。多池当前芯片封顶两枚，
     // 其余合并成一枚计数，完整名单进展开详情。
     const int maxOtherPoolChips = 2;
@@ -539,7 +612,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // checkbox （池编辑成员） or hop chip （代理链） already says
     // it, so only entrances with neither get the check badge
     // on the flag. No 当前 summary text, no empty circle in
-    // the bottom bar propping the card taller.
+    // propping the card taller.
     final bool showSelectedCheck = selected &&
         node.isSelectableExit &&
         widget.memberChecked == null &&
@@ -696,12 +769,25 @@ class _NodePickerRowState extends State<NodePickerRow> {
               ),
               attributeRow: chips.isEmpty
                   ? null
+                  // 属性左边缘对齐标题文字左边缘、换行仍
+                  // 左对齐，不自带缩进/居中/右对齐。
                   : Wrap(
+                      alignment: WrapAlignment.start,
                       spacing: AppSpacing.s6,
                       runSpacing: AppSpacing.xs,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: chips,
                     ),
+              // 信息行：协议/延迟/来源/所属池当前；
+              // summary 保留作模板回退。节点卡无历史
+              // （历史按池记），不占位。
+              infoLines: nodeScrollInfoLines(
+                context,
+                node: node,
+                selected: selected,
+                currentLabel: widget.currentLabel,
+                otherPoolNames: otherPoolNames,
+              ),
               summary: <Widget>[
                 if (showProtocolText)
                   Text(
@@ -778,7 +864,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
               favoriteAction: favoriteStar,
-              // 移出进卡内底部条，紧贴「更多」左边（模板
+              // 移出进模板槽位，文字后下方续排紧贴「更多」左边（模板
               // remove 槽位右往左排第二），不在卡外悬着。
               removeAction: widget.removeAction,
               moreAction: moreTap == null
@@ -790,10 +876,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
                       ),
                       onPressed: moreTap,
                     ),
-              gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
               // 展开内容整宽在下：地区/标签/中转/其余池
               // 当前（摘要已说的协议/延迟/来源不重复，
-              // 收藏只看星标，「更多」 在功能区不重复）。
+              // 收藏只看星标，「更多」槽位不重复）。
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -837,11 +922,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
     return styledRow;
   }
 
-  /// Favorite star in the rail's status slot (no floating
-  /// overlay to clip or cover the previous card): gold = 全局
-  /// 收藏， violet = 仅本池收藏， gold with violet dot = both,
-  /// outline = none. Compact 28dp wide, 44dp tall like the
-  /// other rail controls.
+  /// Favorite star (icon control) in the right-side switch
+  /// area (no floating overlay to clip or cover the
+  /// previous card): gold = 全局收藏， violet = 仅本池收藏，
+  /// gold with violet dot = both, outline = none. Compact
+  /// 28dp wide, 44dp tall like the other slot controls.
   Widget _favoriteStarButton(
     BuildContext context,
     FavoriteScope favoriteScope,
