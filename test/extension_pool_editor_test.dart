@@ -1,9 +1,12 @@
-/// Pool editor dynamic-conditions UI (extension batch) plus the
-/// restored per-pool probe URL: input + 清空跟随全局 + save-time
+/// Pool editor filter-conditions UI plus the restored
+/// per-pool probe URL: input + 清空跟随全局 + save-time
 /// real-request check (injected tester here; the real GET is
-/// covered in pool_probe_url_test). Interval/tolerance inputs
-/// stay gone (global per mode). Also the import probe-URL diff
-/// dialog （逐个覆盖/跳过）.
+/// covered in pool_probe_url_test). Conditions re-check only
+/// hits; with 「自动加入新节点」 on (existing dynamic pools)
+/// saving stores the conditions so future matching nodes
+/// join automatically. Interval/tolerance inputs stay gone
+/// (global per mode). Also the import probe-URL diff dialog
+/// （逐个覆盖/跳过）.
 /// Separate file: widget tests mock HttpClient, which would
 /// break the real-HTTP subscription tests in extension_batch_test.
 library;
@@ -96,10 +99,35 @@ void main() {
           return (ok: true, error: null);
         },
       );
-      // Prefilled from the stored pool.
-      expect(find.text('来源 · 机场'), findsOneWidget);
+      // Conditions restored; the filter is collapsed but the
+      // selected-condition tags stay visible, switch on.
+      expect(find.text('地区·中国香港 HK'), findsOneWidget);
+      expect(find.text('来源·机场'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('node-template-tag-region-HK')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('动态模式'), findsOneWidget);
+      expect(
+        find.text('走向：本机 → 本池按测速选出的节点（当前选中 香港 01）→ 目标'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('node-template-filter-toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+          find.byKey(const ValueKey<String>('node-template-filter-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Switch>(
+                find.byKey(const ValueKey<String>('node-template-auto-join')))
+            .value,
+        isTrue,
+      );
       final TextField multiplier = tester.widget<TextField>(
-          find.byKey(const ValueKey<String>('pool-editor-multiplier')));
+          find.byKey(const ValueKey<String>('node-template-multiplier')));
       expect(multiplier.controller!.text, '1');
       // Per-pool probe URL input is back (empty = follow the
       // global URL named in the hint); interval/tolerance are
@@ -114,21 +142,30 @@ void main() {
       expect(
           find.byKey(const ValueKey<String>('pool-editor-urltest-tolerance')),
           findsNothing);
-      // Only 香港 01 is a member (2x excluded by the multiplier cap).
-      expect(find.textContaining('保存后池内 1 个节点'), findsOneWidget);
+      // Only 香港 01 is checked (2x excluded by the multiplier cap).
+      expect(find.textContaining('已勾选 1 个节点'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('node-template-multiplier')),
+      );
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey<String>('pool-editor-multiplier')),
+        find.byKey(const ValueKey<String>('node-template-multiplier')),
         '3',
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('保存后池内 2 个节点'), findsOneWidget);
+      // Editing a condition re-checks only the hits.
+      expect(find.textContaining('已勾选 2 个节点'), findsOneWidget);
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       final ExitPool saved = result()!.pool!;
+      // Auto-join on: conditions saved, not flattened to ids.
       expect(saved.excludeMultiplierAbove, 3);
+      expect(saved.regionFilter, <String>['HK']);
       expect(saved.sourceSubscriptionIds, <String>['sub1']);
       expect(saved.protocolFilter, <String>['trojan']);
       expect(saved.nameExcludeKeywords, <String>['IPLC']);
+      expect(saved.nodeIds, isEmpty);
+      expect(saved.excludedNodeIds, isEmpty);
       // Empty URL follows global and is never checked.
       expect(saved.urltestUrl, isNull);
       expect(saved.toJson().containsKey('urltestUrl'), isFalse);
@@ -155,6 +192,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(checked, <String>[poolUrl]);
       expect(result()!.pool!.urltestUrl, poolUrl);
+      // Membership untouched: the dynamic definition survives.
+      expect(result()!.pool!.includeAll, isTrue);
+      expect(result()!.pool!.nodeIds, isEmpty);
     });
 
     testWidgets('unreachable URL blocks saving and says so; clear then saves',

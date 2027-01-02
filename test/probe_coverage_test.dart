@@ -436,7 +436,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byKey(const ValueKey<String>('node-picker-probe-pool')),
+    expect(find.byKey(const ValueKey<String>('node-template-probe')),
         findsOneWidget);
     expect(find.textContaining('手动固定不自动测速'), findsOneWidget);
     expect(find.text('未测速'), findsWidgets);
@@ -446,8 +446,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('42 ms'), findsOneWidget);
 
-    await tester
-        .tap(find.byKey(const ValueKey<String>('node-picker-probe-pool')));
+    await tester.tap(find.byKey(const ValueKey<String>('node-template-probe')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('66 ms'), findsWidgets);
     expect(find.text('测速完成'), findsOneWidget);

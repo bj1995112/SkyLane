@@ -1,6 +1,6 @@
-// Home current-exit card: same field caliber as
-// PoolStandardCard, display + 换节点/测速 only (pool mode is
-// edited on the pool card, not duplicated on home).
+// Home default-exit card: directly PoolStandardCard, the
+// exact exit-pool card other routes / proxy render (same
+// size/fields/functions, no home variant).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -86,7 +86,7 @@ void main() {
     expect(engine.poolSelectionChangedAt(manual)?.exactSwitch, isTrue);
   });
 
-  testWidgets('exit card: info, mode note follows pool, manual pin',
+  testWidgets('exit card: standard pool card, manual pin via editor',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -158,103 +158,99 @@ void main() {
     // mode note reads interval/tolerance from settings.
     expect(pool().selectorType, SelectorType.auto);
     expect(find.text('默认出口'), findsOneWidget);
-    // Default exit is the same pool card as every other exit:
-    // pool name on the card itself (never squeezed into the
-    // title row), 本池当前 node, member · health meta. The
-    // unified home style button (palette icon only) sits at
-    // the card's top-right like every other home card.
+    // Default exit is the standard pool card itself: pool
+    // name titles it, 默认出口 is an attribute badge, summary
+    // 当前 / 成员 / 测速, expanded 信息→操作→内容 with the
+    // shared pool panel. No home variant (no home style
+    // menu / tiles / mode note / 换节点 copy).
     final Finder defaultCard =
         find.byKey(const ValueKey<String>('home-exit-card'));
     expect(defaultCard, findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('兜底池')),
         findsOneWidget);
-    // Standard summary field: 当前 label + node, stated once
-    // (pool name titles the card, 默认出口 is an attribute).
     expect(
         find.descendant(
             of: defaultCard, matching: find.textContaining('当前 日本 01')),
-        findsOneWidget);
+        findsWidgets);
     expect(find.descendant(of: defaultCard, matching: find.text('默认出口')),
         findsOneWidget);
-    // 成员 summary is the count only; 健康 is expanded detail.
     expect(
         find.descendant(
             of: defaultCard, matching: find.textContaining('成员 3节点')),
-        findsOneWidget);
+        findsWidgets);
     expect(
         find.descendant(of: defaultCard, matching: find.textContaining('健康')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('home-exit-mode-note')),
+        findsNothing);
+    expect(find.text('换节点'), findsNothing);
+    // Same bottom/ops actions as every pool card + one-line
+    // flow explanation without repeating the current node.
+    expect(find.descendant(of: defaultCard, matching: find.text('编辑')),
+        findsOneWidget);
+    expect(find.descendant(of: defaultCard, matching: find.text('已是默认出口')),
         findsOneWidget);
     expect(
         find.descendant(
-            of: defaultCard, matching: find.byIcon(Icons.palette_outlined)),
+            of: defaultCard,
+            matching: find.textContaining('走向：本机 → 当前选中节点 → 目标')),
         findsOneWidget);
-    expect(find.textContaining('自动：每 15 分钟'), findsOneWidget);
-    expect(find.textContaining('50ms'), findsOneWidget);
-    expect(find.textContaining('预计 · 延迟最低'), findsOneWidget);
-    expect(find.textContaining('智能评分'), findsNothing);
-    expect(find.textContaining('场景'), findsNothing);
+    expect(find.textContaining('预计 · 延迟最低'), findsWidgets);
     expect(find.text('最快节点'), findsNothing);
-    // 换节点 is the bottom-bar action (picker entry).
-    expect(find.text('换节点'), findsOneWidget);
     expect(find.text('全部路线'), findsNothing);
 
-    // No duplicate mode edit on home: no segment, caliber
-    // note only. Mode changes happen on the pool card
-    // （策略/代理）; the note follows the pool's real mode.
-    expect(find.byKey(const ValueKey<String>('exit-mode-segment-auto')),
-        findsNothing);
-    expect(find.byKey(const ValueKey<String>('home-exit-mode-note')),
-        findsOneWidget);
-    // Smart has its own interval/tolerance settings (defaults
-    // 450s / 100ms); changing the auto interval does not move it.
-    controller.settings.urltestIntervalMinutes = 20;
-    controller.settings.urltestToleranceMs = 80;
+    // Mode lives in the shared panel segment (same as proxy
+    // pool card); switching mode there/engine reflects here.
     engine.setPoolSelector('pool-proxy', selectorType: SelectorType.smart);
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.smart);
-    expect(find.textContaining('智能：每 7 分 30 秒 测速选延迟最低'), findsOneWidget);
-    expect(find.textContaining('内核不做评分'), findsOneWidget);
-    expect(find.textContaining('100ms'), findsOneWidget);
-    expect(find.textContaining('预计 · 界面评分最高（内核按延迟选）'), findsOneWidget);
+    expect(find.textContaining('预计 · 界面评分最高（内核按延迟选）'), findsWidgets);
 
-    // Manual (set on the pool card) pins the node; home
-    // shows the caliber, no inline list, no duplicate
-    // manual-failover switch.
     engine.setPoolSelector('pool-proxy',
         selectorType: SelectorType.manual, selectedNodeId: '2');
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '2');
-    expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
+
+    // No member rows in the expanded card; pinning 美国 01
+    // goes through 编辑出口池 (tap its checked row there to
+    // make it the current selection, then save).
+    expect(
+        find.descendant(of: defaultCard, matching: find.text('美国 01')),
         findsNothing);
-    expect(find.text('香港 01'), findsNothing);
-    expect(find.text('恢复自动选择'), findsNothing);
-
-    // Bottom 换节点： shared picker with search.
-    await tester.tap(find.text('换节点'));
-    await tester.pumpAndSettle();
-    expect(find.text('香港 01'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, '美国');
+    expect(
+        find.descendant(
+            of: defaultCard, matching: find.textContaining('选/换节点')),
+        findsOneWidget);
+    final Finder editEntry =
+        find.descendant(of: defaultCard, matching: find.text('编辑'));
+    await tester.ensureVisible(editEntry);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('美国 01'), findsOneWidget);
-    expect(find.text('香港 01'), findsNothing);
-    await tester.tap(find.text('美国 01'));
-    await tester.pumpAndSettle();
+    await tester.tap(editEntry);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.ensureVisible(find.text('美国 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('美国 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('当前选中：美国 01'), findsOneWidget);
+    await tester.ensureVisible(find.text('保存').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('保存').last);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '3');
-    expect(picked?.id, '3');
+    // The editor writes the pool directly; onExitSelected
+    // is not the pin path any more.
+    expect(picked, isNull);
 
-    // Back to auto (pool card edit): note follows.
     engine.setPoolSelector('pool-proxy', selectorType: SelectorType.auto);
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.auto);
-    expect(find.textContaining('自动：每 20 分钟'), findsOneWidget);
-    expect(find.textContaining('80ms'), findsOneWidget);
   });
 
-  testWidgets('exit card: long names fit 360 width, tap node opens picker',
+  testWidgets('exit card: long names fit 360 width, no member rows',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -341,16 +337,20 @@ void main() {
     // server / scene chips are gone and the pool name titles
     // the card.
     final Finder nameFinder = find.textContaining('香港超长节点名称用于测试窄屏两行显示完整内容');
-    expect(nameFinder, findsOneWidget);
-    expect(tester.widget<Text>(nameFinder).maxLines, isNull);
-    expect(tester.getSize(nameFinder).height, greaterThan(24));
+    // Summary current carries it; the expansion lists no
+    // member rows (and no per-member source lines).
+    expect(nameFinder, findsWidgets);
+    expect(tester.widget<Text>(nameFinder.first).maxLines, isNull);
+    expect(tester.getSize(nameFinder.first).height, greaterThan(24));
     expect(find.textContaining(longSource), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.text('节点08'), findsNothing);
     expect(
       find.textContaining('very-long-hostname-for-exit-card-layout'),
       findsNothing,
     );
     expect(find.textContaining('当前延迟 10 ms'), findsOneWidget);
-    expect(find.textContaining(longPool), findsOneWidget);
+    expect(find.textContaining(longPool), findsWidgets);
     expect(find.textContaining(longScene), findsNothing);
     expect(tester.takeException(), isNull);
 
@@ -365,18 +365,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('当前延迟 5 ms'), findsOneWidget);
     expect(find.text('最快节点'), findsNothing);
-    expect(find.text(longName), findsNothing);
 
-    // Manual mode has no inline list; bottom 换节点 opens picker.
+    // Manual mode still lists no members and has no panel
+    // search; the edit-entry note points at 编辑出口池.
     engine.setPoolSelector('pool-proxy',
         selectorType: SelectorType.manual, selectedNodeId: '1');
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('节点08'), findsNothing);
-    await tester.tap(find.text('换节点'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, '节点08');
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('节点08'), findsWidgets);
+    expect(find.textContaining('选/换节点'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -618,10 +615,10 @@ void main() {
       findsOneWidget,
     );
 
-    // One shell size on home: default-exit and other-routes
-    // outer cards are the same full width; route rows fill the
-    // other-routes card's content width (inset by its padding)
-    // and none carries a card-style edit entry.
+    // Expanded other-routes has no outer card shell （不要卡
+    // 中卡套层）: pool cards are the proxy-page template at
+    // the same full width as the default-exit card, and
+    // rule-pinned rows match that width.
     final double cardWidth = tester
         .getSize(find.byKey(const ValueKey<String>('home-exit-card')))
         .width;
@@ -635,7 +632,7 @@ void main() {
         .getSize(
             find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')))
         .width;
-    expect(routeWidth, lessThan(cardWidth));
+    expect(routeWidth, cardWidth);
     expect(
         tester
             .getSize(
@@ -650,7 +647,7 @@ void main() {
         find.descendant(
             of: find
                 .byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-            matching: find.text('编辑出口池')),
+            matching: find.text('编辑')),
         findsOneWidget);
     expect(
         find.descendant(
@@ -667,19 +664,32 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('exit-route-rule-rule-1')));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('规则指定节点：与「代理」页同一出口池面板'),
+      find.textContaining('规则指定节点：与「代理」页同一出口池面板，只看信息'),
       findsOneWidget,
     );
-    // Complete standard pool template in the sheet: mode
-    // segments, edit capsule and current-node banner.
+    // Standard pool panel in the sheet: mode segments, edit
+    // capsule and current-node banner; no member list.
     expect(find.text('故障转移'), findsWidgets);
     // Sheet capsule + the pool cards' bottom 编辑 behind it.
-    expect(find.text('编辑出口池'), findsWidgets);
+    expect(find.text('编辑'), findsWidgets);
     expect(find.text('本池当前节点'), findsOneWidget);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.textContaining('选/换节点'), findsWidgets);
+    // Re-pick 香港 01 through 编辑出口池: manual current
+    // pick there is the direct pin for this rule.
+    await tester.ensureVisible(find.text('编辑').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('编辑').last);
+    await tester.pump(const Duration(milliseconds: 600));
     await tester.ensureVisible(find.text('香港 01').last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('香港 01').last);
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('当前选中：香港 01'), findsOneWidget);
+    await tester.ensureVisible(find.text('保存').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('保存').last);
+    await tester.pump(const Duration(milliseconds: 600));
     final FlowPolicy rule =
         engine.profile.policies.firstWhere((FlowPolicy p) => p.id == 'rule-1');
     expect(rule.selectedNodeId, '1');

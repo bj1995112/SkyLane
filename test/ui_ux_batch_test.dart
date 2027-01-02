@@ -1,4 +1,4 @@
-// UI/UX/English batch: node-list paging caps, home empty-state
+// UI/UX/English batch: node-template lazy scroll, home empty-state
 // navigation, entry convergence (no preview diagnostics tab,
 // renamed log/speed entries, strategy entries up front, real
 // flow-class count), settings as a full page, segmented-control
@@ -19,6 +19,7 @@ import 'package:skylane/ui/pages/strategy_page.dart';
 import 'package:skylane/ui/pages/subscriptions_page.dart';
 import 'package:skylane/ui/pages/tools_page.dart';
 import 'package:skylane/ui/widgets/common_widgets.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
 
 ProxyNode _node(String id, String name) => ProxyNode(
       id: id,
@@ -116,7 +117,7 @@ void main() {
     }
   });
 
-  testWidgets('proxy 全部 nodes page at 60 and grow by page',
+  testWidgets('proxy 全部 nodes template lazy-scrolls, no paging button',
       (WidgetTester tester) async {
     final AppController app = _appWithNodes(130);
     final EngineController engine = EngineController(app: app);
@@ -131,42 +132,35 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('全部 · 130'));
-    await tester.pump(const Duration(milliseconds: 300));
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     // 「更多」写汉字，不用 ⋯ 图标。
     expect(find.text('更多'), findsWidgets);
     expect(find.byIcon(Icons.more_horiz), findsNothing);
-    await tester.scrollUntilVisible(find.text('显示更多（已显示 60 / 130）'), 800,
-        scrollable: find.byType(Scrollable).first);
-    // Tight rows leave the button just below the viewport
-    // edge after scrollUntilVisible; bring it fully in.
-    await tester.ensureVisible(find.text('显示更多（已显示 60 / 130）'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('显示更多（已显示 60 / 130）'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.scrollUntilVisible(find.text('显示更多（已显示 120 / 130）'), 800,
-        scrollable: find.byType(Scrollable).first);
-    // Taller standard-template node rows put this button under
-    // the floating locate capsule at the scroll end; invoke
-    // its callback directly (paging logic is what is tested).
-    final TextButton moreButton = tester.widget<TextButton>(
-      find.ancestor(
-        of: find.text('显示更多（已显示 120 / 130）'),
-        matching: find.byType(TextButton),
-      ),
-    );
-    moreButton.onPressed!();
-    await tester.pump(const Duration(milliseconds: 300));
+    // NodeTemplate has no 60-per-page 显示更多 paging: the
+    // bounded list lazy-builds viewport rows only, and
+    // filter/search/locate act on all 130 nodes.
     expect(find.textContaining('显示更多'), findsNothing);
-    final ScrollableState scrollState =
-        tester.state<ScrollableState>(find.byType(Scrollable).first);
-    for (int i = 0; i < 5; i++) {
+    final int built = find.byType(NodePickerRow).evaluate().length;
+    expect(built, greaterThan(0));
+    expect(built, lessThan(60),
+        reason: '130 nodes must lazy-build viewport rows only, built=$built');
+    // Jump the template list (not the page) to its end: the
+    // last node builds on arrival.
+    final Finder templateList =
+        find.byKey(const ValueKey<String>('node-template-list'));
+    expect(templateList, findsOneWidget);
+    final ScrollableState scrollState = tester.state<ScrollableState>(
+      find.descendant(of: templateList, matching: find.byType(Scrollable)),
+    );
+    for (int i = 0; i < 8; i++) {
       scrollState.position.jumpTo(scrollState.position.maxScrollExtent);
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.textContaining('节点 12'), findsWidgets);
+    expect(find.text('节点 129'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
-
   testWidgets('home empty exit taps through to proxy',
       (WidgetTester tester) async {
     final AppController app = AppController();

@@ -1,11 +1,13 @@
-// Shared node picker: the rule editor's 手动指定节点 reuses the
-// proxy page row / search / favorite pinning / latency / highlight.
+// Shared node picker: NodePickerList delegates to the one
+// unified NodeTemplate (single mode) — banner header, template
+// search / favorite pinning / latency / designated label.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
+import 'package:skylane/ui/widgets/node_template.dart';
 
 ExitNode _node(String id, String name, String region, int latencyMs) =>
     ExitNode(
@@ -47,7 +49,7 @@ void main() {
             maxHeight: 900,
             nodes: <ExitNode>[
               _node('jp1', 'JP 01', 'JP', 40),
-              _node('hk1', 'HK 01', 'HK', 120),
+              _node('hk1', 'HK 01', 'JP', 120),
               _node('jp2', 'JP 02', 'JP', 0),
             ],
             selectedId: 'jp1',
@@ -61,12 +63,22 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Top banner names the designated node （当前指定 JP 01) with
-    // the shared ◎ 定位已选 button.
-    expect(find.text('当前指定'), findsOneWidget);
-    expect(find.text('定位已选'), findsOneWidget);
+    // Delegated to the unified template in single mode; the
+    // banner header names the designated node and its row
+    // carries the same label. Locate is the template's ◎
+    // capsule, not a second banner button.
+    expect(find.byType(NodeTemplate), findsOneWidget);
+    expect(
+      tester.widget<NodeTemplate>(find.byType(NodeTemplate)).mode,
+      NodeTemplateMode.single,
+    );
+    expect(find.byType(Checkbox), findsNothing);
+    expect(find.text('当前指定'), findsOneWidget); // banner title
+    expect(find.text('当前选中'), findsOneWidget); // designated row label
+    expect(find.text('定位已选'), findsNothing);
     expect(find.text('JP 01'), findsNWidgets(2)); // banner + row
-    // Favorite pins above the faster node; latency capsules show.
+    // Favorite pins to the top of its group, above the faster
+    // node; latency capsules show.
     expect(
       tester.getTopLeft(find.text('HK 01')).dy,
       lessThan(tester.getTopLeft(find.text('JP 01').last).dy),
@@ -87,8 +99,11 @@ void main() {
     );
     expect(tester.widget<NodePickerRow>(selectedRow).selected, isTrue);
 
-    // Search filters by name / region / protocol / source.
-    await tester.enterText(find.byType(TextField).first, 'JP 02');
+    // Template search filters by name / region / protocol / source.
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('node-template-search')),
+      'JP 02',
+    );
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('JP 02'), findsWidgets);
     expect(find.text('HK 01'), findsNothing);

@@ -1,6 +1,6 @@
 // Unified node-picking template + home other-route cards:
-// - NodePickerList ordered multi-pick （代理链跳序） reuses the
-//   same search / banner / rich rows as single-choice.
+// - NodePickerList ordered multi-pick （代理链跳序） delegates to
+//   NodeTemplate ordered mode (same template as single-choice).
 // - SpecialNodePickerRow is the one DIRECT / REJECT row.
 // - 首页其他路线 pool cards show 下次测速 for auto pools on
 //   a full-width caption line, and manual pools never show
@@ -18,6 +18,7 @@ import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
+import 'package:skylane/ui/widgets/node_template.dart';
 
 ExitNode _exit(String id, String name, String region, int ms) => ExitNode(
       id: id,
@@ -53,6 +54,9 @@ void main() {
   testWidgets('NodePickerList multi-pick: order chips + toggle callback',
       (WidgetTester tester) async {
     final List<String> order = <String>['jp1'];
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
@@ -66,6 +70,7 @@ void main() {
                   _exit('jp2', '日本 02', 'JP', 0),
                 ],
                 selectedId: null,
+                maxHeight: 900,
                 selectedOrder: List<String>.of(order),
                 currentTitle: '已选跳序',
                 locateLabel: '定位首跳',
@@ -81,7 +86,12 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('已选跳序'), findsOneWidget);
+    expect(
+      tester.widget<NodeTemplate>(find.byType(NodeTemplate)).mode,
+      NodeTemplateMode.ordered,
+    );
     expect(find.text('第 1 跳'), findsOneWidget);
+    expect(find.text('首跳'), findsOneWidget);
     // Search is part of the template in multi mode too.
     expect(find.byType(TextField), findsOneWidget);
 

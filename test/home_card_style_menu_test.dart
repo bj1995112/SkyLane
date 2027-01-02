@@ -1,7 +1,7 @@
-// 首页每卡统一样式按钮（只留调色板图标，右上角同一位置）：
-// 菜单含折叠样式 / 展开样式 / 主题；流量保留四种折叠样式，
-// 其余卡单行摘要 / 信息小格，展开标准 / 紧凑密度真生效；
-// 主题共用单卡样式编辑器改各自 slot；选择持久记住。
+// 首页非池卡统一样式按钮（只留调色板图标，右上角同一
+// 位置）：菜单含折叠样式 / 展开样式 / 主题。默认出口是
+// 出口池标准卡（PoolStandardCard），调色板走代理池 slot，
+// 没有首页样式菜单/小格/紧凑密度这一套首页版。
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -214,15 +214,23 @@ void main() {
       engine.setNodes(<ProxyNode>[_node('1', '香港 01')]);
     });
 
-    testWidgets('四卡同一位置调色板图标，无文字胶囊', (WidgetTester tester) async {
+    testWidgets('非池卡同一位置调色板图标，出口池卡走池调色板', (WidgetTester tester) async {
       await pumpDashboard(tester);
       // No text capsule anywhere; one palette icon per card.
       expect(find.text('样式'), findsNothing);
       expect(find.byIcon(Icons.palette_outlined), findsNWidgets(4));
+      // Exit pool card: palette in the pool template, no
+      // home style menu.
+      expect(find.byKey(const ValueKey<String>('home-exit-style-menu')),
+          findsNothing);
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey<String>('home-exit-card')),
+              matching: find.byIcon(Icons.palette_outlined)),
+          findsOneWidget);
       const Map<String, String> foldKeys = <String, String>{
         HomeCards.connection: 'home-connection-fold',
         HomeCards.trafficSession: 'home-traffic-collapse-toggle',
-        HomeCards.exit: 'home-exit-fold',
         HomeCards.network: 'home-network-fold',
       };
       final List<double> gaps = <double>[];
@@ -250,7 +258,6 @@ void main() {
       const Map<String, String> cardKeys = <String, String>{
         HomeCards.connection: 'home-connection-card',
         HomeCards.trafficSession: 'home-traffic-card',
-        HomeCards.exit: 'home-exit-card',
         HomeCards.network: 'home-network-card',
       };
       for (final MapEntry<String, String> entry in cardKeys.entries) {
@@ -269,8 +276,7 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('折叠样式：连接状态/节点/延迟三版、出口/网络信息小格真渲染并记住',
-        (WidgetTester tester) async {
+    testWidgets('折叠样式：连接状态三版、网络信息小格真渲染并记住，出口无小格', (WidgetTester tester) async {
       await pumpDashboard(tester);
 
       await openMenu(tester, HomeCards.connection);
@@ -286,21 +292,11 @@ void main() {
           find.byKey(const ValueKey<String>('home-connection-toggle-capsule')),
           findsOneWidget);
 
-      await openMenu(tester, HomeCards.exit);
-      await pick(tester, '信息小格');
-      expect(controller.homeCardCollapsedStyle(HomeCards.exit),
-          HomeCardCollapsedStyle.tiles);
-      expect(controller.homeExitCollapsed, isTrue);
+      // Exit pool card has no home tiles variant: folded it
+      // is the pool summary （当前 / 成员 / 测速）.
       expect(find.byKey(const ValueKey<String>('home-exit-collapsed-tiles')),
-          findsOneWidget);
-      // Tiles carry the standard summary fields 当前 / 成员 /
-      // 测速 / 延迟 （类型/模式已在属性行，不重复）.
-      final Finder tiles =
-          find.byKey(const ValueKey<String>('home-exit-collapsed-tiles'));
-      for (final String label in <String>['当前', '成员', '测速', '延迟']) {
-        expect(find.descendant(of: tiles, matching: find.text(label)),
-            findsOneWidget);
-      }
+          findsNothing);
+      expect(controller.homeExitCollapsed, isTrue);
 
       await openMenu(tester, HomeCards.network);
       await pick(tester, '信息小格');
@@ -319,7 +315,7 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('展开样式：紧凑密度四卡高度真变小并记住', (WidgetTester tester) async {
+    testWidgets('展开样式：紧凑密度非池卡高度真变小并记住', (WidgetTester tester) async {
       await pumpDashboard(tester);
       // Expand every card first (all folded by default).
       controller.setHomeTrafficCollapsed(false);
@@ -330,7 +326,6 @@ void main() {
       const Map<String, String> cardKeys = <String, String>{
         HomeCards.connection: 'home-connection-card',
         HomeCards.trafficSession: 'home-traffic-card',
-        HomeCards.exit: 'home-exit-card',
         HomeCards.network: 'home-network-card',
       };
       for (final MapEntry<String, String> entry in cardKeys.entries) {

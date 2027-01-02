@@ -102,6 +102,27 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
+
+/// Pick a node through 编辑出口池 (the panel lists no
+/// members): manual mode in the editor, tap the checked
+/// row to make it 当前选中， save the editor back to the
+/// rule draft.
+Future<void> _pinViaEditor(WidgetTester tester, String name) async {
+  await _tapVisible(tester, find.text('编辑').last);
+  await _tapVisible(tester, find.text('手动').last);
+  await _tapVisible(tester, find.text(name).last);
+  await _tapVisible(tester, find.text('保存').last);
+}
+
+/// Remove a member through 编辑出口池: uncheck it in the
+/// editor and save back to the rule draft.
+Future<void> _uncheckViaEditor(WidgetTester tester, String nodeId) async {
+  await _tapVisible(tester, find.text('编辑').last);
+  await _tapVisible(
+      tester, find.byKey(ValueKey<String>('node-template-check-$nodeId')));
+  await _tapVisible(tester, find.text('保存').last);
+}
+
 Future<void> _openNewRule(
   WidgetTester tester, {
   bool english = false,
@@ -130,16 +151,22 @@ Future<void> _openNewRule(
 }
 
 Future<void> _openPoolPanel(WidgetTester tester) async {
+  // Panel-open marker: its edit-entry note (the 编辑出口池
+  // capsule also exists on pool cards behind the sheet, so
+  // it cannot prove the panel is open).
+  bool panelOpen() =>
+      find.textContaining('增减成员').evaluate().isNotEmpty ||
+      find.textContaining('add or remove members').evaluate().isNotEmpty;
   // A manual-mode pool starts with the panel already open.
-  if (find.text('编辑出口池').evaluate().isNotEmpty) return;
+  if (panelOpen()) return;
   // The switch row may be below the sheet's lazy build extent.
-  for (int i = 0; i < 10 && find.text('选节点 / 改池模式').evaluate().isEmpty; i++) {
+  for (int i = 0; i < 10 && find.text('改池模式 / 选节点').evaluate().isEmpty; i++) {
     await tester.drag(
         find.byType(SingleChildScrollView).last, const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 300));
-    if (find.text('编辑出口池').evaluate().isNotEmpty) return;
+    if (panelOpen()) return;
   }
-  final Finder label = find.text('选节点 / 改池模式');
+  final Finder label = find.text('改池模式 / 选节点');
   final Finder toggle = find.descendant(
     of: find.ancestor(of: label, matching: find.byType(Row)),
     matching: find.byType(Switch),
@@ -149,13 +176,13 @@ Future<void> _openPoolPanel(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(toggle);
     await tester.pump(const Duration(milliseconds: 500));
-    // Panel really open (its 编辑出口池 capsule only exists
-    // inside the panel); a tap swallowed by the still-animating
-    // sheet at 320px/2x/EN retries instead of failing later
-    // with a misleading No element.
-    if (find.text('编辑出口池').evaluate().isNotEmpty) return;
+    // Panel really open (its edit-entry note); a tap
+    // swallowed by the still-animating sheet at
+    // 320px/2x/EN retries instead of failing later with a
+    // misleading No element.
+    if (panelOpen()) return;
   }
-  expect(find.text('编辑出口池'), findsWidgets);
+  expect(find.textContaining('增减成员'), findsWidgets);
 }
 
 Future<void> _saveRule(WidgetTester tester, {bool english = false}) async {
@@ -203,7 +230,7 @@ Future<void> _openExistingRule(WidgetTester tester, String name) async {
 /// save the rule (auto-save generates the new pool directly).
 Future<void> _pickRegionAndSave(WidgetTester tester,
     {bool english = false}) async {
-  await _tapVisible(tester, find.text('编辑出口池').first);
+  await _tapVisible(tester, find.text('编辑').last);
   await _tapVisible(tester, find.textContaining('日本 JP · 2').first);
   // The pool editor's own save returns to the rule editor draft.
   await _tapVisible(tester, find.text('保存').last);
@@ -367,7 +394,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
     await _openPoolPanel(tester);
-    await _tapVisible(tester, find.text('JP 01').last);
+    await _pinViaEditor(tester, 'JP 01');
     await _saveRule(tester);
 
     expect(engine.profile.pools.length, poolCount);
@@ -442,7 +469,7 @@ void main() {
 
     await _openExistingRule(tester, '我的规则');
     await _openPoolPanel(tester);
-    await _tapVisible(tester, find.byTooltip('从本池排除').first);
+    await _uncheckViaEditor(tester, 'hk1');
     // Draft only until the rule saves.
     expect(engine.profile.poolById(own.id)!.excludedNodeIds, isEmpty);
     await tester.pump(const Duration(seconds: 5));
@@ -452,7 +479,10 @@ void main() {
     expect(engine.profile.pools.length, poolCount);
     final ExitPool after = _ownPool(engine, '我的规则');
     expect(after.id, own.id);
-    expect(after.excludedNodeIds, <String>['hk1']);
+    // Removed through the editor: hk1 is simply not a
+    // member of the saved definition any more.
+    expect(after.nodeIds.toSet(), <String>{'jp1', 'jp2'});
+    expect(after.excludedNodeIds, isEmpty);
     expect(engine.profile.poolById('pool-proxy')!.excludedNodeIds, isEmpty);
   });
 
@@ -500,7 +530,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
     await _openPoolPanel(tester);
-    await _tapVisible(tester, find.text('JP 01').last);
+    await _pinViaEditor(tester, 'JP 01');
     await _saveRule(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(engine.profile.pools.length, poolCount);
@@ -539,7 +569,7 @@ void main() {
 
     await _openExistingRule(tester, '我的规则');
     await _openPoolPanel(tester);
-    await _tapVisible(tester, find.text('JP 01').last);
+    await _pinViaEditor(tester, 'JP 01');
     await _saveRule(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(engine.profile.pools.length, poolCount);
@@ -574,7 +604,7 @@ void main() {
     await _openExistingRule(tester, '我的规则');
     await _openPoolPanel(tester);
     await _tapMode(tester, '智能');
-    await _tapVisible(tester, find.byTooltip('从本池排除').first);
+    await _uncheckViaEditor(tester, 'hk1');
     await tester.pump(const Duration(seconds: 5));
     await _tapVisible(tester, find.text('取消').last);
     // Unsaved-changes confirm, if shown, discards.

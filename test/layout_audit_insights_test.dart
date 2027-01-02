@@ -19,6 +19,7 @@ import 'package:skylane/ui/pages/subscriptions_page.dart';
 import 'package:skylane/ui/widgets/common_widgets.dart';
 import 'package:skylane/ui/widgets/exit_node_tile.dart';
 import 'package:skylane/ui/widgets/metric_tile.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
 import 'package:skylane/ui/widgets/section_card.dart';
 import 'package:skylane/ui/widgets/traffic_chart.dart';
 
@@ -379,7 +380,7 @@ void main() {
     expect(find.text('Mbps · 近 24 分钟'), findsOneWidget);
   });
 
-  testWidgets('exit node tile at 320px 2x keeps badge square, no overflow',
+  testWidgets('node picker row at 320px 2x keeps badge square, no overflow',
       (WidgetTester tester) async {
     _setView(tester);
     const ExitNode node = ExitNode(
@@ -402,9 +403,9 @@ void main() {
       tags: <String>['fake-tag'],
     );
     await tester.pumpWidget(_probe(
-      const Padding(
-        padding: EdgeInsets.all(16),
-        child: ExitNodeTile(node: node, selected: true),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: NodePickerRow(node: node, selected: true, onTap: () {}),
       ),
     ));
     expect(tester.takeException(), isNull);

@@ -199,12 +199,22 @@ void main() {
     expect(controller.homeConnectionCollapsed, isTrue);
     expect(tester.takeException(), isNull);
 
-    await tester
-        .ensureVisible(find.byKey(const ValueKey<String>('home-exit-fold')));
-    await tester.tap(find.byKey(const ValueKey<String>('home-exit-fold')));
+    // Default exit is the pool standard card: its fold
+    // capsule （展开/收起） drives the persisted home-exit fold.
+    final Finder exitFold = find.descendant(
+      of: find.byKey(const ValueKey<String>('home-exit-card')),
+      matching: find.text('展开'),
+    );
+    await tester.ensureVisible(exitFold);
+    await tester.tap(exitFold);
     await tester.pump(const Duration(milliseconds: 400));
     expect(controller.homeExitCollapsed, isFalse);
-    await tester.tap(find.byKey(const ValueKey<String>('home-exit-fold')));
+    final Finder exitUnfold = find.descendant(
+      of: find.byKey(const ValueKey<String>('home-exit-card')),
+      matching: find.text('收起'),
+    );
+    await tester.ensureVisible(exitUnfold);
+    await tester.tap(exitUnfold);
     await tester.pump(const Duration(milliseconds: 400));
     expect(controller.homeExitCollapsed, isTrue);
     expect(find.textContaining('兜底池'), findsWidgets);

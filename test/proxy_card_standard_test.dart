@@ -90,7 +90,8 @@ Future<void> _pump(WidgetTester tester) async {
 Finder _section(String prefix, String title) =>
     find.byKey(ValueKey<String>('$prefix-$title'));
 
-void _expectSectionsInOrder(WidgetTester tester, String prefix) {
+void _expectSectionsInOrder(WidgetTester tester, String prefix,
+    {bool opsFirst = false}) {
   for (final String title in ProxyCardStandard.sectionTitles) {
     expect(_section(prefix, title), findsOneWidget, reason: '$prefix $title');
     expect(find.text(title), findsWidgets);
@@ -98,8 +99,14 @@ void _expectSectionsInOrder(WidgetTester tester, String prefix) {
   final double infoY = tester.getTopLeft(_section(prefix, '信息')).dy;
   final double contentY = tester.getTopLeft(_section(prefix, '内容')).dy;
   final double actionsY = tester.getTopLeft(_section(prefix, '操作')).dy;
-  expect(infoY, lessThan(contentY));
-  expect(contentY, lessThan(actionsY));
+  if (opsFirst) {
+    // 出口池/全部节点展开定版：信息→操作→内容，成员最后。
+    expect(infoY, lessThan(actionsY));
+    expect(actionsY, lessThan(contentY));
+  } else {
+    expect(infoY, lessThan(contentY));
+    expect(contentY, lessThan(actionsY));
+  }
 }
 
 int _summaryFieldCount(String prefix) {
@@ -338,7 +345,7 @@ void main() {
             .dy));
   });
 
-  testWidgets('出口池卡：标题行调色板+展开、摘要整宽、底部操作条，展开三段且成员面板原样',
+  testWidgets('出口池卡：标题行调色板+展开、摘要整宽、底部操作条，展开三段内容只留信息',
       (WidgetTester tester) async {
     await _pump(tester);
     await tester.tap(find.text('出口 · 1'));
@@ -384,26 +391,33 @@ void main() {
     await tester.tap(find.text('香港池'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main');
+    _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main',
+        opsFirst: true);
     // 展开隐藏卡头摘要：当前/成员/测速移进信息段顶部
     // 说一次，不在卡头与信息段重复。
     expect(_summaryFieldCount('proxy-summary-pool-pool-main'), 0);
     expect(_summaryFieldCount('proxy-section-pool-pool-main-summary'), 3);
     expect(find.textContaining('当前 香港 01'), findsOneWidget);
-    // 展开后测速主操作仍在卡底操作条。
+    // 展开后测速主操作上移操作段（第一屏），仍只出现一次。
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
     // 信息段：当前延迟在这里说一次。
     expect(find.textContaining('当前延迟'), findsOneWidget);
-    // 内容段：共享池面板标准模板（编辑/测速/成员行）。
-    expect(find.text('编辑出口池'), findsOneWidget);
+    // 内容段：共享池面板标准模板，信息+操作 only — no
+    // member rows, no search; 编辑 is pen icon + two chars.
+    expect(find.text('编辑'), findsOneWidget);
+    expect(find.byIcon(Icons.edit_outlined), findsWidgets);
+    expect(find.text('编辑出口池'), findsNothing);
     expect(find.text('测速本池'), findsNothing);
-    expect(find.byType(NodePickerRow), findsWidgets);
+    expect(find.byType(NodePickerRow), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'),
+        findsOneWidget);
     // 操作段：显示在首页保留。
     expect(find.text('显示在首页'), findsOneWidget);
   });
 
-  testWidgets('全部节点区：模板容器三段，节点行同模板，摘要四字段', (WidgetTester tester) async {
+  testWidgets('全部节点区：模板容器三段，节点行同模板，摘要两字段', (WidgetTester tester) async {
     await _pump(tester);
     await tester.tap(find.text('全部 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -412,36 +426,40 @@ void main() {
     expect(
         find.byKey(const ValueKey<String>('card-style-entry-proxy.allNodes')),
         findsOneWidget);
-    _expectSectionsInOrder(tester, 'proxy-section-allNodes');
+    _expectSectionsInOrder(tester, 'proxy-section-allNodes', opsFirst: true);
     // 节点卡同套模板：标准 NodePickerRow，星标在底部条。
     expect(find.byType(NodePickerRow), findsNWidgets(2));
     expect(find.text('香港 01'), findsWidgets);
-    // 展开隐藏卡头摘要：节点/筛选/排序/当前四字段移进
-    // 信息段说一次，筛选主操作仍在卡头底部条。
+    // 展开隐藏卡头摘要：节点/当前两字段移进信息段说
+    // 一次；筛选/排序归 NodeTemplate 筛选条（已选 ×
+    // 标签收纳），卡头不再有筛选主操作，测速在模板探针行。
     expect(_summaryFieldCount('proxy-summary-allNodes'), 0);
-    expect(_summaryFieldCount('proxy-section-allNodes-summary'), 4);
-    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+    expect(_summaryFieldCount('proxy-section-allNodes-summary'), 2);
+    expect(find.byKey(const ValueKey<String>('node-template-probe')),
         findsOneWidget);
-    expect(find.text('筛选'), findsOneWidget);
-    expect(find.textContaining('延迟评分'), findsOneWidget);
+    expect(find.text('测速全部节点'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('all-nodes-probe-url')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
+        findsNothing);
 
-    // 折叠容器：只剩四字段摘要 + 筛选主操作，节点行收起。
+    // 折叠容器：只剩两字段摘要 + 测速主操作，节点行收起。
     final Finder allFold =
         find.byKey(const ValueKey<String>('sky-card-expand-capsule')).first;
     await tester.tap(allFold);
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    expect(_summaryFieldCount('proxy-summary-allNodes'), 4);
+    expect(_summaryFieldCount('proxy-summary-allNodes'), 2);
     expect(find.byType(NodePickerRow), findsNothing);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
-    expect(find.text('筛选'), findsOneWidget);
+    expect(find.text('测速全部节点'), findsOneWidget);
 
     // 再展开恢复三段与节点行。
     await tester.tap(
         find.byKey(const ValueKey<String>('sky-card-expand-capsule')).first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(NodePickerRow), findsNWidgets(2));
-    _expectSectionsInOrder(tester, 'proxy-section-allNodes');
+    _expectSectionsInOrder(tester, 'proxy-section-allNodes', opsFirst: true);
   });
 }

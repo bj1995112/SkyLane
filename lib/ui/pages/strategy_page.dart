@@ -834,15 +834,6 @@ class _StrategyPageState extends State<StrategyPage> {
         policy.selectorType;
   }
 
-  String _behaviourLabelOf(FlowPolicy policy) {
-    for (final def in _behaviourDefs) {
-      if (def.$1 != 'proxy' && _policyHasBehaviour(policy, def.$1)) {
-        return def.$2;
-      }
-    }
-    return _actionLabel(policy.action.type);
-  }
-
   int _behaviourCount(String key) =>
       _profile.policies.where((p) => _policyHasBehaviour(p, key)).length;
 
@@ -2827,8 +2818,6 @@ class _StrategyPageState extends State<StrategyPage> {
         : null;
     final bool effectivePin = policy.hasDirectPin &&
         (!policy.chainEnabled || policy.directNodeId == kRejectMemberId);
-    final bool isDefaultExit =
-        exitPool != null && _profile.isDefaultExitPool(exitPool.id);
     final String poolName = poolDisplayName(_profile, policy.poolId);
     final String exitLabel = switch (policy.action.type) {
       FlowActionType.route => effectivePin
@@ -2862,34 +2851,18 @@ class _StrategyPageState extends State<StrategyPage> {
     // 链式N跳：A→B for multi-hop; none/inherit-only stays silent
     // here (the editor's path diagram shows the real state).
     final String frontLabel = _chainSummaryLabel(policy.chainHops);
-    final Color behaviourColor = switch (policy.action.type) {
-      FlowActionType.route => AppColors.catIndigo,
-      FlowActionType.direct => AppColors.catGreen,
-      FlowActionType.block || FlowActionType.reject => AppColors.catRed,
-      FlowActionType.dns => AppColors.catAmber,
-    };
-    // Attribute badges on the attribute row under the
-    // title: 兜底 → 处置 → 属性 (<=3); the summary below
-    // is the route line only, so nothing is said twice
-    // (pool mode lives on the pool card / expanded fields).
-    final List<CardBadge> badges = <CardBadge>[
-      if (catchAll || isDefaultExit)
-        CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
-      CardBadge(_behaviourLabelOf(policy), behaviourColor),
-      if (policy.action.type == FlowActionType.route) ...<CardBadge>[
-        if (effectivePin)
-          CardBadge(context.pick('单一', 'Single'), AppColors.catAmber)
-        else if (exitPool != null)
-          exitPool.isDedicatedPool
-              ? CardBadge(
-                  context.pick('专属', 'Dedicated'), AppColors.accentViolet)
-              : CardBadge(
-                  context.pick(
-                      '共用 · ${_profile.policiesUsingPool(exitPool.id).length}条',
-                      'Shared · ${_profile.policiesUsingPool(exitPool.id).length}'),
-                  AppColors.neutral),
-      ],
-    ];
+    final Color behaviourColor = policyDispositionColor(policy.action.type);
+    // Attribute badges from the one judgment entry （角色 →
+    // 处置 → 归属）; the summary below is the route line
+    // only, so nothing is said twice (pool mode lives on
+    // the pool card / expanded fields).
+    final List<CardBadge> badges = policyAttributeBadges(
+      context,
+      policy: policy,
+      profile: _profile,
+      catchAll: catchAll,
+      effectivePin: effectivePin,
+    );
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.rules, 'policy.${policy.id}');
     final bool expanded = _expandedPolicies.contains(policy.id);
@@ -5231,10 +5204,9 @@ class _StrategyPageState extends State<StrategyPage> {
         extraActions: <Widget>[
           PoolBottomAction(
             icon: Icons.edit_outlined,
-            // Chain pools: the editor sheet only renames and
-            // preserves hop order here, so keep the honest
-            // 编辑出口池 label (hop order shows in the panel).
-            label: '编辑出口池',
+            // Pen icon + 「编辑」 everywhere （定版）; chain
+            // hop order shows in the panel information.
+            label: '编辑',
             onTap: () => _editPool(pool),
           ),
           if (model != null && poolCanSetDefaultExit(model))
@@ -5272,7 +5244,6 @@ class _StrategyPageState extends State<StrategyPage> {
                     controller: widget.controller,
                     engine: _engine,
                     embeddedInStandardCard: true,
-                    editLabel: group.isChain ? '编辑出口池' : null,
                     onEditPool: () => _editPool(pool),
                     onSpeedTestGroup: widget.controller == null
                         ? null
@@ -9288,8 +9259,9 @@ class _StrategyPageState extends State<StrategyPage> {
                           if (behaviour == 'proxy') ...<Widget>[
                             if (exitKind != 'single')
                               _switchRow(
-                                title: '选节点 / 改池模式',
-                                subtitle: '故障转移、负载均衡都在池模式里选。',
+                                title: '改池模式 / 选节点',
+                                subtitle: '展开只看信息；选/换节点点「编辑」，'
+                                    '故障转移、负载均衡都在池模式里选。',
                                 value: panelOpen,
                                 onChanged: (bool v) => setSheetState(() {
                                   panelOpen = v;
@@ -9320,17 +9292,17 @@ class _StrategyPageState extends State<StrategyPage> {
                                 )
                               else
                                 // The corresponding pool's standard
-                                // expansion template, complete and
-                                // unchanged in appearance (mode /
-                                // edit / speed / enable-policy /
-                                // members): only the write targets
-                                // differ — mode / exclusion /
-                                // enable-policy / pool-editor edits
-                                // land on the exclusive-pool draft
-                                // copy (saving updates the exclusive
-                                // pool in place), while a member
-                                // tap is a direct pin. No stored
-                                // pool is written here.
+                                // expansion panel (information +
+                                // operations only, no member list):
+                                // only the write targets differ —
+                                // mode / enable-policy edits and
+                                // pool-editor results (node pick,
+                                // member add/remove/exclude) land
+                                // on the exclusive-pool draft copy
+                                // (saving updates the exclusive pool
+                                // in place); the editor's manual
+                                // current pick is a direct pin. No
+                                // stored pool is written here.
                                 Builder(
                                   builder: (BuildContext context) {
                                     final ExitPool draftBase =
@@ -9413,38 +9385,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                           exitKind = 'dedicated';
                                           applyDraftMode(type);
                                           if (sel != null) nodeId = sel;
-                                        }
-                                      }),
-                                      onDraftNodeExcludedChanged:
-                                          (String id, bool excluded) =>
-                                              setSheetState(() {
-                                        final List<String> ids =
-                                            List<String>.of(
-                                                draftBase.excludedNodeIds);
-                                        if (excluded) {
-                                          if (!ids.contains(id)) ids.add(id);
-                                        } else {
-                                          ids.remove(id);
-                                        }
-                                        draftPool = draftBase.copyWith(
-                                          excludedNodeIds: ids,
-                                          clearSelectedNodeId: excluded &&
-                                              draftBase.selectedNodeId == id,
-                                        );
-                                        draftBasePoolId = pool.id;
-                                        draftMembersEdited = true;
-                                        if (excluded &&
-                                            directPin &&
-                                            nodeId == id) {
-                                          // The pinned node left the
-                                          // draft members: the pin
-                                          // cannot stand.
-                                          directPin = false;
-                                          if (exitKind == 'single') {
-                                            exitKind = 'dedicated';
-                                          }
-                                          selector = draftPool!.selectorType;
-                                          nodeId = draftPool!.selectedNodeId;
                                         }
                                       }),
                                       onDraftPoliciesEnabledChanged: (bool v) =>
@@ -9546,15 +9486,27 @@ class _StrategyPageState extends State<StrategyPage> {
                                             // draft (at the selected
                                             // pool's mode), the pin
                                             // itself creates no pool.
-                                            draftPool = resultPool.copyWith(
-                                              selectorType: pool.selectorType,
-                                              selectedNodeId:
-                                                  pool.selectedNodeId,
-                                              clearSelectedNodeId:
-                                                  pool.selectedNodeId == null,
-                                            );
-                                            draftBasePoolId = pool.id;
-                                            draftMembersEdited = true;
+                                            // A pure pick (definition
+                                            // unchanged) must not mark
+                                            // members edited, or saving
+                                            // would clone a holder pool
+                                            // for a pin that needs none.
+                                            final bool definitionUnchanged =
+                                                poolDefinitionUnchanged(
+                                                    resultPool, draftBase);
+                                            if (!definitionUnchanged) {
+                                              draftPool = resultPool.copyWith(
+                                                selectorType:
+                                                    pool.selectorType,
+                                                selectedNodeId:
+                                                    pool.selectedNodeId,
+                                                clearSelectedNodeId:
+                                                    pool.selectedNodeId ==
+                                                        null,
+                                              );
+                                              draftBasePoolId = pool.id;
+                                              draftMembersEdited = true;
+                                            }
                                             exitKind = 'single';
                                             applyDirectPin(
                                                 resultPool.selectedNodeId);
@@ -9588,34 +9540,15 @@ class _StrategyPageState extends State<StrategyPage> {
                                       speedTesting: _poolSpeedTesting,
                                       speedLabel:
                                           '测速中 $_poolSpeedDone/$_poolSpeedTotal',
-                                      detourNameOf: (ExitNode n) {
-                                        final ProxyNode? node = _nodeById(n.id);
-                                        return node == null
-                                            ? null
-                                            : _selfFrontName(node);
-                                      },
                                       selectionOverrideId: effectiveNodeId,
-                                      // Single-node pin: direct,
-                                      // never a pool creation or
-                                      // rename.
-                                      onSelectionOverride: (String id) =>
-                                          setSheetState(() {
-                                        if (exitKind == 'shared') {
-                                          selector = SelectorType.manual;
-                                          directPin = false;
-                                          nodeId = id;
-                                          draftPool = draftBase.copyWith(
-                                            selectorType: SelectorType.manual,
-                                            selectedNodeId: id,
-                                          );
-                                          draftBasePoolId = pool.id;
-                                          draftMembersEdited = true;
-                                          exitTouched = true;
-                                        } else {
-                                          exitKind = 'single';
-                                          applyDirectPin(id);
-                                        }
-                                      }),
+                                      // Marker only: the panel names
+                                      // the designated node and lists
+                                      // no members; picking goes
+                                      // through 编辑出口池 above (its
+                                      // manual current pick is the
+                                      // direct single-node pin, never
+                                      // a pool creation or rename).
+                                      onSelectionOverride: (_) {},
                                     );
                                   },
                                 ),
@@ -9676,6 +9609,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                     : _selfFrontName(node);
                               },
                               initialNotice: frontNotice,
+                              poolCurrentExitNameOf: (ExitPool p) =>
+                                  _engine.currentExitOf(p).node?.name,
                             ),
                           ],
                         ],

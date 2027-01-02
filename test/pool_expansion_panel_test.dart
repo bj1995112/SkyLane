@@ -1,8 +1,9 @@
 // Shared pool expansion panel parity: 代理 → 分组 and
 // 策略 → 出口池 expand into the exact same panel (mode segmented
-// + 高级故障转移/负载均衡， 编辑出口池/测速本池 capsules, enable
-// switch, member search/sort/favorite/rich rows/paging), writing
-// to the same engine pool. No 更多 drawer, no delete capsule.
+// + 故障转移/负载均衡， 编辑出口池/测速本池， enable switch,
+// information + edit-entry note — no member list: no search /
+// sort / locate / paging / tap-to-pin; 选节点走编辑出口池）,
+// writing to the same engine pool. No delete capsule.
 // v2: the rule binds its own dedicated pool （兜底代理， cloned
 // from the Proxy template); both surfaces expand that
 // dedicated pool, and panel writes never touch the template.
@@ -74,7 +75,7 @@ void _expectSharedPanel({required bool embedded}) {
   // expanded) and the panel repeats neither; standalone
   // （代理， until it adopts the embedded panel) the capsules
   // stay in the panel. Delete / 更多 drawer are gone either way.
-  expect(find.text('编辑出口池'), findsWidgets);
+  expect(find.text('编辑'), findsWidgets);
   expect(find.text('测速本池'), embedded ? findsNothing : findsOneWidget);
   if (embedded) {
     expect(find.text('测速'), findsWidgets);
@@ -82,26 +83,23 @@ void _expectSharedPanel({required bool embedded}) {
     expect(find.text('本池当前节点'), findsNothing);
   }
   expect(find.text('启用策略'), findsOneWidget);
-  // Node rows carry the written 「更多」 button (定版:
-  // 汉字不用 ⋯); no 更多 drawer capsule.
-  expect(find.text('更多'), findsWidgets);
   expect(find.byIcon(Icons.more_horiz), findsNothing);
   expect(find.text('删除出口池'), findsNothing);
   expect(find.text('编辑成员'), findsNothing);
-  // Members: health line, search, sort, favorite pinning, rich rows.
-  expect(find.textContaining('池内节点 · 健康'),
-      embedded ? findsNothing : findsOneWidget);
-  if (embedded) expect(find.text('池内节点'), findsOneWidget);
-  expect(find.text('搜索池内节点'), findsOneWidget);
-  // Sort collapsed into a summary capsule; 收藏置顶 inline text
-  // is gone (drawer footer explains it), 定位当前 stays visible.
-  expect(find.text('延迟 ★'), findsOneWidget);
-  expect(find.text('名称'), findsNothing);
-  expect(find.text('地区'), findsNothing);
+  // No member list in the expansion （定版）: no search, no
+  // sort capsule, no locate, no member rows. Information +
+  // the edit-entry note instead; choosing nodes goes
+  // through 编辑出口池.
+  expect(find.text('池内节点'), findsNothing);
+  expect(find.textContaining('池内节点 · 健康'), findsNothing);
+  expect(find.text('搜索池内节点'), findsNothing);
+  expect(find.text('延迟 ★'), findsNothing);
   expect(find.text('收藏置顶'), findsNothing);
-  expect(find.text('定位当前'), findsOneWidget);
-  expect(find.text('节点 02'), findsOneWidget);
-  expect(find.text('42 ms'), findsOneWidget);
+  expect(find.text('定位当前'), findsNothing);
+  expect(find.text('节点 02'), findsNothing);
+  expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'),
+      findsOneWidget);
+  expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
 }
 
 void main() {
@@ -152,14 +150,15 @@ void main() {
         SelectorType.auto);
     expect(find.textContaining('故障转移：每 2 分钟'), findsOneWidget);
 
-    // Tapping a member pins it manually; restore returns to the
-    // remembered advanced mode.
-    await tester.ensureVisible(find.text('节点 02'));
-    await tester.tap(find.text('节点 02'));
+    // The 手动 segment pins the current exit as-is (changing
+    // which node is pinned goes through 编辑出口池）; restore
+    // returns to the remembered advanced mode.
+    await tester.ensureVisible(find.text('手动'));
+    await tester.tap(find.text('手动'));
     await tester.pump(const Duration(milliseconds: 300));
     ExitPool pool = setup.engine.profile.poolById(dedicatedId)!;
     expect(pool.selectorType, SelectorType.manual);
-    expect(pool.selectedNodeId, 'n2');
+    expect(pool.selectedNodeId, 'n1');
     expect(setup.engine.profile.poolById('pool-main')!.selectedNodeId, 'n1');
     expect(find.text('恢复故障转移'), findsWidgets);
     await tester.ensureVisible(find.text('恢复故障转移').first);
@@ -167,13 +166,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     pool = setup.engine.profile.poolById(dedicatedId)!;
     expect(pool.selectorType, SelectorType.failover);
-
-    // Search filters members.
-    await tester.ensureVisible(find.byType(TextField).first);
-    await tester.enterText(find.byType(TextField).first, '节点 03');
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('节点 03'), findsWidgets); // row + search field
-    expect(find.text('节点 02'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -197,7 +190,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     // v2: template Proxy + the rule's dedicated pool = 2
     // groups; the dedicated pool folds into 规则专属池.
-    final String dedicatedId = setup.engine.profile.policies.single.poolId!;
     await tester.tap(find.text('出口 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('兜底代理'));
@@ -206,35 +198,18 @@ void main() {
     expect(tester.takeException(), isNull);
     _expectSharedPanel(embedded: true);
 
-    // Favorite scope sheet is reachable from the panel star.
-    await tester.ensureVisible(find.byIcon(Icons.star_border).first);
-    await tester.tap(find.byIcon(Icons.star_border).first);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('收藏作用域'), findsOneWidget);
-    final Finder poolTile = find.ancestor(
-      of: find.textContaining('仅本池收藏'),
-      matching: find.byType(ListTile),
-    );
-    await tester.ensureVisible(poolTile);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(poolTile);
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(setup.app.isPoolFavoriteNode(dedicatedId, 'n1'), isTrue);
-    await tester.tap(find.text('完成'));
-    await tester.pump(const Duration(milliseconds: 300));
-    // 收藏状态只看星标（实心），不再叠本池收藏芯片。
-    expect(find.text('本池收藏'), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey<String>('node-favorite-n1')),
-        matching: find.byIcon(Icons.star),
-      ),
-      findsOneWidget,
-    );
+    // Choosing nodes goes through 编辑出口池: the editor
+    // sheet (NodeTemplate edit) is where members are listed
+    // and picked; the expansion itself lists none.
+    await tester.ensureVisible(find.text('编辑').first);
+    await tester.tap(find.text('编辑').first);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('节点 02'), findsWidgets);
+    expect(find.text('保存'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('strategy pool members page instead of flat-listing all',
+  testWidgets('strategy pool with many members lists none in expansion',
       (WidgetTester tester) async {
     final setup = _setup(nodeCount: 65);
     tester.view.physicalSize = const Size(390, 1600);
@@ -255,7 +230,11 @@ void main() {
     await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    expect(find.text('显示更多（已显示 60 / 65）'), findsOneWidget);
+    // No paging, no member rows however large the pool; the
+    // summary still states the member count.
+    expect(find.textContaining('显示更多'), findsNothing);
     expect(find.text('节点 65'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.textContaining('65节点'), findsWidgets);
   });
 }

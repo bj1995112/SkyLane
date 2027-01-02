@@ -2,8 +2,9 @@
 /// the rule editor （规则前置） and the node upstream sheet
 /// （代理页节点菜单设置/更换上游）: one switch, a path diagram
 /// （本机 → 跳1 → 跳2 → … → 出口 → 目标）, and hop cards that each
-/// repeat the same four choices （不用 / 跟随节点自带 / 选单个节点 /
-/// 选前置池）, deletable and reorderable. Candidate disabling,
+/// repeat the same choices （不用 / 跟随节点自带 / 指定前置，指定时
+/// 每跳明确切换用「池」还是「节点」：选节点走统一全部节点模板
+/// 单选，选池走池列表单选）, deletable and reorderable. Candidate disabling,
 /// preselection and duplicate/cycle guards come from
 /// core/chain_hops.dart so both surfaces behave identically;
 /// the parent owns persistence and save validation.
@@ -43,6 +44,7 @@ class ChainHopsEditor extends StatefulWidget {
     this.sourceNameOf,
     this.latencyOf,
     this.detourNameOf,
+    this.poolCurrentExitNameOf,
     this.initialNotice,
   });
 
@@ -84,6 +86,13 @@ class ChainHopsEditor extends StatefulWidget {
 
   /// Own-front name per node id, shown on picker rows （经 X 中转）.
   final String? Function(String nodeId)? detourNameOf;
+
+  /// Pool current-exit name for the pool picker rows, from
+  /// the engine's current-exit resolver when the caller has
+  /// one. Null (or a null/empty answer) falls back to what
+  /// the pool definition itself states （手动固定 / 代理链末跳 /
+  /// 自动挑选运行时决定） — never a guessed node.
+  final String? Function(ExitPool pool)? poolCurrentExitNameOf;
 
   /// Notice from stale-hop cleanup on open.
   final String? initialNotice;
@@ -208,11 +217,32 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
               )?.id;
         next = ChainHop.pool(pick ?? '');
     }
-    setState(() => _expandedPicker = null);
+    // Switching a hop to a concrete node opens the unified
+    // node template right away; pool mode shows its pool
+    // list inline, so nothing stays expanded there.
+    setState(
+      () => _expandedPicker = mode == ChainFrontMode.node ? index : null,
+    );
     _replaceHop(index, next);
   }
 
-  Widget _pathChip(String role, String value, {bool muted = false}) {
+  /// 指定前置 from 不用 / 跟随： prefer a usable pool (the
+  /// legacy 二跳 shape), else a node; the hop card's 池/节点
+  /// toggle then switches kind explicitly.
+  void _onConcreteSelected(int index) {
+    if (widget.hops[index].isConcrete) return;
+    final bool hasPool = firstUsableChainPool(
+          widget.pools,
+          exitPoolId: widget.exitPoolId,
+          membersOf: widget.membersOf,
+          nodeById: _nodeById,
+          usedPoolIds: _usedPools(except: index),
+        ) !=
+        null;
+    _onModeSelected(index, hasPool ? ChainFrontMode.pool : ChainFrontMode.node);
+  }
+
+  Widget _pathChip(String label, {bool muted = false}) {
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.sm,
@@ -228,7 +258,7 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
         ),
       ),
       child: Text(
-        role == value ? value : '$role · $value',
+        label,
         style: AppText.of(context).bodySmall(
           muted ? context.palette.textMuted : context.palette.textPrimary,
         ),
@@ -236,11 +266,8 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
     );
   }
 
-  Widget _pathArrow() => Icon(
-        Icons.arrow_forward,
-        size: 16,
-        color: context.palette.textMuted,
-      );
+  Widget _pathArrow() =>
+      Icon(Icons.arrow_forward, size: 16, color: context.palette.textMuted);
 
   String _hopLabel(ChainHop hop) => chainHopLabel(
         hop,
@@ -248,39 +275,83 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
         poolNameOf: (String? id) => _poolById(id)?.name,
       );
 
+  /// One hop as the path diagram, hop card title and the
+  /// 出口走向 sentence all state it — same words everywhere:
+  /// 池「池名」 / 节点「节点名」 / 不用 / 跟随自带.
+  String _hopKindLabel(ChainHop hop) => switch (hop.mode) {
+        ChainFrontMode.pool => '池「${_hopLabel(hop)}」',
+        ChainFrontMode.node => '节点「${_hopLabel(hop)}」',
+        ChainFrontMode.none => '不用',
+        ChainFrontMode.inherit => '跟随自带',
+      };
+
+  /// 出口走向 in one sentence, mirroring the diagram chips
+  /// exactly: 本机 → 第1跳（池/节点）→ … → 出口 → 目标. A pool
+  /// hop also names that pool's currently selected node, so
+  /// the actual dial path is readable without opening the
+  /// pool; auto pools say the runtime decides.
+  String get _pathSummary {
+    final List<String> stages = <String>['本机'];
+    if (widget.enabled) {
+      if (widget.hops.isEmpty) {
+        stages.add('前置（未添加跳）');
+      }
+      for (int i = 0; i < widget.hops.length; i++) {
+        final ChainHop hop = widget.hops[i];
+        final ExitPool? pool =
+            hop.mode == ChainFrontMode.pool ? _poolById(hop.poolId) : null;
+        stages.add(
+          pool == null
+              ? '第${i + 1}跳（${_hopKindLabel(hop)}）'
+              : '第${i + 1}跳（池「${pool.name}」，'
+                  '当前选中「${_poolCurrentExitLabel(pool)}」）',
+        );
+      }
+    } else if (widget.selfFrontNames.isNotEmpty) {
+      stages.add('前置（自带「${widget.selfFrontNames.join('、')}」）');
+    } else {
+      stages.add('前置（无）');
+    }
+    stages.add('出口「${widget.exitLabel}」');
+    stages.add('目标');
+    return '出口走向：${stages.join(' → ')}';
+  }
+
   Widget _pathDiagram() {
-    final List<Widget> chips = <Widget>[_pathChip('本机', '本机')];
+    final List<Widget> chips = <Widget>[_pathChip('本机')];
     if (widget.enabled) {
       for (int i = 0; i < widget.hops.length; i++) {
         chips.add(_pathArrow());
-        chips.add(_pathChip(
-          '跳${i + 1}',
-          _hopLabel(widget.hops[i]),
-          muted: widget.hops[i].mode == ChainFrontMode.none ||
-              (widget.hops[i].mode == ChainFrontMode.inherit &&
-                  widget.selfFrontNames.isEmpty),
-        ));
+        chips.add(
+          _pathChip(
+            '第${i + 1}跳（${_hopKindLabel(widget.hops[i])}）',
+            muted: widget.hops[i].mode == ChainFrontMode.none ||
+                (widget.hops[i].mode == ChainFrontMode.inherit &&
+                    widget.selfFrontNames.isEmpty),
+          ),
+        );
       }
       if (widget.hops.isEmpty) {
         chips.add(_pathArrow());
-        chips.add(_pathChip('前置', '未添加跳', muted: true));
+        chips.add(_pathChip('前置（未添加跳）', muted: true));
       }
     } else if (widget.selfFrontNames.isNotEmpty) {
       chips.add(_pathArrow());
-      chips.add(_pathChip(
-        '前置',
-        widget.selfFrontNames.length == 1
-            ? '经「${widget.selfFrontNames.first}」中转（自带）'
-            : '自带前置（${widget.selfFrontNames.length} 个）',
-      ));
+      chips.add(
+        _pathChip(
+          widget.selfFrontNames.length == 1
+              ? '前置（经「${widget.selfFrontNames.first}」中转·自带）'
+              : '前置（自带 ${widget.selfFrontNames.length} 个）',
+        ),
+      );
     } else {
       chips.add(_pathArrow());
-      chips.add(_pathChip('前置', '无', muted: true));
+      chips.add(_pathChip('前置（无）', muted: true));
     }
     chips.add(_pathArrow());
-    chips.add(_pathChip('出口', widget.exitLabel));
+    chips.add(_pathChip('出口（${widget.exitLabel}）'));
     chips.add(_pathArrow());
-    chips.add(_pathChip('目标', '目标'));
+    chips.add(_pathChip('目标'));
     return Container(
       key: const ValueKey<String>('front-path-diagram'),
       width: double.infinity,
@@ -293,11 +364,210 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(color: context.palette.border),
       ),
-      child: Wrap(
-        spacing: AppSpacing.xs,
-        runSpacing: AppSpacing.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: chips,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: chips,
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            _pathSummary,
+            key: const ValueKey<String>('front-path-summary'),
+            style: AppText.of(context).caption(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The explicit per-hop 池/节点 toggle: 指定前置 is either a
+  /// pool (its own mode picks the member) or one node from
+  /// the unified all-nodes template. Switching kind keeps
+  /// the dedup/cycle guards in [_onModeSelected] (preselect
+  /// an unused usable pool/node, never a repeat).
+  Widget _hopKindToggle(int index, ChainHop hop) {
+    Widget kindButton({
+      required String buttonKey,
+      required String label,
+      required bool selected,
+      required ChainFrontMode mode,
+    }) {
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label: label,
+          child: Material(
+            color: selected
+                ? AppColors.accentViolet.withValues(alpha: 0.14)
+                : context.palette.surfaceMuted,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              key: ValueKey<String>(buttonKey),
+              onTap: selected ? null : () => _onModeSelected(index, mode),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(
+                    color: selected
+                        ? AppColors.accentViolet.withValues(alpha: 0.55)
+                        : context.palette.border,
+                  ),
+                ),
+                child: Text(
+                  label,
+                  style: AppText.of(context)
+                      .bodySmall(
+                        selected
+                            ? context.palette.textPrimary
+                            : context.palette.textSecondary,
+                      )
+                      .copyWith(
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w400,
+                      ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: <Widget>[
+        Text(
+          context.pick('这一跳用：', 'This hop uses:'),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        kindButton(
+          buttonKey: 'chain-hop-kind-pool-$index',
+          label: context.pick('池', 'Pool'),
+          selected: hop.mode == ChainFrontMode.pool,
+          mode: ChainFrontMode.pool,
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        kindButton(
+          buttonKey: 'chain-hop-kind-node-$index',
+          label: context.pick('节点', 'Node'),
+          selected: hop.mode == ChainFrontMode.node,
+          mode: ChainFrontMode.node,
+        ),
+      ],
+    );
+  }
+
+  /// Current-exit wording for a pool picker row. The
+  /// caller's engine resolver wins; without one only what
+  /// the pool definition itself states is shown （手动固定 /
+  /// 代理链末跳 / 直连 / 拦截）, and auto modes say the runtime
+  /// decides instead of dressing a guess up as current.
+  String _poolCurrentExitLabel(ExitPool pool) {
+    final String? resolved = widget.poolCurrentExitNameOf?.call(pool);
+    if (resolved != null && resolved.isNotEmpty) return resolved;
+    if (pool.isChain) {
+      final ProxyNode? last = _nodeById(pool.chainNodeIds.last);
+      return last == null ? '暂无可用出口' : '${last.name}（代理链末跳）';
+    }
+    final List<ProxyNode> members = widget.membersOf(pool);
+    if (pool.selectorType == SelectorType.manual) {
+      if (pool.selectedNodeId == kDirectMemberId) {
+        return pool.includeDirect ? '直连' : '暂无可用出口';
+      }
+      if (pool.selectedNodeId == kRejectMemberId) return '拦截';
+      for (final ProxyNode member in members) {
+        if (member.id == pool.selectedNodeId) return member.name;
+      }
+      if (members.isNotEmpty) return members.first.name;
+      return pool.includeDirect ? '直连' : '暂无成员';
+    }
+    if (members.isEmpty) {
+      return pool.includeDirect ? '直连' : '暂无成员';
+    }
+    return '自动挑选（运行时决定）';
+  }
+
+  /// 失败走向提醒卡 for a concrete hop, worded with the same
+  /// 池「…」/节点「…」 names as the path diagram and 出口走向
+  /// sentence. There is no 兜底跳过 switch in the chain model:
+  /// a failed hop breaks the chain, it never skips ahead to
+  /// the exit — the card says so instead of implying a
+  /// fallback that does not exist. A deleted pool stays as a
+  /// stale hop (never auto-reselected, never skipped) and
+  /// save validation blocks until it is re-picked.
+  Widget _hopReminderCard(int index, ChainHop hop) {
+    final ExitPool? pool =
+        hop.mode == ChainFrontMode.pool ? _poolById(hop.poolId) : null;
+    final String body = switch (hop.mode) {
+      ChainFrontMode.pool when pool == null =>
+        '第${index + 1}跳存的池已被删除，这一跳保留为失效池，'
+            '不会自动改选、也不会跳过这一跳；保存会被拦下，'
+            '请重新选池、改选节点或不用。走向仍是：$_pathSummary',
+      ChainFrontMode.pool => '第${index + 1}跳用池「${pool!.name}」'
+          '（当前选中「${_poolCurrentExitLabel(pool)}」，'
+          '模式：${pool.isChain ? '代理链' : _selectorLabel(pool.selectorType)}）：'
+          '${pool.selectorType == SelectorType.manual && !pool.isChain ? '手动固定，当前选中节点失败时不会自动换池内其他成员；' : '池内节点失败时按池模式换其他成员；'}'
+          '池内全部不可用或池被删除时，这一跳拨号失败、整条链断开，'
+          '不会跳过这一跳直达出口「${widget.exitLabel}」，'
+          '也没有兜底跳过开关。',
+      ChainFrontMode.node => '第${index + 1}跳用节点「${_hopLabel(hop)}」：'
+          '该节点失败时没有替补，整条链在这一跳断开，'
+          '不会跳过它直达下一跳或出口「${widget.exitLabel}」，'
+          '也没有兜底跳过开关；想要冗余，把这一跳改成池。',
+      _ => '',
+    };
+    if (body.isEmpty) return const SizedBox.shrink();
+    return Container(
+      key: ValueKey<String>('chain-hop-reminder-$index'),
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: AppSpacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.warning.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(
+          color: context.palette.warning.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            Icons.info_outline,
+            size: 18,
+            color: context.palette.warning,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  context.pick('失败走向提醒', 'Failure-path reminder'),
+                  style: AppText.of(context).bodySmall().copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(body, style: AppText.of(context).caption()),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -321,7 +591,7 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  '第 ${index + 1} 跳 · ${_hopLabel(hop)}',
+                  '第 ${index + 1} 跳 · ${_hopKindLabel(hop)}',
                   style: AppText.of(context)
                       .body()
                       .copyWith(fontWeight: FontWeight.w700),
@@ -334,8 +604,9 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                 onPressed: index == 0
                     ? null
                     : () {
-                        final List<ChainHop> hops =
-                            List<ChainHop>.of(widget.hops);
+                        final List<ChainHop> hops = List<ChainHop>.of(
+                          widget.hops,
+                        );
                         final ChainHop moved = hops.removeAt(index);
                         hops.insert(index - 1, moved);
                         setState(() => _expandedPicker = null);
@@ -350,8 +621,9 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                 onPressed: isLast
                     ? null
                     : () {
-                        final List<ChainHop> hops =
-                            List<ChainHop>.of(widget.hops);
+                        final List<ChainHop> hops = List<ChainHop>.of(
+                          widget.hops,
+                        );
                         final ChainHop moved = hops.removeAt(index);
                         hops.insert(index + 1, moved);
                         setState(() => _expandedPicker = null);
@@ -369,57 +641,60 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                   setState(() => _expandedPicker = null);
                   _setHops(hops);
                 },
-                icon: Icon(Icons.delete_outline,
-                    size: 18, color: context.palette.danger),
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  color: context.palette.danger,
+                ),
               ),
             ],
           ),
           ChoiceChips(
-            options: const <String>['不用', '跟随节点自带', '选单个节点', '选前置池'],
+            options: const <String>['不用', '跟随节点自带', '指定前置'],
             selected: switch (hop.mode) {
               ChainFrontMode.none => '不用',
               ChainFrontMode.inherit => '跟随节点自带',
-              ChainFrontMode.node => '选单个节点',
-              ChainFrontMode.pool => '选前置池',
+              ChainFrontMode.node || ChainFrontMode.pool => '指定前置',
             },
-            onSelected: (String v) => _onModeSelected(
-              index,
-              switch (v) {
-                '跟随节点自带' => ChainFrontMode.inherit,
-                '选单个节点' => ChainFrontMode.node,
-                '选前置池' => ChainFrontMode.pool,
-                _ => ChainFrontMode.none,
-              },
-            ),
+            onSelected: (String v) => switch (v) {
+              '跟随节点自带' => _onModeSelected(index, ChainFrontMode.inherit),
+              '指定前置' => _onConcreteSelected(index),
+              _ => _onModeSelected(index, ChainFrontMode.none),
+            },
           ),
+          if (hop.isConcrete) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            _hopKindToggle(index, hop),
+          ],
           const SizedBox(height: AppSpacing.xs),
           Text(
-            switch (hop.mode) {
-              ChainFrontMode.none => isLast && widget.selfFrontNames.isNotEmpty
-                  ? '这一跳不加前置；「${widget.exitLabel}」自带前置'
-                      '（${widget.selfFrontNames.join('、')}）不生效，'
-                      '直接经上一跳拨号。'
-                  : '这一跳不加前置，直接经上一跳（第一跳则本机）拨号下一跳/出口。',
-              ChainFrontMode.inherit => isLast
-                  ? (widget.selfFrontNames.isEmpty
-                      ? '这一跳用「${widget.exitLabel}」自带的前置；'
-                          '它没有自带前置，这一跳等于不用。'
-                      : '这一跳用「${widget.exitLabel}」自带的前置'
-                          '（${widget.selfFrontNames.join('、')}），已经自动生效。')
-                  : '这一跳用下一跳节点/池成员自带的前置；没有自带就等于不用。',
-              ChainFrontMode.node => index == 0
-                  ? '先经选中的单个节点拨号；它自带的前置（如有）照常一起走。'
-                  : '经上一跳拨号到选中的单个节点；它自带的前置不叠加，'
-                      '要带上就在它前面加一跳「跟随节点自带」。',
-              ChainFrontMode.pool => index == 0
-                  ? '先经前置池拨号，池内按它自己的模式挑节点，'
-                      '成员自带的前置照常。'
-                  : '经上一跳拨号到前置池，池内按它自己的模式挑节点；'
-                      '成员自带的前置不叠加，要带上就在它前面加一跳'
-                      '「跟随节点自带」。',
-            },
-            style: AppText.of(context).caption(),
-          ),
+              switch (hop.mode) {
+                ChainFrontMode.none =>
+                  isLast && widget.selfFrontNames.isNotEmpty
+                      ? '这一跳不加前置；「${widget.exitLabel}」自带前置'
+                          '（${widget.selfFrontNames.join('、')}）不生效，'
+                          '直接经上一跳拨号。'
+                      : '这一跳不加前置，直接经上一跳（第一跳则本机）拨号下一跳/出口。',
+                ChainFrontMode.inherit => isLast
+                    ? (widget.selfFrontNames.isEmpty
+                        ? '这一跳用「${widget.exitLabel}」自带的前置；'
+                            '它没有自带前置，这一跳等于不用。'
+                        : '这一跳用「${widget.exitLabel}」自带的前置'
+                            '（${widget.selfFrontNames.join('、')}），已经自动生效。')
+                    : '这一跳用下一跳节点/池成员自带的前置；没有自带就等于不用。',
+                ChainFrontMode.node => index == 0
+                    ? '先经选中的单个节点拨号；它自带的前置（如有）照常一起走。'
+                    : '经上一跳拨号到选中的单个节点；它自带的前置不叠加，'
+                        '要带上就在它前面加一跳「跟随节点自带」。',
+                ChainFrontMode.pool => index == 0
+                    ? '先经前置池拨号，池内按它自己的模式挑节点，'
+                        '成员自带的前置照常。'
+                    : '经上一跳拨号到前置池，池内按它自己的模式挑节点；'
+                        '成员自带的前置不叠加，要带上就在它前面加一跳'
+                        '「跟随节点自带」。',
+              },
+              style: AppText.of(context).caption()),
+          if (hop.isConcrete) _hopReminderCard(index, hop),
           if (hop.mode == ChainFrontMode.node) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
             if (_candidates.isEmpty)
@@ -442,11 +717,15 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                   ),
                   TextButton(
                     key: ValueKey<String>('chain-hop-pick-node-$index'),
-                    onPressed: () => setState(() => _expandedPicker =
-                        _expandedPicker == index ? null : index),
-                    child: Text(_expandedPicker == index
-                        ? context.pick('收起', 'Collapse')
-                        : context.pick('更换', 'Change')),
+                    onPressed: () => setState(
+                      () => _expandedPicker =
+                          _expandedPicker == index ? null : index,
+                    ),
+                    child: Text(
+                      _expandedPicker == index
+                          ? context.pick('收起', 'Collapse')
+                          : context.pick('更换', 'Change'),
+                    ),
                   ),
                 ],
               ),
@@ -475,9 +754,10 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                   maxHeight: 280,
                   onSelected: (String id) {
                     if (_usedNodes(except: index).contains(id)) {
-                      setState(() =>
-                          _notice = '「${_nodeById(id)?.name ?? id}」已在其他跳使用，'
-                              '同一节点不能重复成环，已保持原选择。');
+                      setState(
+                        () => _notice = '「${_nodeById(id)?.name ?? id}」已在其他跳使用，'
+                            '同一节点不能重复成环，已保持原选择。',
+                      );
                       return;
                     }
                     _replaceHop(index, ChainHop.node(id));
@@ -488,70 +768,153 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
           ],
           if (hop.mode == ChainFrontMode.pool) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
-            _poolDropdown(index, hop),
+            _poolPicker(index, hop),
           ],
         ],
       ),
     );
   }
 
-  Widget _poolDropdown(int index, ChainHop hop) {
-    final bool hasUsable = widget.pools
-        .any((ExitPool p) => _blockReason(p, except: index) == null);
+  /// Pool single-pick list: every pool is one row stating
+  /// its current exit, mode and member count; blocked pools
+  /// （出口池本身 / 已在其他跳使用 / 空池 / 固定拦截…） stay
+  /// visible but disabled with the reason, so dedup and
+  /// cycle guards are readable instead of pools silently
+  /// disappearing. A stored hop whose pool was deleted stays
+  /// visible as-is (never auto-reselected); save validation
+  /// blocks until the user picks a real pool.
+  Widget _poolPicker(int index, ChainHop hop) {
+    final bool hasUsable = widget.pools.any(
+      (ExitPool p) => _blockReason(p, except: index) == null,
+    );
+    final bool stalePool = hop.poolId != null &&
+        hop.poolId!.isNotEmpty &&
+        _poolById(hop.poolId) == null;
+    Widget poolRow({
+      required String rowKey,
+      required String name,
+      required String detail,
+      required bool selected,
+      required bool enabled,
+      VoidCallback? onTap,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+        child: Semantics(
+          button: true,
+          selected: selected,
+          enabled: enabled,
+          child: Material(
+            color: selected
+                ? AppColors.accentViolet.withValues(alpha: 0.10)
+                : context.palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
+            child: InkWell(
+              key: ValueKey<String>(rowKey),
+              onTap: enabled ? onTap : null,
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 56),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.sm,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                  border: Border.all(
+                    color: selected
+                        ? AppColors.accentViolet.withValues(alpha: 0.45)
+                        : context.palette.border,
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      selected
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      size: 20,
+                      color: selected
+                          ? AppColors.accentViolet
+                          : context.palette.textMuted,
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            name,
+                            softWrap: true,
+                            overflow: TextOverflow.visible,
+                            style: AppText.of(context).body().copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: enabled
+                                      ? null
+                                      : context.palette.textMuted,
+                                ),
+                          ),
+                          Text(
+                            detail,
+                            softWrap: true,
+                            overflow: TextOverflow.visible,
+                            style: AppText.of(context).bodySmall().copyWith(
+                                  fontSize: AppType.bodyCompact,
+                                  color: enabled
+                                      ? null
+                                      : context.palette.textMuted,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (selected) ...<Widget>[
+                      const SizedBox(width: AppSpacing.sm),
+                      Text(
+                        context.pick('当前前置池', 'Current front pool'),
+                        style: AppText.of(context)
+                            .caption(AppColors.accentViolet)
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('前置池', style: AppText.of(context).caption()),
-        const SizedBox(height: AppSpacing.xs),
-        DropdownButtonFormField<String>(
-          key: ValueKey<String>('chain-hop-pool-$index-${hop.poolId}'),
-          initialValue: hop.poolId ?? '',
-          isExpanded: true,
-          itemHeight: null,
-          decoration: skyInputDecoration(context, label: ''),
-          items: <DropdownMenuItem<String>>[
-            const DropdownMenuItem<String>(
-              value: '',
-              enabled: false,
-              child: Text('（请选择前置池）'),
-            ),
-            // A stored hop whose pool was deleted stays visible
-            // as-is (never auto-reselected); save validation
-            // blocks until the user picks a real pool.
-            if (hop.poolId != null &&
-                hop.poolId!.isNotEmpty &&
-                _poolById(hop.poolId) == null)
-              DropdownMenuItem<String>(
-                value: hop.poolId,
-                enabled: false,
-                child: Text('失效池（已删除，请重新选择）',
-                    style: TextStyle(color: context.palette.danger)),
-              ),
-            for (final ExitPool pool in widget.pools)
-              DropdownMenuItem<String>(
-                value: pool.id,
-                enabled: _blockReason(pool, except: index) == null,
-                child: Text(
-                  _blockReason(pool, except: index) == null
-                      ? '${pool.name} · ${_selectorLabel(pool.selectorType)}'
-                          ' · ${widget.membersOf(pool).length} 个节点'
-                      : '${pool.name} · ${_selectorLabel(pool.selectorType)}'
-                          ' · ${_blockReason(pool, except: index)}',
-                  style: TextStyle(
-                    fontSize: AppType.body,
-                    color: _blockReason(pool, except: index) == null
-                        ? null
-                        : context.palette.textMuted,
-                  ),
-                ),
-              ),
-          ],
-          onChanged: (String? v) {
-            if (v != null && v.isNotEmpty) {
-              _replaceHop(index, ChainHop.pool(v));
-            }
-          },
+        Text(
+          context.pick('选池（单选）', 'Pick a pool (single choice)'),
+          style: AppText.of(context).caption(),
         ),
+        const SizedBox(height: AppSpacing.xs),
+        if (stalePool)
+          poolRow(
+            rowKey: 'chain-hop-pool-option-$index-stale',
+            name: '失效池（已删除，请重新选择）',
+            detail: '这一跳存的池已不存在，不会自动改选；从下面选一个真实的池。',
+            selected: true,
+            enabled: false,
+          ),
+        for (final ExitPool pool in widget.pools)
+          poolRow(
+            rowKey: 'chain-hop-pool-option-$index-${pool.id}',
+            name: pool.name,
+            detail: '当前选中：${_poolCurrentExitLabel(pool)}'
+                ' · 模式：${pool.isChain ? '代理链' : _selectorLabel(pool.selectorType)}'
+                ' · 成员 ${pool.isChain ? '${pool.chainNodeIds.length} 跳' : '${widget.membersOf(pool).length} 个节点'}'
+                '${_blockReason(pool, except: index) == null ? '' : ' · ${_blockReason(pool, except: index)}'}',
+            selected: hop.poolId == pool.id,
+            enabled: _blockReason(pool, except: index) == null,
+            onTap: () => _replaceHop(index, ChainHop.pool(pool.id)),
+          ),
         if (!hasUsable) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           Text(
@@ -685,10 +1048,7 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
               ),
             ),
           if (widget.hops.isEmpty)
-            Text(
-              '还没有跳：添加一跳，或关闭上面的开关。',
-              style: AppText.of(context).bodySmall(),
-            ),
+            Text('还没有跳：添加一跳，或关闭上面的开关。', style: AppText.of(context).bodySmall()),
         ],
       ],
     );

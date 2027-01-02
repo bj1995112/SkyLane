@@ -1,12 +1,13 @@
 // 链路追踪应用测试历史 + 指定节点定位统一设计：
 // - traceAppHistory persists (name + package, newest first,
 //   deduped, capped), engine record/remove, chips fill + delete.
-// - NodePickerList （规则编辑手动指定节点） opens with a
-//   当前指定 banner, the bounded list already scrolled to the
-//   designated row, and the shared ◎ 定位已选 button (clearing a
-//   search that hides the pick).
+// - NodePickerList （规则编辑手动指定节点） delegates to the
+//   unified NodeTemplate: 当前指定 banner header, and the
+//   template ◎ locate capsule scrolls the bounded list to the
+//   designated row.
 // - PoolExpansionPanel shows the same banner design （当前节点 +
-//   basis) with the one ◎ 定位当前 button.
+//   basis) as information only: no member list, no locate
+//   button; choosing nodes goes through 编辑出口池.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -122,7 +123,7 @@ void main() {
     });
   });
 
-  testWidgets('picker opens on the designated row with banner + ◎ button',
+  testWidgets('picker banner + template ◎ capsule locates designated row',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -143,24 +144,29 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 500));
-    // Auto-locate refinement runs over a few frames.
-    await tester.pump();
-    await tester.pump();
-    await tester.pump();
 
-    // Banner names the pick before any scrolling; one ◎ button.
+    // Banner names the pick before any scrolling; locating is
+    // the template ◎ capsule, not a banner button.
     expect(find.byKey(const ValueKey<String>('node-picker-current-banner')),
         findsOneWidget);
     expect(find.text('当前指定'), findsOneWidget);
-    expect(find.text('定位已选'), findsOneWidget);
-    expect(find.byIcon(Icons.my_location_outlined), findsWidgets);
-    // Banner + the located row both show the designated node.
-    expect(find.text('节点 35'), findsNWidgets(2));
+    expect(find.text('定位已选'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('node-template-locate')),
+        findsOneWidget);
+    // Banner shows the designated node; its row is deep in
+    // the list and not built yet.
+    expect(find.text('节点 35'), findsOneWidget);
     expect(find.textContaining('日本 · VLESS · 75 ms'), findsOneWidget);
 
-    // The selected row is inside the bounded list viewport on
-    // open (auto-located), and the list head is scrolled away.
+    // ◎ capsule scrolls only the bounded list to the row.
     final Rect listRect = tester.getRect(find.byType(ListView));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-locate')));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
     final Rect rowRect = tester.getRect(
       find.ancestor(
         of: find.text('节点 35').last,
@@ -171,13 +177,18 @@ void main() {
     expect(rowRect.bottom, lessThanOrEqualTo(listRect.bottom + 1));
     expect(find.text('节点 01'), findsNothing);
 
-    // A search hiding the pick + ◎ tap clears it and re-locates.
+    // A search hiding the pick: clear it via its × tag, then
+    // ◎ re-locates the designated row.
     await tester.enterText(find.byType(TextField).first, '节点 01');
     await tester.pump(const Duration(milliseconds: 300));
-    // Row + the search field's own text.
+    // Row + the search field's own text + the condition tag.
     expect(find.text('节点 01'), findsNWidgets(2));
     expect(find.text('节点 35'), findsOneWidget); // banner only
-    await tester.tap(find.byKey(const ValueKey<String>('node-picker-locate')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-tag-query')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-locate')));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     await tester.pump();
@@ -217,11 +228,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前指定'), findsOneWidget);
     expect(find.text('尚未指定节点'), findsOneWidget);
-    expect(find.text('定位已选'), findsOneWidget);
-    await tester.tap(find.text('定位已选'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('尚未指定节点，先在下方列表里选一个'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
+    // Short list: no locate capsule, no banner locate button.
+    expect(find.text('定位已选'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('node-template-locate')),
+        findsNothing);
   });
 
   testWidgets('banner survives 320px + 2x text with a long node name',
@@ -248,11 +258,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('当前指定'), findsOneWidget);
-    expect(find.text('定位已选'), findsOneWidget);
+    expect(find.text('定位已选'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('pool panel banner: current node + basis + one ◎ button',
+  testWidgets('pool panel banner: current node + basis, no list/locate',
       (WidgetTester tester) async {
     final AppController app = AppController();
     addTearDown(app.dispose);
@@ -301,11 +311,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(CurrentNodeBanner), findsOneWidget);
     expect(find.text('本池当前节点'), findsOneWidget);
-    // Banner + member row both name the current node.
-    expect(find.text('节点 02'), findsNWidgets(2));
+    // Only the banner names the current node; no member
+    // rows list the other nodes.
+    expect(find.text('节点 02'), findsOneWidget);
+    expect(find.text('节点 01'), findsNothing);
+    expect(find.text('节点 03'), findsNothing);
     expect(find.textContaining('手动固定 · VLESS'), findsOneWidget);
-    // Exactly one locate entry (the banner button).
-    expect(find.text('定位当前'), findsOneWidget);
+    expect(find.textContaining('成员 3 个 · 健康'), findsOneWidget);
+    expect(find.textContaining('选/换节点'), findsOneWidget);
+    // No locate entry in the expansion.
+    expect(find.text('定位当前'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

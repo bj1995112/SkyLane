@@ -14,7 +14,6 @@ import 'package:skylane/data/app_store.dart'
     show NodeLatency, NodeLatencySample;
 import 'package:skylane/data/node_view.dart' show exitNodeOf;
 import 'package:skylane/ui/mock_data.dart';
-import 'package:skylane/ui/widgets/exit_node_tile.dart';
 import 'package:skylane/ui/widgets/node_detail_sheet.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
 
@@ -472,19 +471,19 @@ void main() {
     await _expireSnackBar(tester);
   });
 
-  testWidgets('ExitNodeTile ⓘ does not select', (WidgetTester tester) async {
+  testWidgets('NodePickerRow 更多 does not select', (WidgetTester tester) async {
     final AppController controller = _controller();
     int taps = 0;
     int details = 0;
     await tester.pumpWidget(_app(
-      ExitNodeTile(
+      NodePickerRow(
         node: _exitOf(controller, 'sub-1'),
         selected: false,
         onTap: () => taps++,
         onDetailTap: () => details++,
       ),
     ));
-    await tester.tap(find.byKey(const ValueKey<String>('node-detail-sub-1')));
+    await tester.tap(find.byKey(const ValueKey<String>('node-menu-sub-1')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(details, 1);
     expect(taps, 0);

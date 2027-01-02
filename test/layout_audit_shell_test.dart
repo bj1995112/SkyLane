@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
@@ -139,25 +140,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('dashboard exit card: no duplicate mode edit, drag handle',
+  testWidgets('dashboard exit card: standard pool card, drag handle',
       (WidgetTester tester) async {
     setView(tester);
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
     app.setHomeExitCollapsed(false);
+    app.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        'n1': (ms: 60, error: null),
+      },
+      source: 'urltest',
+    );
+    // Seed the engine node last: controller writes sync engine
+    // nodes from the (empty) data layer in this harness. The
+    // standard pool card resolves its current node from the
+    // engine, so the flow line needs a real current node.
+    engine.setNodes(<ProxyNode>[
+      ProxyNode(
+        id: 'n1',
+        name: '节点一',
+        protocol: ProxyProtocol.vless,
+        server: 'n1.example.com',
+        port: 443,
+        uuid: '00000000-0000-4000-8000-000000000001',
+        region: 'HK',
+      ),
+    ]);
     await tester.pumpWidget(_wrap(_dashboard(app, engine)));
     await tester.pump(const Duration(milliseconds: 300));
-    // Home default exit is display + 换节点/测速 only: the
-    // pool-mode segment lives on the pool card （策略/代理）,
-    // not duplicated here; the caliber note states it.
-    final Finder note =
-        find.byKey(const ValueKey<String>('home-exit-mode-note'));
-    await tester.scrollUntilVisible(note, 200,
+    // Home default exit is the standard pool card itself
+    // (same as proxy/other routes): no home mode-note copy,
+    // one-line flow explanation in the expanded ops area.
+    expect(find.byKey(const ValueKey<String>('home-exit-mode-note')),
+        findsNothing);
+    final Finder flow = find.textContaining('走向：本机 → 当前选中节点 → 目标');
+    await tester.scrollUntilVisible(flow, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(note, findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('exit-mode-segment-auto')),
-        findsNothing);
+    expect(flow, findsWidgets);
 
     // Back to the top and enter card edit mode for the drag handle.
     await tester.drag(find.byType(ListView).first, const Offset(0, 2000));

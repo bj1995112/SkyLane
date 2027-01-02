@@ -120,6 +120,17 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
+
+
+/// Remove a member through 编辑出口池: uncheck it in the
+/// editor and save back to the rule draft.
+Future<void> _uncheckViaEditor(WidgetTester tester, String nodeId) async {
+  await _tapVisible(tester, find.text('编辑').last);
+  await _tapVisible(
+      tester, find.byKey(ValueKey<String>('node-template-check-$nodeId')));
+  await _tapVisible(tester, find.text('保存').last);
+}
+
 Future<void> _openRule(WidgetTester tester, String name) async {
   for (int i = 0; i < 10 && find.text('搜索规则').evaluate().isEmpty; i++) {
     await tester.drag(find.byType(ListView).first, const Offset(0, -600));
@@ -138,8 +149,8 @@ Future<void> _openRule(WidgetTester tester, String name) async {
 }
 
 Future<void> _openPanel(WidgetTester tester) async {
-  if (find.text('编辑出口池').evaluate().isNotEmpty) return;
-  final Finder label = find.text('选节点 / 改池模式');
+  if (find.text('编辑').evaluate().isNotEmpty) return;
+  final Finder label = find.text('改池模式 / 选节点');
   await _tapVisible(
     tester,
     find.descendant(
@@ -147,7 +158,7 @@ Future<void> _openPanel(WidgetTester tester) async {
       matching: find.byType(Switch),
     ),
   );
-  expect(find.text('编辑出口池'), findsWidgets);
+  expect(find.text('编辑'), findsWidgets);
 }
 
 Future<void> _saveRule(WidgetTester tester) async {
@@ -187,7 +198,9 @@ void main() {
     // Current bound exit is the shared pool, not 残留专属.
     expect(find.textContaining('共用池 · 2条规则在用'), findsOneWidget);
     await _openPanel(tester);
-    expect(find.text('JP 02'), findsWidgets);
+    expect(find.text('JP 02'), findsNothing);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
+        findsOneWidget);
     final Finder panelSwitch =
         find.byKey(const ValueKey<String>('pool-panel-policies-enabled'));
     await Scrollable.ensureVisible(tester.element(panelSwitch), alignment: 0.5);
@@ -230,7 +243,9 @@ void main() {
     final int poolCount = engine.profile.pools.length;
 
     await _openRule(tester, '规则A');
-    expect(find.text('JP 02'), findsWidgets);
+    expect(find.text('JP 02'), findsNothing);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
+        findsOneWidget);
     await _saveRule(tester);
 
     final FlowPolicy saved = _policy(engine, 'rule-a');
@@ -258,7 +273,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
 
     await _openRule(tester, '规则A');
-    await _tapVisible(tester, find.byTooltip('从本池排除').first);
+    await _uncheckViaEditor(tester, 'hk1');
     await tester.pump(const Duration(seconds: 5));
     // Draft only until save.
     expect(engine.profile.poolById('shared-pool')!.excludedNodeIds, isEmpty);
@@ -274,8 +289,10 @@ void main() {
     expect(holder.isDedicatedPool, isTrue);
     expect(holder.originRuleId, 'rule-a');
     expect(holder.originPoolId, 'shared-pool');
-    expect(holder.nodeIds, <String>['hk1', 'jp1', 'jp2']);
-    expect(holder.excludedNodeIds, <String>['hk1']);
+    // hk1 removed through the editor: not a member of the
+    // saved definition.
+    expect(holder.nodeIds.toSet(), <String>{'jp1', 'jp2'});
+    expect(holder.excludedNodeIds, isEmpty);
     expect(holder.selectorType, SelectorType.smart);
     expect(engine.profile.poolById('shared-pool')!.excludedNodeIds, isEmpty);
   });
@@ -293,7 +310,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
 
     await _openRule(tester, '规则A');
-    await _tapVisible(tester, find.byTooltip('从本池排除').first);
+    await _uncheckViaEditor(tester, 'hk1');
     await tester.pump(const Duration(seconds: 5));
     await _saveRule(tester);
 
@@ -302,8 +319,8 @@ void main() {
     expect(saved.poolId, 'own-a');
     expect(engine.profile.pools.length, poolCount);
     final ExitPool own = engine.profile.poolById('own-a')!;
-    expect(own.nodeIds, <String>['hk1', 'jp1', 'jp2']);
-    expect(own.excludedNodeIds, <String>['hk1']);
+    expect(own.nodeIds.toSet(), <String>{'jp1', 'jp2'});
+    expect(own.excludedNodeIds, isEmpty);
     expect(own.selectorType, SelectorType.smart);
     expect(own.customName, isTrue);
     expect(own.showOnHome, isFalse);
@@ -358,7 +375,7 @@ void main() {
     final int ruleCount = engine.profile.policies.length;
 
     await _tapVisible(tester, find.text('原专属').first);
-    await _tapVisible(tester, find.text('编辑出口池').last);
+    await _tapVisible(tester, find.text('编辑').last);
     await tester.enterText(
       find.byKey(const ValueKey<String>('pool-editor-name')),
       '新规则池',
@@ -418,7 +435,7 @@ void main() {
     final int ruleCount = engine.profile.policies.length;
 
     await _tapVisible(tester, find.text('原专属').first);
-    await _tapVisible(tester, find.text('编辑出口池').last);
+    await _tapVisible(tester, find.text('编辑').last);
     await _tapVisible(tester, find.text('保存').last);
     await tester.pump(const Duration(seconds: 5));
 
@@ -448,7 +465,7 @@ void main() {
     final int ruleCount = engine.profile.policies.length;
 
     await _tapVisible(tester, find.text('共用池').first);
-    await _tapVisible(tester, find.text('编辑出口池').last);
+    await _tapVisible(tester, find.text('编辑').last);
     await tester.enterText(
       find.byKey(const ValueKey<String>('pool-editor-name')),
       '共用新池',

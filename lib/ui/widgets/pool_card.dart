@@ -38,14 +38,256 @@ String poolModeBadgeLabel(BuildContext context, core.SelectorType type) =>
       },
     );
 
-/// One attribute badge on a card's fixed attribute row.
-/// Order: 兜底 → 处置 → 属性 → 模式. Always directly under
-/// the card name, folded or expanded.
+/// One attribute badge on a card's fixed attribute row,
+/// always directly under the card name, folded or expanded.
+/// Badges are judged and assembled only through the unified
+/// attribute entry points below ([PoolAttributes.of],
+/// [singleAttributeBadges], [policyAttributeBadges],
+/// [subscriptionAttributeBadges]) — no page assembles its
+/// own attribute row any more.
 class CardBadge {
   const CardBadge(this.label, this.color);
   final String label;
   final Color color;
 }
+
+/// The one attribute order on every card, whatever the card
+/// kind: 角色 （兜底 / 默认出口） → 处置 （代理 / 直连 / 拦截 /
+/// 代理拉取） → 归属 （专属 / 共用·N条 / 单一 / 含策略） → 模式
+/// （自动 / 智能 / 手动 / 故障转移 / 负载均衡 / 代理链 / 格式）
+/// → 状态 （未被使用 / 规则已关闭）.
+enum CardAttributeSlot { role, disposition, ownership, mode, status }
+
+/// One judged attribute fact before assembly. [fact] names
+/// the fact itself, so the same fact stated two ways （兜底
+/// vs 默认出口 for the one default-exit role) is still said
+/// once: assembly keeps the first badge per fact.
+class CardAttribute {
+  const CardAttribute(this.slot, this.label, this.color, {String? fact})
+      : fact = fact ?? label;
+  final CardAttributeSlot slot;
+  final String label;
+  final Color color;
+  final String fact;
+}
+
+/// The one assembly: sort judged attributes into the fixed
+/// [CardAttributeSlot] order (stable within a slot) and drop
+/// repeats — same fact or same label, first one wins, so a
+/// status is never stated twice on one card.
+List<CardBadge> assembleCardAttributeBadges(
+    Iterable<CardAttribute?> attributes) {
+  final List<(int, CardAttribute)> indexed = <(int, CardAttribute)>[
+    for (final (int i, CardAttribute? a) in attributes.indexed)
+      if (a != null) (i, a),
+  ]..sort(((int, CardAttribute) a, (int, CardAttribute) b) {
+      final int bySlot = a.$2.slot.index.compareTo(b.$2.slot.index);
+      return bySlot != 0 ? bySlot : a.$1.compareTo(b.$1);
+    });
+  final Set<String> seenFacts = <String>{};
+  final Set<String> seenLabels = <String>{};
+  return <CardBadge>[
+    for (final (_, CardAttribute a) in indexed)
+      if (seenFacts.add(a.fact) && seenLabels.add(a.label))
+        CardBadge(a.label, a.color),
+  ];
+}
+
+/// How the default-exit role is worded on this surface: the
+/// pool / policy cards say 兜底， the home default-exit card
+/// says 默认出口 (or 默认直连 under final-direct). Wording
+/// only — the role itself is judged once, in
+/// [PoolAttributes.of], never re-derived per page.
+enum PoolRoleWording { fallback, defaultExit }
+
+/// 归属 attribute for a stored pool: 专属 for one rule's own
+/// pool, 共用 · N条 for a shared pool (N = rules bound to
+/// it). The one ownership judgment for pool cards and rule
+/// cards alike.
+CardAttribute poolOwnershipAttribute(
+  BuildContext context,
+  core.ExitPool pool,
+  core.RoutingProfile? profile,
+) {
+  if (pool.isDedicatedPool) {
+    return CardAttribute(CardAttributeSlot.ownership,
+        context.pick('专属', 'Dedicated'), AppColors.accentViolet,
+        fact: 'ownership');
+  }
+  final int sharedCount = profile?.policiesUsingPool(pool.id).length ?? 0;
+  return CardAttribute(
+      CardAttributeSlot.ownership,
+      context.pick('共用 · $sharedCount条', 'Shared · $sharedCount'),
+      AppColors.neutral,
+      fact: 'ownership');
+}
+
+/// Every judged attribute of one stored pool, assembled in
+/// the fixed order: 角色 （兜底 / 默认出口·默认直连） → 归属
+/// （专属 / 共用·N条） → 模式 （自动… / 代理链） → 状态
+/// （未被使用）. A pool has no 处置 of its own — disposition
+/// lives on the rule. [modeLabel] / [modeColor] are the mode
+/// attribute's own label and colour, for the card fields
+/// that name the mode outside the badge row; [unused] is
+/// the status judgment, so callers strip the same fact from
+/// the timing line instead of judging it a second time.
+class PoolAttributes {
+  const PoolAttributes({
+    required this.badges,
+    required this.modeLabel,
+    required this.modeColor,
+    required this.unused,
+  });
+
+  factory PoolAttributes.of(
+    BuildContext context, {
+    required core.ExitPool pool,
+    core.RoutingProfile? profile,
+    PoolRoleWording roleWording = PoolRoleWording.fallback,
+  }) {
+    final bool isDefaultExit = profile?.isDefaultExitPool(pool.id) ?? false;
+    final bool unused = profile?.isUnusedPool(pool) ?? false;
+    final String modeLabel =
+        pool.isChain ? '代理链' : poolModeBadgeLabel(context, pool.selectorType);
+    final Color modeColor = pool.isChain
+        ? AppColors.accentViolet
+        : poolModeColor(context, pool.selectorType);
+    return PoolAttributes(
+      badges: assembleCardAttributeBadges(<CardAttribute?>[
+        if (roleWording == PoolRoleWording.defaultExit)
+          if (isDefaultExit)
+            CardAttribute(CardAttributeSlot.role,
+                context.pick('默认出口', 'Default exit'),
+                context.palette.warning,
+                fact: 'role')
+          else if (profile?.finalDirect ?? false)
+            CardAttribute(CardAttributeSlot.role,
+                context.pick('默认直连', 'Default direct'),
+                context.palette.success,
+                fact: 'role')
+          else
+            null
+        else if (isDefaultExit)
+          CardAttribute(CardAttributeSlot.role,
+              context.pick('兜底', 'Fallback'), context.palette.warning,
+              fact: 'role'),
+        poolOwnershipAttribute(context, pool, profile),
+        CardAttribute(CardAttributeSlot.mode, modeLabel, modeColor,
+            fact: 'mode'),
+        if (unused)
+          CardAttribute(CardAttributeSlot.status,
+              context.pick('未被使用', 'Unused'), context.palette.warning,
+              fact: 'status:unused'),
+      ]),
+      modeLabel: modeLabel,
+      modeColor: modeColor,
+      unused: unused,
+    );
+  }
+
+  final List<CardBadge> badges;
+  final String modeLabel;
+  final Color modeColor;
+  final bool unused;
+}
+
+/// Attribute badges for a rule's single pinned node （单一）:
+/// 归属 单一 → 模式 手动 → 状态 规则已关闭 (when the owning
+/// rule is off — stated once here, not in the summary).
+List<CardBadge> singleAttributeBadges(
+  BuildContext context, {
+  required bool policyEnabled,
+}) =>
+    assembleCardAttributeBadges(<CardAttribute?>[
+      const CardAttribute(
+          CardAttributeSlot.ownership, '单一', AppColors.catAmber,
+          fact: 'ownership'),
+      const CardAttribute(CardAttributeSlot.mode, '手动', AppColors.neutral,
+          fact: 'mode'),
+      if (!policyEnabled)
+        CardAttribute(CardAttributeSlot.status,
+            context.pick('规则已关闭', 'Rule off'), context.palette.warning,
+            fact: 'status:rule-off'),
+    ]);
+
+/// Disposition colour for a rule action （代理 / 直连 / 拦截 /
+/// DNS): the rule card's side bar and its 处置 badge share
+/// this one mapping.
+Color policyDispositionColor(core.FlowActionType type) => switch (type) {
+      core.FlowActionType.route => AppColors.catIndigo,
+      core.FlowActionType.direct => AppColors.catGreen,
+      core.FlowActionType.block || core.FlowActionType.reject =>
+        AppColors.catRed,
+      core.FlowActionType.dns => AppColors.catAmber,
+    };
+
+/// Attribute badges for one rule card: 角色 兜底 (a catch-all
+/// rule, or a rule bound to the default-exit pool) → 处置
+/// （代理 / 直连 / 拦截 / DNS) → 归属 （单一 for an effective
+/// single-node pin, else the bound pool's 专属 / 共用·N条）.
+/// Pool mode lives on the pool card, never repeated here.
+List<CardBadge> policyAttributeBadges(
+  BuildContext context, {
+  required core.FlowPolicy policy,
+  required core.RoutingProfile profile,
+  required bool catchAll,
+  required bool effectivePin,
+}) {
+  final core.ExitPool? exitPool =
+      policy.action.type == core.FlowActionType.route
+          ? profile.poolOrPreservedById(policy.poolId)
+          : null;
+  final bool isDefaultExit =
+      exitPool != null && profile.isDefaultExitPool(exitPool.id);
+  return assembleCardAttributeBadges(<CardAttribute?>[
+    if (catchAll || isDefaultExit)
+      CardAttribute(CardAttributeSlot.role, context.pick('兜底', 'Fallback'),
+          context.palette.warning,
+          fact: 'role'),
+    CardAttribute(
+      CardAttributeSlot.disposition,
+      switch (policy.action.type) {
+        core.FlowActionType.route => '代理',
+        core.FlowActionType.direct => '直连',
+        core.FlowActionType.block || core.FlowActionType.reject => '拦截',
+        core.FlowActionType.dns => 'DNS',
+      },
+      policyDispositionColor(policy.action.type),
+      fact: 'disposition',
+    ),
+    if (policy.action.type == core.FlowActionType.route)
+      if (effectivePin)
+        const CardAttribute(
+            CardAttributeSlot.ownership, '单一', AppColors.catAmber,
+            fact: 'ownership')
+      else if (exitPool != null)
+        poolOwnershipAttribute(context, exitPool, profile),
+  ]);
+}
+
+/// Attribute badges for one subscription card, in the same
+/// fixed order: 处置 代理拉取 (fetched through the proxy,
+/// only when on) → 归属 含策略 / 不含策略 (always stated,
+/// either way) → 模式位 格式 (the source format label).
+List<CardBadge> subscriptionAttributeBadges({
+  required bool containsStrategy,
+  required bool fetchViaProxy,
+  required String formatLabel,
+}) =>
+    assembleCardAttributeBadges(<CardAttribute?>[
+      if (fetchViaProxy)
+        const CardAttribute(
+            CardAttributeSlot.disposition, '代理拉取', AppColors.accent,
+            fact: 'disposition'),
+      CardAttribute(
+        CardAttributeSlot.ownership,
+        containsStrategy ? '含策略' : '不含策略',
+        containsStrategy ? AppColors.accentViolet : AppColors.neutral,
+        fact: 'ownership',
+      ),
+      CardAttribute(CardAttributeSlot.mode, formatLabel, AppColors.accentBlue,
+          fact: 'mode'),
+    ]);
 
 /// Fixed attribute row under a card name; wraps on narrow
 /// screens instead of squeezing the name.
@@ -183,24 +425,6 @@ class PoolCardAttributeBadges extends StatelessWidget {
   }
 }
 
-/// Whether [pool] is one rule's exclusive pool （专属池） rather
-/// than a template pool （预置 / 手动建的模板池）.
-bool poolIsRuleExclusivePool(core.ExitPool pool) =>
-    pool.generatedByRule || pool.originRuleId != null;
-
-/// Short scope label for a pool card: 规则专属池 for a rule's
-/// own cloned pool, 预置模板池 for a built-in template,
-/// 规则模板池 for a manually created one. The label is the
-/// template-vs-exclusive distinction wherever both kinds
-/// appear; a preset template that left the live list is a
-/// clone source only and does not show on home.
-String poolScopeLabel(BuildContext context, core.ExitPool pool) {
-  if (poolIsRuleExclusivePool(pool)) {
-    return context.pick('专属', 'Dedicated');
-  }
-  return context.pick('共用', 'Shared');
-}
-
 /// What editing this pool actually affects, stated on the
 /// pool card / editor so the template-vs-exclusive split is
 /// never a guess: a template pool only feeds the fallback
@@ -208,7 +432,7 @@ String poolScopeLabel(BuildContext context, core.ExitPool pool) {
 /// it keep their own exclusive pool untouched; an exclusive
 /// pool affects only its owning rule.
 String poolScopeNote(BuildContext context, core.ExitPool pool) {
-  if (poolIsRuleExclusivePool(pool)) {
+  if (pool.isDedicatedPool) {
     return context.pick(
         '专属出口：只影响对应规则。', 'Dedicated exit: affects only its rule.');
   }
@@ -424,13 +648,13 @@ class PoolCardFields {
     required this.regionCode,
     required this.latencyText,
     required this.latencyColor,
-    this.extraBadge,
     this.badges = const <CardBadge>[],
   });
 
-  /// Fields for one stored pool. Attribute facts derive
-  /// here from [profile] — 兜底 / 共用·N条 badges, 专属
-  /// origin rule — never assembled per page.
+  /// Fields for one stored pool. Attribute badges come from
+  /// the one judgment entry ([PoolAttributes.of]) — the home
+  /// default-exit card passes [PoolRoleWording.defaultExit]
+  /// to reword only the role badge, never re-judging it.
   /// [currentDetailParts] carries only current-node facts.
   /// [currentName] is the bare current node (or
   /// 直连 / 拦截 / 无） and gains the 本池当前 scope prefix
@@ -451,26 +675,25 @@ class PoolCardFields {
     required String regionCode,
     required String latencyText,
     required Color latencyColor,
+    PoolRoleWording roleWording = PoolRoleWording.fallback,
   }) {
-    final bool fallback = profile?.isDefaultExitPool(pool.id) ?? false;
-    final int sharedCount = profile?.policiesUsingPool(pool.id).length ?? 0;
+    final PoolAttributes attributes = PoolAttributes.of(
+      context,
+      pool: pool,
+      profile: profile,
+      roleWording: roleWording,
+    );
     final String? originName = pool.originRuleId == null
         ? null
         : profile?.policies
             .where((core.FlowPolicy p) => p.id == pool.originRuleId)
             .firstOrNull
             ?.name;
-    final String modeLabel =
-        pool.isChain ? '代理链' : poolModeBadgeLabel(context, pool.selectorType);
-    final Color modeColor = pool.isChain
-        ? AppColors.accentViolet
-        : poolModeColor(context, pool.selectorType);
-    final bool unused = profile?.isUnusedPool(pool) ?? false;
     // 状态只说一次：未被使用已在属性行徽标里，测速字段只留
     // 后果（不测速），不再把「未被使用 · 不测速」整句重复一遍
     // （调用方传整句也在这里归一，首页/策略/代理同一口径）。
     String shownTiming = timingLine.trim();
-    if (unused) {
+    if (attributes.unused) {
       for (final String prefix in const <String>['未被使用 · ', 'Unused · ']) {
         if (shownTiming.startsWith(prefix)) {
           shownTiming = shownTiming.substring(prefix.length);
@@ -485,23 +708,9 @@ class PoolCardFields {
       name: pool.name.trim().isEmpty
           ? context.pick('出口池', 'Exit pool')
           : pool.name,
-      modeLabel: modeLabel,
-      modeColor: modeColor,
-      extraBadge: poolScopeLabel(context, pool),
-      badges: <CardBadge>[
-        if (fallback)
-          CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
-        if (unused)
-          CardBadge(context.pick('未被使用', 'Unused'), context.palette.warning),
-        if (pool.isDedicatedPool)
-          CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet)
-        else
-          CardBadge(
-            context.pick('共用 · $sharedCount条', 'Shared · $sharedCount'),
-            AppColors.neutral,
-          ),
-        CardBadge(modeLabel, modeColor),
-      ],
+      modeLabel: attributes.modeLabel,
+      modeColor: attributes.modeColor,
+      badges: attributes.badges,
       currentLabel: chainLabel ? currentName : '本池当前 $currentName',
       // 成员 field says members only. Origin / basis /
       // guidance are detail, not summary: packing them into
@@ -550,15 +759,7 @@ class PoolCardFields {
           : nodeName,
       modeLabel: '手动',
       modeColor: AppColors.neutral,
-      extraBadge: '单一',
-      badges: <CardBadge>[
-        const CardBadge('单一', AppColors.catAmber),
-        const CardBadge('手动', AppColors.neutral),
-        // 规则已关闭 is an attribute: badge row, stated
-        // once — not packed into the 当前 summary field.
-        if (!policyEnabled)
-          CardBadge(context.pick('规则已关闭', 'Rule off'), context.palette.warning),
-      ],
+      badges: singleAttributeBadges(context, policyEnabled: policyEnabled),
       currentLabel: '规则「$policyName」固定',
       // Summary 成员 says the count only (1节点; 单一 is
       // already the badge); 不建池 is expanded detail.
@@ -573,7 +774,6 @@ class PoolCardFields {
   final String name;
   final String modeLabel;
   final Color modeColor;
-  final String? extraBadge;
   final List<CardBadge> badges;
   final String currentLabel;
 
@@ -659,10 +859,12 @@ List<ProxySummaryField> poolSummaryFields(
 /// One bottom-bar action beside the primary action （编辑 /
 /// 设为默认出口 / 换节点…): same height as the primary
 /// button, outlined so the primary stays the one filled
-/// action. The template allocates these right-to-left from
-/// the bottom-right corner （更多最右下，其次移出、主操作，
-/// 再附加操作）, folded and expanded alike — never a second
-/// left-aligned capsule row inside the expanded content.
+/// action. Folded, the template allocates these
+/// right-to-left from the bottom-right corner （更多最右下，
+/// 其次移出、主操作，再附加操作）; expanded, they move up
+/// into the 操作 section (see [poolExpandedOpsThenContent])
+/// so 编辑 / 测速 stay first-screen in the expansion —
+/// moved, never duplicated.
 class PoolBottomAction extends StatelessWidget {
   const PoolBottomAction({
     super.key,
@@ -690,12 +892,73 @@ class PoolBottomAction extends StatelessWidget {
   }
 }
 
+/// Expanded pool-card body order （定版：信息→操作→内容，
+/// 内容只留信息不列成员；折叠不变）: the 操作 section —
+/// primary / extra bottom actions （测速 / 编辑 /
+/// 设为默认出口…) plus the caller's [actions] （重命名 /
+/// 改共用 / 改专属…) — renders above the 内容 section (the
+/// information panel), so every operation is first-screen.
+/// Callers append this under their 信息 widget and pass
+/// empty 内容 / 操作 slots plus no bottom primary/extra
+/// actions while expanded; folded, the bottom bar keeps them
+/// exactly as before. Section titles/keys stay the standard
+/// ones (`$keyPrefix-操作` / `$keyPrefix-内容`), so the one
+/// template reads identically on 代理 / 策略 / 首页.
+///
+/// Integration point: if the standard card ever grows a
+/// native section-order option, this composition collapses
+/// into passing the three sections in this order directly.
+Widget poolExpandedOpsThenContent(
+  BuildContext context, {
+  required String keyPrefix,
+  required ProxyCardPrimaryAction? primaryAction,
+  required List<Widget> extraActions,
+  required Widget actions,
+  required Widget content,
+}) {
+  final bool hasBar = primaryAction != null || extraActions.isNotEmpty;
+  final bool hasActions = actions is! SizedBox;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      if (hasBar || hasActions) ...<Widget>[
+        const SizedBox(height: ProxyCardStandard.sectionGap),
+        ProxyCardSection(
+          section: 2,
+          keyPrefix: keyPrefix,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (hasBar)
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: <Widget>[
+                    if (primaryAction != null)
+                      proxyPrimaryActionButton(context, primaryAction),
+                    ...extraActions,
+                  ],
+                ),
+              if (hasBar && hasActions) const SizedBox(height: AppSpacing.md),
+              if (hasActions) actions,
+            ],
+          ),
+        ),
+      ],
+      const SizedBox(height: ProxyCardStandard.sectionGap),
+      ProxyCardSection(section: 1, keyPrefix: keyPrefix, child: content),
+    ],
+  );
+}
+
 /// The one pool / single card on every surface （首页其他路线 /
 /// 策略出口池 / 代理出口）: [ProxyStandardCard] fed from the
 /// unified [PoolCardFields] — pool name as title, 调色板 +
 /// 展开文字 on the title row, attribute badges under the
 /// title, 当前 / 成员节点数 / 测速一头 summary (one fact per field), expanded
-/// 信息 / 内容 / 操作 sections, then the bottom action bar
+/// 信息 / 操作 / 内容 sections, then the bottom action bar
 /// allocated right-to-left with 「更多」 at the bottom-right.
 /// Same slot id as the proxy page (`proxy.pool.<id>` /
 /// `proxy.single.<id>`), so one pool has one appearance and
@@ -718,7 +981,6 @@ class PoolStandardCard extends StatelessWidget {
     this.removeAction,
     this.mainSwitch,
     this.switches = const <Widget>[],
-    this.badgesOverride,
     this.sectionKeyPrefix,
     this.summaryFieldKeyPrefix,
   });
@@ -753,16 +1015,18 @@ class PoolStandardCard extends StatelessWidget {
   final Widget? mainSwitch;
   final List<Widget> switches;
 
-  /// Attribute badges when the host states the pool's role
-  /// differently （首页默认出口把「兜底」说成「默认出口」);
-  /// null keeps [PoolCardFields.badges].
-  final List<CardBadge>? badgesOverride;
   final String? sectionKeyPrefix;
   final String? summaryFieldKeyPrefix;
 
   @override
   Widget build(BuildContext context) {
-    final List<CardBadge> badges = badgesOverride ?? fields.badges;
+    final List<CardBadge> badges = fields.badges;
+    final String sectionPrefix = sectionKeyPrefix ?? 'pool-card-section-$id';
+    final Widget info = PoolCardAttributeBadges(
+      fields: fields,
+      showTiming: false,
+      showLatency: kind == ProxyCardKind.pool,
+    );
     return ProxyStandardCard(
       kind: kind,
       slotId: ProxyCardStandard.slotId(kind, id),
@@ -771,7 +1035,7 @@ class PoolStandardCard extends StatelessWidget {
       leading: poolCardLeading(fields),
       expanded: expanded,
       onToggle: onToggle,
-      sectionKeyPrefix: sectionKeyPrefix ?? 'pool-card-section-$id',
+      sectionKeyPrefix: sectionPrefix,
       summaryFieldKeyPrefix: summaryFieldKeyPrefix ?? 'pool-card-summary-$id',
       attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
       summaryFields: poolSummaryFields(
@@ -779,276 +1043,36 @@ class PoolStandardCard extends StatelessWidget {
         fields,
         isPool: kind == ProxyCardKind.pool,
       ),
-      primaryAction: primaryAction,
-      extraActions: extraActions,
+      // 折叠不变：测速/编辑在底部条。展开：同一批操作上移
+      // 操作段（信息→操作→内容），底部条只留移出/更多/开关层。
+      primaryAction: expanded ? null : primaryAction,
+      extraActions: expanded ? const <Widget>[] : extraActions,
       removeAction: removeAction,
       headerExtra: moreAction,
       mainSwitch: mainSwitch,
       switches: switches,
       // 属性在标题下属性行，摘要说当前/成员节点数/测速一头
       // 且展开保留，信息段补健康/排除/下次/当前延迟/详情，
-      // 状态只说一次。
-      info: PoolCardAttributeBadges(
-        fields: fields,
-        showTiming: false,
-        showLatency: kind == ProxyCardKind.pool,
-      ),
-      content: content,
-      actions: actions,
-    );
-  }
-}
-
-/// Legacy pool head, kept only for isolated tests / previews:
-/// every surface now renders [PoolStandardCard] (the proxy
-/// standard template), so the head carries 调色板 + 展开文字
-/// and the same summary fields everywhere.
-@Deprecated('改用 PoolStandardCard（代理标准模板）')
-class PoolCardHeader extends StatelessWidget {
-  const PoolCardHeader({
-    super.key,
-    required this.name,
-    required this.modeLabel,
-    required this.modeColor,
-    required this.currentLabel,
-    required this.latencyText,
-    required this.latencyColor,
-    this.regionCode = '',
-    this.metaLine,
-    this.detailLine,
-    this.timingLine,
-    this.extraBadge,
-    this.badges = const <CardBadge>[],
-    this.expanded,
-    this.compact = false,
-    this.onTap,
-    this.onLongPress,
-    this.style,
-    this.trailing,
-    this.showChevron = true,
-    this.showTitle = true,
-  });
-
-  /// Header from the unified [PoolCardFields] set — the one
-  /// construction path for 首页 / 代理出口 cards, so fields,
-  /// order and sizing cannot diverge per page. [trailing] is
-  /// the card-style edit entry: the exit (management) page
-  /// passes it, the home cards pass nothing and show no edit
-  /// entry at all.
-  factory PoolCardHeader.fromFields({
-    Key? key,
-    required PoolCardFields fields,
-    bool? expanded,
-    bool compact = false,
-    VoidCallback? onTap,
-    VoidCallback? onLongPress,
-    ResolvedCardStyle? style,
-    Widget? trailing,
-    bool showChevron = true,
-    bool showTitle = true,
-  }) {
-    return PoolCardHeader(
-      key: key,
-      name: fields.name,
-      modeLabel: fields.modeLabel,
-      modeColor: fields.modeColor,
-      extraBadge: fields.extraBadge,
-      badges: fields.badges,
-      currentLabel: fields.currentLabel,
-      metaLine: fields.metaLine,
-      detailLine: fields.detailLine,
-      timingLine: fields.timingLine,
-      regionCode: fields.regionCode,
-      latencyText: fields.latencyText,
-      latencyColor: fields.latencyColor,
-      expanded: expanded,
-      compact: compact,
-      onTap: onTap,
-      onLongPress: onLongPress,
-      style: style,
-      trailing: trailing,
-      showChevron: showChevron,
-      showTitle: showTitle,
-    );
-  }
-
-  final String name;
-  final String modeLabel;
-  final Color modeColor;
-
-  /// Current node (or 直连 / 拦截 / 暂无成员） label, shown on
-  /// up to two lines under the pool name.
-  final String currentLabel;
-  final String latencyText;
-  final Color latencyColor;
-
-  /// Current node's region (flag), never the pool's own region
-  /// posing as the exit region. Empty shows a route icon.
-  final String regionCode;
-
-  /// e.g. `45节点 · 健康40` / `被 2 条策略引用`.
-  final String? metaLine;
-
-  /// Origin / basis / guidance caption under the meta row
-  /// (see [PoolCardFields.detailLine]); never packed into
-  /// the 成员 summary field.
-  final String? detailLine;
-
-  /// e.g. `02:18 已测 · 下次 02:33` / `手动固定 · 故障才换`.
-  final String? timingLine;
-  final String? extraBadge;
-  final List<CardBadge> badges;
-
-  /// Null hides the expand chevron (home compact rows show ›).
-  final bool? expanded;
-  final bool compact;
-  final VoidCallback? onTap;
-  final VoidCallback? onLongPress;
-
-  /// Resolved card style governing the information layout:
-  /// meta line = 状态 field, timing line = 更新时间 field,
-  /// current node = 走向， inline 当前延迟 = 延迟. Null keeps
-  /// the legacy single detail line (isolated tests).
-  final ResolvedCardStyle? style;
-
-  /// Extra control at the title row's right (单卡样式入口）.
-  final Widget? trailing;
-
-  /// False hides the chevron entirely (a card with nowhere
-  /// to go, e.g. the home default exit with no members);
-  /// [expanded] null otherwise shows › (tap opens a picker).
-  final bool showChevron;
-
-  /// False omits the name row: the proxy standard card's head
-  /// already titles the card, and its expanded 信息 section
-  /// reuses this field set (badges / current / meta / timing
-  /// / latency) without repeating the name. Every other
-  /// surface keeps the title (default).
-  final bool showTitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final String displayName =
-        name.trim().isEmpty ? context.pick('出口池', 'Exit pool') : name;
-    // Same fields as the proxy pool card, same order:
-    // 类型/模式 badges, 当前 line, then 成员 · 测速 ·
-    // 当前延迟 on one full-width line — no right-hand
-    // latency column squeezing the name/summary.
-    final bool showLatency =
-        (style == null || style!.fields.contains(CardInfoField.latency)) &&
-            latencyText.trim().isNotEmpty &&
-            latencyText.trim() != '无' &&
-            latencyText.trim() != '—';
-    final String metaTimingLine = <String>[
-      if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
-      if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
-      if (showLatency) '当前延迟 ${latencyText.trim()}',
-    ].join(' · ');
-    final List<CardBadge> shownBadges = badges.isNotEmpty
-        ? badges
-        : <CardBadge>[
-            if (extraBadge != null) CardBadge(extraBadge!, AppColors.neutral),
-            CardBadge(modeLabel, modeColor),
-          ];
-    final TextStyle nameStyle = AppText.of(context).sectionTitle().copyWith(
-          fontSize: compact ? AppType.bodyCompact : AppType.subtitle,
-          fontWeight: FontWeight.w700,
-        );
-    final Widget body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            if (regionCode.isNotEmpty)
-              RegionBadge(code: regionCode, size: AppSpacing.iconTile)
-            else
-              Container(
-                width: AppSpacing.iconTile,
-                height: AppSpacing.iconTile,
-                decoration: BoxDecoration(
-                  color: modeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
+      // 状态只说一次。展开时信息段后接操作→内容（成员最后）。
+      info: expanded
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                info,
+                poolExpandedOpsThenContent(
+                  context,
+                  keyPrefix: sectionPrefix,
+                  primaryAction: primaryAction,
+                  extraActions: extraActions,
+                  actions: actions,
+                  content: content,
                 ),
-                child: Icon(Icons.route_outlined, size: 18, color: modeColor),
-              ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  if (showTitle) ...<Widget>[
-                    Text(displayName,
-                        softWrap: true,
-                        overflow: TextOverflow.visible,
-                        style: nameStyle),
-                    const SizedBox(height: AppSpacing.xs),
-                  ],
-                  AttributeBadgeRow(badges: shownBadges),
-                  if (style == null ||
-                      style!.fields.contains(CardInfoField.route)) ...<Widget>[
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      _currentLabelForDisplay(currentLabel, regionCode),
-                      softWrap: true,
-                      overflow: TextOverflow.visible,
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (showChevron) ...<Widget>[
-              const SizedBox(width: AppSpacing.sm),
-              Icon(
-                  expanded == null
-                      ? Icons.chevron_right
-                      : expanded!
-                          ? Icons.expand_less
-                          : Icons.expand_more,
-                  size: 18,
-                  color: context.palette.textMuted),
-            ],
-            if (trailing != null) trailing!,
-          ],
-        ),
-        if (metaTimingLine.isNotEmpty) ...<Widget>[
-          const SizedBox(height: AppSpacing.s6),
-          if (style == null)
-            Text(metaTimingLine, style: AppText.of(context).caption())
-          else
-            CardInfoView(style: style!, items: <CardInfoItem>[
-              if (metaLine != null && metaLine!.isNotEmpty)
-                CardInfoItem(
-                    field: CardInfoField.status,
-                    label: context.pick('成员', 'Members'),
-                    value: metaLine!),
-              if (timingLine != null && timingLine!.isNotEmpty)
-                CardInfoItem(
-                    field: CardInfoField.updatedAt,
-                    label: context.pick('测速', 'Probed'),
-                    value: timingLine!),
-              if (showLatency)
-                CardInfoItem(
-                    field: CardInfoField.latency,
-                    label: context.pick('当前延迟', 'Latency'),
-                    value: latencyText.trim()),
-            ]),
-        ],
-        if (detailLine != null && detailLine!.isNotEmpty) ...<Widget>[
-          const SizedBox(height: AppSpacing.xs),
-          Text(detailLine!, style: AppText.of(context).caption()),
-        ],
-      ],
+              ],
+            )
+          : info,
+      content: expanded ? const SizedBox.shrink() : content,
+      actions: expanded ? const SizedBox.shrink() : actions,
     );
-    final Widget sized = ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 64), child: body);
-    if (onTap == null && onLongPress == null) return sized;
-    return InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: sized);
   }
 }

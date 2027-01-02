@@ -3758,24 +3758,45 @@ class _PolicyMapper {
       final int? replaceAt = replaceIndexFor(pool.name, replacedIndexes);
       if (replaceAt != null && replacedIndexes.add(replaceAt)) {
         final ExitPool old = profile.pools[replaceAt];
+        // The local membership definition wins over the
+        // provider's on update. Turning 「自动加入新节点」
+        // off saves the checked set with every condition
+        // cleared and includeAll false; re-importing the
+        // provider's include-all group must not revive the
+        // dynamic membership the user switched off — neither
+        // through includeAll itself nor through the incoming
+        // snapshot nodeIds (every current node), which would
+        // resurrect the full set as explicit picks. The same
+        // snapshot must not bypass conditions the user kept
+        // with the switch on, so whenever either side is
+        // dynamic the stored nodeIds stay; only a plain
+        // explicit-list group refreshing a manual pool takes
+        // the provider's member list. Chain hops always
+        // follow the provider, nodeIds mirroring them.
+        final bool keepLocalNodeIds = pool.chainNodeIds.isEmpty &&
+            (old.hasDynamicMembership || pool.includeAll);
         profile.pools[replaceAt] = ExitPool(
           // Keep the existing pool id (and display name, which
           // may carry a clash suffix) so policies bound to it
           // keep working across the update.
           id: old.id,
           name: old.name,
-          nodeIds: List<String>.of(pool.nodeIds),
+          nodeIds:
+              List<String>.of(keepLocalNodeIds ? old.nodeIds : pool.nodeIds),
           regionFilter: List<String>.of(old.regionFilter),
           excludedNodeIds: List<String>.of(old.excludedNodeIds),
           chainNodeIds: List<String>.of(pool.chainNodeIds),
           // Local dynamic conditions are user edits on this
-          // pool; an update must not wipe them.
+          // pool; an update must not wipe them. includeAll is
+          // one of those conditions (the switch's 全部 form),
+          // so it too comes from the stored pool, never from
+          // the incoming group.
           sourceSubscriptionIds: List<String>.of(old.sourceSubscriptionIds),
           protocolFilter: List<String>.of(old.protocolFilter),
           nameKeywords: List<String>.of(old.nameKeywords),
           nameExcludeKeywords: List<String>.of(old.nameExcludeKeywords),
           excludeMultiplierAbove: old.excludeMultiplierAbove,
-          includeAll: pool.includeAll,
+          includeAll: old.includeAll,
           includeDirect: pool.includeDirect,
           includeReject: pool.includeReject,
           selectorType: pool.selectorType,

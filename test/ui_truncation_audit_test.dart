@@ -11,7 +11,7 @@ import 'package:skylane/platform/installed_apps.dart';
 import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/widgets/app_picker_sheet.dart';
-import 'package:skylane/ui/widgets/exit_node_tile.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
 import 'package:skylane/ui/widgets/log_center.dart';
 
 Widget _probe(Widget child) {
@@ -28,7 +28,7 @@ Widget _probe(Widget child) {
 }
 
 void main() {
-  testWidgets('exit node latency/source grow instead of shrinking at 2x',
+  testWidgets('node picker row latency/source grow instead of shrinking at 2x',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(320, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -41,6 +41,7 @@ void main() {
       city: 'Fake City',
       protocol: 'Hysteria2',
       latencyMs: 12345,
+      latencyLabel: '12345 ms',
       jitterMs: 4,
       lossPercent: 0.5,
       score: 100,
@@ -52,18 +53,19 @@ void main() {
       sourceName: 'A Very Long Fake Subscription Source Name',
     );
     await tester.pumpWidget(_probe(
-      const Padding(
-        padding: EdgeInsets.all(16),
-        child: ExitNodeTile(node: node, selected: true),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: NodePickerRow(node: node, selected: true, onTap: () {}),
       ),
     ));
     expect(tester.takeException(), isNull);
-    // Five digits at 15px mono / 2x are far wider than the old
-    // fixed 58px FittedBox column that shrank them back down.
-    expect(tester.getSize(find.text('12345')).width, greaterThan(58));
-    // Node fields only （协议/延迟/来源/当前）: no score badge.
+    // Five digits at 2x render wider than the old fixed 58px
+    // FittedBox column that shrank them back down.
+    expect(tester.getSize(find.text('12345 ms')).width, greaterThan(58));
+    // Node fields only （协议/延迟/来源）: no score badge, and
+    // selected is the check badge, not a 当前 summary field.
     expect(find.text('评分'), findsNothing);
-    expect(find.text('当前'), findsOneWidget);
+    expect(find.text('当前'), findsNothing);
     // Source line is uncapped (wraps in full).
     final Text subtitle = tester
         .widget<Text>(find.textContaining('A Very Long Fake Subscription'));

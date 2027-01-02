@@ -6,8 +6,9 @@
 //   徽标 / 跳序芯片），不再每张写当前，右下不再有空圈
 //   撑高（手动单选内联摘要行、特殊行无空单选圈）。
 // - 移出进卡内底部条，紧贴更多左边（NodePickerRow 的
-//   removeAction 槽位；池成员排除钮的接线在
-//   pool_expansion_panel，本文件只验槽位本身）。
+//   removeAction 槽位，本文件只验槽位本身）。
+// - 单一卡展开只留信息，换节点走操作段入口开统一模板
+//   单选 sheet，不在卡内列节点。
 // - 订阅卡展开隐藏重复摘要（节点/更新移信息段），操作段
 //   测速并入底部条右往左排；摘要硬封四字段。
 import 'package:flutter/material.dart';
@@ -52,7 +53,7 @@ ExitNode _exit(String id, String name) => ExitNode(
       latencyLabel: '60 ms',
     );
 
-Future<void> _pumpPage(
+Future<EngineController> _pumpPage(
   WidgetTester tester, {
   required bool withData,
   bool withSingle = false,
@@ -115,6 +116,7 @@ Future<void> _pumpPage(
     ),
   ));
   await tester.pump(const Duration(milliseconds: 300));
+  return engine;
 }
 
 void main() {
@@ -253,17 +255,13 @@ void main() {
               selected: false,
               onTap: () {},
             ),
-            // 池编辑成员：勾选框表示选中，不再叠勾选徽标/当前；
-            // 手动单选空圈内联摘要行，不撑底部一排。
+            // 池编辑成员：typed 成员勾选框表示选中，不再叠勾选
+            // 徽标/当前；没有通用控件后门、没有手动单选空圈。
             NodePickerRow(
               node: _exit('n3', '香港 03'),
               selected: true,
-              leadingControl: Checkbox(value: true, onChanged: (_) {}),
-              trailingControl: IconButton(
-                tooltip: '设为手动节点',
-                icon: const Icon(Icons.radio_button_unchecked, size: 20),
-                onPressed: () => manualPicked = true,
-              ),
+              memberChecked: true,
+              onMemberCheckedChanged: (bool v) => manualPicked = !v,
               onTap: () {},
             ),
           ],
@@ -283,8 +281,10 @@ void main() {
     // 没有底部操作条被空圈撑起来（三张卡都没有底部条）。
     expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
         findsNothing);
-    // 手动单选仍真能点。
-    await tester.tap(find.byTooltip('设为手动节点'));
+    expect(find.byIcon(Icons.radio_button_unchecked), findsNothing);
+    // 成员勾选框仍真能点，回调拿到新状态。
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-member-check-n3')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(manualPicked, isTrue);
   });
@@ -365,8 +365,10 @@ void main() {
     expect(removed, isTrue);
   });
 
-  testWidgets('单一卡：测速文案写清测全部，展开隐藏摘要移信息段', (WidgetTester tester) async {
-    await _pumpPage(tester, withData: true, withSingle: true);
+  testWidgets('单一卡：测速文案写清测全部，展开只留信息，换节点走入口',
+      (WidgetTester tester) async {
+    final EngineController engine =
+        await _pumpPage(tester, withData: true, withSingle: true);
     await tester.tap(find.text('出口 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
     final Finder singleChip =
@@ -395,6 +397,25 @@ void main() {
     expect(summaryCount('proxy-summary-single-pol1'), 0);
     expect(summaryCount('proxy-section-single-pol1-summary'), folded);
     expect(find.text('测速全部节点'), findsOneWidget);
+    // 展开只留信息：当前节点/走向/入口说明，无节点列表。
+    expect(find.textContaining('当前节点 香港 01'), findsOneWidget);
+    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
+    expect(find.text('香港 02'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    // 换节点走操作段入口：开统一模板单选 sheet 点选切换。
+    await tester.ensureVisible(find.text('换节点'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('换节点'));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('香港 02'), findsWidgets);
+    await tester.ensureVisible(find.text('香港 02').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('香港 02').last);
+    await tester.pump(const Duration(milliseconds: 600));
+    final FlowPolicy policy =
+        engine.profile.policies.firstWhere((p) => p.id == 'pol1');
+    expect(policy.directNodeId, 'n2');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('节点行：收藏芯片与星标去重、多池当前芯片封顶、地区进展开', (WidgetTester tester) async {
@@ -408,7 +429,6 @@ void main() {
           onFavoriteTap: () {},
           otherPoolNames: const <String>['池A', '池B', '池C', '池D'],
           detourName: '上游 01',
-          extraDetail: '中国香港 · 测试订阅',
           onTap: () {},
         ),
       ),

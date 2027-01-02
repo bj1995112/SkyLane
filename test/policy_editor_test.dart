@@ -77,7 +77,7 @@ Future<EngineController> _pumpStrategy(
 }
 
 void main() {
-  testWidgets('manual selector shows pool nodes and saves the pick',
+  testWidgets('manual selector: panel info only, pick via editor saves',
       (WidgetTester tester) async {
     final EngineController engine = await _pumpStrategy(
       tester,
@@ -95,20 +95,21 @@ void main() {
     expect(find.textContaining('自动：定期测速'), findsNothing);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('选节点 / 改池模式'));
+    await tester.ensureVisible(find.text('改池模式 / 选节点'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('选节点 / 改池模式'), matching: find.byType(Row)),
+            of: find.text('改池模式 / 选节点'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
-    // The corresponding pool's standard panel, complete and
-    // unchanged: mode segments, edit capsule, enable-policy
-    // switch and the current-node banner (effective first
-    // member HK 01) with the shared ◎ 定位当前 button.
+    // The corresponding pool's standard panel: mode
+    // segments, edit capsule, enable-policy switch and the
+    // current-node banner (effective first member HK 01).
+    // Information + operations only — no member list, no
+    // locate; picking goes through 编辑出口池.
     expect(find.byType(PoolExpansionPanel), findsOneWidget);
-    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(PoolExpansionPanel),
@@ -123,13 +124,34 @@ void main() {
     // switch itself lives in settings / pool panel.
     expect(find.textContaining('全局手动故障切换：'), findsNothing);
     expect(find.text('本池当前节点'), findsOneWidget);
-    expect(find.text('定位当前'), findsOneWidget);
-    expect(find.text('HK 01'), findsWidgets); // banner (+ row below fold)
+    expect(find.text('定位当前'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    // No designated node yet and no member rows: neither
+    // node name appears in the panel.
+    expect(find.text('HK 01'), findsNothing);
+    expect(find.text('JP 01'), findsNothing);
+    expect(find.textContaining('成员 2 个'), findsOneWidget);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('JP 01'));
+    // Pick JP 01 through 编辑出口池 (NodeTemplate edit):
+    // manual mode, tap the checked JP 01 row to make it the
+    // current selection, save the editor.
+    await tester.ensureVisible(find.text('编辑'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('JP 01'));
+    await tester.tap(find.text('编辑'));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.ensureVisible(find.text('手动').last);
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('手动').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('JP 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('JP 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('当前选中：JP 01'), findsOneWidget);
+    await tester.tap(find.text('保存').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前选中：JP 01'), findsNothing);
     await tester.ensureVisible(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('保存'));
@@ -179,11 +201,11 @@ void main() {
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('选节点 / 改池模式'));
+    await tester.ensureVisible(find.text('改池模式 / 选节点'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('选节点 / 改池模式'), matching: find.byType(Row)),
+            of: find.text('改池模式 / 选节点'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('池内暂无节点'), findsOneWidget);
@@ -239,14 +261,15 @@ void main() {
     // carries one now, folded and expanded).
     final Finder edit = find.descendant(
       of: find.byKey(const ValueKey<String>('strategy-pool-pool-jp')),
-      matching: find.text('编辑出口池'),
+      matching: find.text('编辑'),
     );
     await tester.scrollUntilVisible(edit, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(edit);
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('编辑出口池'), findsWidgets);
+    // Editor sheet title (the button itself is just 编辑）.
+    expect(find.text('编辑出口池'), findsOneWidget);
     // Several search fields now carry controllers too, so identify
     // the editor name field by its stable key instead of by being
     // the first controlled TextField in tree order.
@@ -254,23 +277,31 @@ void main() {
       find.byKey(const ValueKey<String>('pool-editor-name')),
     );
     expect(nameField.controller!.text, '日本');
-    // Dynamic region chips carry live counts; explicit members are
-    // reported as preserved instead of a fake 全部 selection.
-    expect(find.textContaining('日本 JP · 2'), findsOneWidget);
-    expect(find.textContaining('含 2 个指定节点'), findsOneWidget);
-    // Multi-select an extra region and save: membership unions.
-    await tester.ensureVisible(find.textContaining('香港 HK · 1'));
+    // The explicit members open checked, stated in the banner;
+    // region chips with live counts live in the template filter.
+    expect(find.textContaining('已勾选 2 个节点'), findsOneWidget);
+    final Finder filterToggle =
+        find.byKey(const ValueKey<String>('node-template-filter-toggle'));
+    await tester.ensureVisible(filterToggle);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.textContaining('香港 HK · 1'));
+    await tester.tap(filterToggle);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('日本 JP · 2'), findsOneWidget);
+    // Tapping a region re-checks only its hits (no dynamic ∪
+    // picks union anymore): the JP picks drop, HK checks, and
+    // with 自动加入 off saving stores exactly that checked set.
+    await tester.ensureVisible(find.textContaining('中国香港 HK · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.textContaining('中国香港 HK · 1'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 600));
     final ExitPool pool = engine.profile.poolById('pool-jp')!;
     expect(pool.name, '日本');
     expect(pool.includeAll, isFalse);
-    expect(pool.regionFilter, <String>['HK']);
-    expect(pool.nodeIds, <String>['jp1', 'jp2']);
-    expect(engine.poolMembers(pool).length, 3);
+    expect(pool.regionFilter, isEmpty);
+    expect(pool.nodeIds, <String>['hk1']);
+    expect(engine.poolMembers(pool).length, 1);
   });
 
   test('excluded nodes leave membership and compiled config', () {

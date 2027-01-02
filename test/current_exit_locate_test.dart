@@ -1,8 +1,9 @@
-// Current-exit truth source + locate-current + collapsed
-// filter/sort: home, proxy 全部 highlight and group highlight all
-// read EngineController.currentExitOf; tapping on 全部 pins the
-// default pool; filters live in a drawer behind a summary
-// capsule; 定位当前 stays visible.
+// Current-exit truth source + NodeTemplate browse on 全部:
+// home, proxy 全部 current label and group highlight all read
+// EngineController.currentExitOf; tapping on 全部 pins the
+// default pool; filters collapse to the template filter bar
+// with removable × tags; locate/jump capsule floats inside
+// the template list (hidden when it cannot scroll).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -166,7 +167,7 @@ void main() {
     });
   });
 
-  testWidgets('全部： summary capsule drawer, locate, tap pins default pool',
+  testWidgets('全部 NodeTemplate browse: filter tags, current label, tap pins',
       (WidgetTester tester) async {
     final setup = _setup();
     tester.view.physicalSize = const Size(390, 1600);
@@ -176,38 +177,52 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.tap(find.textContaining('全部 ·'));
-    await tester.pump(const Duration(milliseconds: 400));
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
-    // Collapsed: one summary capsule, no filter capsule row,
-    // floating locate visible.
-    expect(find.textContaining('延迟评分'), findsWidgets);
-    expect(find.text('可用'), findsNothing);
-    expect(find.text('收藏'), findsNothing);
-    expect(find.text('定位当前'), findsOneWidget);
-    // Other pool's current node carries a small chip.
+    // Template browse: collapsed filter bar, no pool
+    // attributes/checkboxes, current = 兜底池出口 labelled
+    // once, other pool's current node carries a chip.
+    expect(find.byKey(const ValueKey<String>('node-template-filter-toggle')),
+        findsOneWidget);
+    expect(find.byType(Checkbox), findsNothing);
+    expect(find.text('当前选中'), findsOneWidget);
+    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
     expect(find.text('AI 当前'), findsOneWidget);
-
-    // Drawer: filter + sort apply immediately, stays open.
-    await tester.tap(find.text('筛选').last);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('筛选与排序'), findsOneWidget);
-    expect(find.text('显示范围'), findsOneWidget);
-    await tester.ensureVisible(find.text('可用'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('可用'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('筛选与排序'), findsOneWidget);
-    await tester.ensureVisible(find.text('完成'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('完成'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('可用'), findsWidgets);
-
-    // Locate current (n2) does not throw and keeps the row.
-    await tester.tap(find.text('定位当前'));
-    await tester.pump(const Duration(milliseconds: 600));
+    // Floating locate/jump capsule inside the template list.
+    expect(find.byKey(const ValueKey<String>('node-template-capsule')),
+        findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-locate')));
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(tester.takeException(), isNull);
     expect(find.text('节点乙'), findsWidgets);
+
+    // Filter panel: 显示范围可用 applies immediately; collapsed
+    // again it shows as a removable × tag.
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-filter-toggle')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('显示范围'), findsOneWidget);
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('node-template-chip-scope-usable')));
+    await tester.tap(
+        find.byKey(const ValueKey<String>('node-template-chip-scope-usable')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-filter-toggle')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('node-template-tag-scope')),
+        findsOneWidget);
+    expect(find.textContaining('显示范围·可用'), findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('node-template-tag-scope')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('node-template-tag-scope')),
+        findsNothing);
 
     // Tapping another member pins the default pool manually.
     await tester.tap(find.text('节点甲').first);
@@ -227,7 +242,9 @@ void main() {
     await tester.pumpWidget(_page(setup));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.textContaining('全部 ·'));
-    await tester.pump(const Duration(milliseconds: 400));
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
     // n3 is only in the AI pool: dialog first, cancel = no change.
     await tester.tap(find.text('节点丙').first);
@@ -247,7 +264,7 @@ void main() {
     expect(pool.selectorType, SelectorType.manual);
   });
 
-  testWidgets('pool panel: sort drawer + locate, no 收藏置顶 text',
+  testWidgets('pool panel: information only, no list/sort/locate',
       (WidgetTester tester) async {
     final setup = _setup();
     tester.view.physicalSize = const Size(390, 1600);
@@ -260,32 +277,27 @@ void main() {
     await tester.tap(find.text('兜底池').first);
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('延迟 ★'), findsOneWidget);
+    // Expansion lists no members: no sort capsule, no
+    // locate, no search, no member rows. Information +
+    // operations + the edit-entry note instead.
+    expect(find.text('延迟 ★'), findsNothing);
     expect(find.text('收藏置顶'), findsNothing);
-    expect(find.text('定位当前'), findsOneWidget);
+    expect(find.text('定位当前'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.text('池内节点'), findsNothing);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'),
+        findsOneWidget);
+    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
 
-    await tester.tap(find.text('延迟 ★'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('池内排序'), findsOneWidget);
-    expect(find.textContaining('收藏节点始终置顶'), findsOneWidget);
-    await tester.ensureVisible(find.text('名称'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('名称'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(setup.app.poolSortMode('pool-proxy'), '名称');
-    await tester.ensureVisible(find.text('完成'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('完成'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('名称 ★'), findsOneWidget);
-
-    await tester.ensureVisible(find.text('定位当前'));
-    await tester.tap(find.text('定位当前'));
+    // The member list lives in the editor sheet.
+    await tester.ensureVisible(find.text('编辑').first);
+    await tester.tap(find.text('编辑').first);
     await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('节点甲'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('english + 2x text: summary and locate render, no overflow',
+  testWidgets('english + 2x text: template browse renders, no overflow',
       (WidgetTester tester) async {
     final setup = _setup();
     tester.view.physicalSize = const Size(320, 1400);
@@ -296,29 +308,40 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.textContaining('All ·'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Latency score'), findsWidgets);
-    expect(find.text('Locate current'), findsOneWidget);
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    // NodeTemplate browse labels are the template's own
+    // (not yet localized); the card head is. No overflow.
+    // Expanded sections are lazy slivers: at 2x text the
+    // template section builds only as it nears the viewport.
+    expect(find.text('All nodes'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('node-template-filter-toggle')),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey<String>('node-template-filter-toggle')),
+        findsOneWidget);
+    expect(find.textContaining('延迟评分'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
-  // Regression: the floating nav grows with the text scale
-  // (70 -> 94 at 2x) and floats above the bottom safe area, so a
-  // fixed 82px capsule offset slides underneath it at large text
-  // sizes and only the capsule's top half stays visible/tappable.
-  testWidgets(
-      '全部 locate capsule clears floating nav at 2x text + safe area, '
-      'deep-scroll tap works, keyboard hides it', (WidgetTester tester) async {
+  // The template capsule floats inside the NodeTemplate
+  // list (not a page overlay): after scrolling the page so
+  // the template box is on screen, the capsule sits fully
+  // above the floating nav and its locate button is really
+  // hit-testable at 2x text + safe area.
+  testWidgets('全部 template capsule clears floating nav at 2x text + safe area',
+      (WidgetTester tester) async {
     final setup = _setup();
     setup.app.state.settings.autoCheckUpdate = false;
-    // Enough rows that the 全部 list really scrolls deep.
     for (int i = 4; i <= 30; i++) {
       setup.app.state.manualNodes.add(_node('n$i', '节点$i', 'HK'));
     }
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
-    // Real devices report the gesture-bar inset as both padding
-    // and viewPadding (the nav's SafeArea consumes the former).
     tester.view.padding = const FakeViewPadding(bottom: 34);
     tester.view.viewPadding = const FakeViewPadding(bottom: 34);
     addTearDown(tester.view.reset);
@@ -338,25 +361,30 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byIcon(Icons.swap_horiz_outlined));
-    // Let the tab entrance (350ms fade+rise) actually tick to
-    // completion: one big pump is a single frame, whose ticker
-    // timestamp only starts the animation — the page would
-    // still sit translated down by the rise offset and the
-    // capsule would measure under the nav.
     for (int i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.tap(find.textContaining('全部 ·'));
-    await tester.pump(const Duration(milliseconds: 500));
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
-    final Finder capsule = find.ancestor(
-      of: find.text('定位当前'),
-      matching: find.byType(InkWell),
-    );
+    final Finder capsule =
+        find.byKey(const ValueKey<String>('node-template-capsule'));
     expect(capsule, findsOneWidget);
-    // The frosted nav bar itself (BackdropFilter fills it exactly).
+    // Scroll the outer page (drag from the header, not the
+    // template list) until the template box bottom — and
+    // with it the capsule — clears the floating nav.
     final Rect navRect = tester.getRect(find.byType(BackdropFilter));
-    Rect capsuleRect = tester.getRect(capsule);
+    for (int i = 0;
+        i < 6 && tester.getRect(capsule).bottom > navRect.top - 8;
+        i++) {
+      await tester.dragFrom(const Offset(195, 140), const Offset(0, -300));
+      for (int k = 0; k < 5; k++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+    final Rect capsuleRect = tester.getRect(capsule);
     expect(
       capsuleRect.bottom,
       lessThanOrEqualTo(navRect.top - 8),
@@ -365,33 +393,15 @@ void main() {
     expect(capsuleRect.right, lessThanOrEqualTo(390 - AppSpacing.page + 0.5));
     expect(tester.takeException(), isNull);
 
-    // Deep in the list the capsule stays put and its centre is
-    // really hit-testable (not covered by the nav).
-    await tester.drag(
-        find.byType(CustomScrollView).first, const Offset(0, -700));
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.drag(
-        find.byType(CustomScrollView).first, const Offset(0, -700));
-    await tester.pump(const Duration(milliseconds: 500));
-    capsuleRect = tester.getRect(capsule);
-    expect(capsuleRect.bottom, lessThanOrEqualTo(navRect.top - 8));
-    await tester.tapAt(capsuleRect.center);
-    await tester.pump(const Duration(milliseconds: 700));
+    // Locate-current really hit-testable at its centre.
+    final Finder locate =
+        find.byKey(const ValueKey<String>('node-template-locate'));
+    await tester.tapAt(tester.getRect(locate).center);
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(tester.takeException(), isNull);
-    expect(find.text('定位当前'), findsOneWidget);
-
-    // Keyboard up: capsule hides (existing behaviour, kept);
-    // keyboard down: it comes back above the nav.
-    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('定位当前'), findsNothing);
-    tester.view.viewInsets = FakeViewPadding.zero;
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('定位当前'), findsOneWidget);
-    expect(
-      tester.getRect(capsule).bottom,
-      lessThanOrEqualTo(tester.getRect(find.byType(BackdropFilter)).top - 8),
-    );
+    expect(capsule, findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     setup.engine.dispose();

@@ -16,7 +16,6 @@ import 'package:skylane/ui/pages/strategy_page.dart';
 import 'package:skylane/ui/widgets/card_style_picker.dart';
 import 'package:skylane/ui/widgets/card_system.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
-import 'package:skylane/ui/widgets/pool_card.dart';
 
 ExitNode _node(String id) => ExitNode(
       id: id,
@@ -273,46 +272,6 @@ void main() {
     );
     // Fixed-height content scrolls instead of being clipped.
     expect(find.byType(SingleChildScrollView), findsOneWidget);
-  });
-
-  testWidgets('pool header info style filters meta/timing fields',
-      (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(390, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    Widget header(CardInfoStyle info) => PoolCardHeader(
-          name: '香港池',
-          modeLabel: '自动',
-          modeColor: AppColors.accentBlue,
-          currentLabel: '当前 节点A',
-          latencyText: '42 ms',
-          latencyColor: AppColors.accentBlue,
-          metaLine: '3节点 · 健康 3',
-          timingLine: '08:00 已测 · 下次 08:15',
-          style: CardStyleConfig(
-            global: CardStylePatch(infoStyle: info),
-          ).resolve(scope: CardStyleScope.proxy),
-        );
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(body: header(CardInfoStyle.detailed)),
-      ),
-    );
-    await tester.pump();
-    expect(find.textContaining('3节点 · 健康 3'), findsOneWidget);
-    expect(find.textContaining('08:00 已测'), findsOneWidget);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(body: header(CardInfoStyle.compact)),
-      ),
-    );
-    await tester.pump();
-    // Compact keeps 状态 (meta), drops 更新时间 (timing).
-    expect(find.textContaining('3节点 · 健康 3'), findsOneWidget);
-    expect(find.textContaining('08:00 已测'), findsNothing);
   });
 
   testWidgets('single-card entry opens the same picker template',

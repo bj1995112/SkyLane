@@ -183,10 +183,6 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '筛选与排序': 'Filter & sort',
   '显示范围': 'Show',
   '排序': 'Sort',
-  // Legacy keys kept for surfaces not yet renamed to 池内 wording;
-  // new copy uses the 池内 keys below with the same English.
-  '组内排序': 'Sort pool members',
-  '池内排序': 'Sort pool members',
   '全部': 'All',
   '手动': 'Manual',
   '自动': 'Auto',
@@ -554,8 +550,6 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '每 6 小时': 'Every 6 hours',
   '每 12 小时': 'Every 12 hours',
   '名称（可选）': 'Name (optional)',
-  '搜索组内节点': 'Search nodes in pool',
-  '搜索池内节点': 'Search nodes in pool',
   '上移': 'Move up',
   '下移': 'Move down',
   '置顶': 'Pin to top',

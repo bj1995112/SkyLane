@@ -183,30 +183,35 @@ void main() {
     expect(find.text('无'), findsNothing);
     expect(find.textContaining('测速'), findsWidgets);
 
-    // Expand entry retained; expanded list matches the count (3).
+    // Expand entry retained; expansion is information only
+    // (no member list to match the count against).
     await tester.ensureVisible(find.text(_groupName));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text(_groupName));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(
-      find.text('编辑出口池'),
+      find.text('编辑'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pump(const Duration(milliseconds: 300));
     // Shared pool expansion panel (same as 策略 → 出口池）:
-    // 编辑出口池 + 测速本池 capsules, no delete
-    // capsule (deleting lives only in the editor sheet).
-    expect(find.text('编辑出口池'), findsWidgets);
+    // 编辑出口池 in the bottom bar, no delete capsule
+    // (deleting lives only in the editor sheet), and no
+    // member list: no node rows / search / locate, just
+    // information + the edit-entry note.
+    expect(find.text('编辑'), findsWidgets);
     expect(find.text('测速本池'), findsNothing);
-    // Node rows carry the written 「更多」 button (定版:
-    // 汉字不用 ⋯); no 更多 drawer capsule.
-    expect(find.text('更多'), findsWidgets);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.text('定位当前'), findsNothing);
+    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsWidgets);
     expect(find.byIcon(Icons.more_horiz), findsNothing);
     expect(find.text('删除出口池'), findsNothing);
-    expect(find.text(_nodeName), findsWidgets);
-    expect(find.text('香港高速专线 03 | BGP'), findsOneWidget);
+    // No member rows: other members' names appear nowhere
+    // in the expansion (the current name lives in the
+    // summary, scrolled out of the lazy list here).
+    expect(find.text('香港高速专线 03 | BGP'), findsNothing);
   });
 
   testWidgets('node row: name wraps in full, protocol line too',
@@ -219,7 +224,11 @@ void main() {
     expect(_textOf(tester, _nodeName).maxLines, isNull);
     // Two rendered lines at 360dp, not a single-line stub.
     expect(tester.getSize(find.text(_nodeName).first).height, greaterThan(36));
-    expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(150));
+    // NodeTemplate list reserves a 52dp rail for the floating
+    // locate/jump capsule, so the name column is narrower
+    // than the pre-template list; it still wraps in full at
+    // a readable width instead of squeezing to a stub.
+    expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(110));
     // Protocol/detour line wraps in full (no two-line cap).
     final Text protocol = tester
         .widgetList<Text>(find.textContaining('VLESS'))

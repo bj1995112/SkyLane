@@ -1,6 +1,6 @@
 /// Unified pool template batch: 首页池 = 代理池 card/panel,
-/// 规则指定 = corresponding pool panel complete & unchanged
-/// (only data scope + member-tap save target differ),
+/// 规则指定 = corresponding pool panel (information +
+/// operations, no member list; node pick via 编辑出口池）, 
 /// 编辑池测速框 = 设置共享 ProbeUrlField (https 204 presets
 /// only), 保存经出口测 (fail closed disconnected), and a
 /// whole failed round stamps the attempt ledger.
@@ -18,6 +18,7 @@ import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/widgets/pool_card.dart';
 import 'package:skylane/ui/widgets/pool_expansion_panel.dart';
 import 'package:skylane/ui/widgets/probe_url_field.dart';
+import 'package:skylane/ui/widgets/proxy_card_standard.dart';
 
 ProxyNode _node(String id, String name) => ProxyNode(
       id: id,
@@ -172,27 +173,40 @@ void main() {
         compact: true,
         now: next.subtract(const Duration(minutes: 1)),
       );
-      Widget card(String name) => PoolCardHeader(
-            name: name,
-            modeLabel: '自动',
-            modeColor: Colors.teal,
-            currentLabel: '当前 HK 01',
-            latencyText: '60 ms',
-            latencyColor: Colors.green,
-            metaLine: '3节点 · 健康 3',
-            timingLine: line,
-            expanded: false,
+      Widget card(String name) => PoolStandardCard(
+            kind: ProxyCardKind.pool,
+            id: name,
+            fields: PoolCardFields(
+              name: name,
+              modeLabel: '自动',
+              modeColor: Colors.teal,
+              badges: const <CardBadge>[CardBadge('自动', Colors.teal)],
+              currentLabel: '当前 HK 01',
+              metaLine: '3节点 · 健康 3',
+              timingLine: line,
+              regionCode: 'HK',
+              latencyText: '60 ms',
+              latencyColor: Colors.green,
+            ),
+            expanded: true,
+            onToggle: () {},
+            content: const Text('内容'),
+            actions: const Text('操作'),
           );
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light(),
           home: Scaffold(
-            body: Column(children: <Widget>[card('池A'), card('池B')]),
+            body: SingleChildScrollView(
+              child: Column(children: <Widget>[card('池A'), card('池B')]),
+            ),
           ),
         ),
       );
       await tester.pump();
-      expect(find.textContaining('08:00 已测 · 下次 08:15'), findsNWidgets(2));
+      // Summary head + expanded-信息 remainder, identical on both.
+      expect(find.textContaining('测速 08:00 已测'), findsNWidgets(2));
+      expect(find.text('测速 下次 08:15'), findsNWidgets(2));
       expect(find.textContaining('已到期'), findsNothing);
       expect(tester.takeException(), isNull);
     });
@@ -256,8 +270,9 @@ void main() {
   });
 
   testWidgets(
-      'rule-designated pool panel: complete standard template, '
-      'tap writes rule only, pool untouched', (WidgetTester tester) async {
+      'rule-designated pool panel: information + operations, '
+      'no member list, edit entry is the pick path',
+      (WidgetTester tester) async {
     final AppController controller = AppController();
     addTearDown(controller.dispose);
     final List<ProxyNode> nodes = <ProxyNode>[
@@ -282,7 +297,7 @@ void main() {
     ));
     engine.setNodes(nodes);
 
-    String? picked;
+    int editTaps = 0;
     tester.view.physicalSize = const Size(780, 2400);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
@@ -308,10 +323,10 @@ void main() {
               connected: false,
               controller: controller,
               engine: engine,
-              onEditPool: () {},
+              onEditPool: () => editTaps++,
               onSpeedTestGroup: () {},
               selectionOverrideId: 'hk1',
-              onSelectionOverride: (String id) => picked = id,
+              onSelectionOverride: (_) {},
             ),
           ),
         ),
@@ -319,10 +334,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    // The complete standard pool template, nothing hidden or
-    // re-worded: five mode segments + note, edit / speed
-    // capsules, enable-policy switch, current-node banner,
-    // direct row and per-member exclude buttons.
+    // The standard pool panel: five mode segments + note,
+    // edit / speed capsules, enable-policy switch and the
+    // current-node banner — information + operations only.
+    // No member list: no direct row, no exclude buttons, no
+    // search / locate, and 香港 02 appears nowhere.
     for (final String segment in <String>[
       '自动',
       '智能',
@@ -333,17 +349,24 @@ void main() {
       expect(find.text(segment), findsOneWidget, reason: segment);
     }
     expect(find.textContaining('测速选最快'), findsOneWidget);
-    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
     expect(find.text('启用策略'), findsOneWidget);
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('当前指定'), findsNothing);
-    expect(find.text('直连 DIRECT'), findsOneWidget);
-    expect(find.byTooltip('从本池排除'), findsNWidgets(2));
+    expect(find.text('直连 DIRECT'), findsNothing);
+    expect(find.byTooltip('从本池排除'), findsNothing);
+    expect(find.text('香港 02'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.text('定位当前'), findsNothing);
+    expect(find.textContaining('成员 2 个 · 健康'), findsOneWidget);
+    expect(find.textContaining('选/换节点'), findsOneWidget);
 
-    await tester.tap(find.text('香港 02').last);
+    // The edit capsule is the one pick path.
+    await tester.ensureVisible(find.text('编辑'));
+    await tester.tap(find.text('编辑'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(picked, 'hk2');
+    expect(editTaps, 1);
     // The pool itself is untouched: still auto, no pin.
     final ExitPool after = engine.profile.poolById('pool-a')!;
     expect(after.selectorType, SelectorType.auto);

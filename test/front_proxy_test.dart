@@ -1,5 +1,5 @@
 // 链式多跳前置：one switch + custom hops, each hop repeating the
-// four choices （不用 / 跟随节点自带 / 选单个节点 / 选前置池）, shared
+// choices （不用 / 跟随节点自带 / 指定前置，指定时每跳切换池/节点）, shared
 // by the rule editor and the node upstream sheet. Model compat
 // (legacy chainPoolId / nodeDetours migrate to one hop), compiler
 // true multi-hop serialisation （本机 → 跳1 → 跳2 → … → 出口）,
@@ -587,11 +587,13 @@ void main() {
       );
       expect(find.byKey(const ValueKey<String>('front-path-diagram')),
           findsOneWidget);
-      expect(find.text('前置 · 经「C节点」中转（自带）'), findsOneWidget);
+      expect(find.text('前置（经「C节点」中转·自带）'), findsOneWidget);
+      expect(find.textContaining('出口走向：本机 → 前置（自带「C节点」） → 出口「流媒体」 → 目标'),
+          findsOneWidget);
       // v2: the rule exits through its own dedicated pool
       // （名=规则名）, cloned from the 出口池 template — the
       // diagram names the dedicated pool, not the template.
-      expect(find.text('出口 · 流媒体'), findsOneWidget);
+      expect(find.text('出口（流媒体）'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('chain-hops-switch')));
       await tester.pump(const Duration(milliseconds: 400));
@@ -599,11 +601,16 @@ void main() {
       for (final String label in <String>[
         '不用',
         '跟随节点自带',
-        '选单个节点',
-        '选前置池',
+        '指定前置',
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
+      // 指定前置时每跳明确切换用池还是节点。
+      expect(find.text('这一跳用：'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('chain-hop-kind-pool-0')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('chain-hop-kind-node-0')),
+          findsOneWidget);
       expect(find.textContaining('自带前置（C节点）在本链不生效'), findsOneWidget);
 
       await tester
@@ -615,7 +622,7 @@ void main() {
           .ensureVisible(find.byKey(const ValueKey<String>('chain-hop-up-1')));
       await tester.tap(find.byKey(const ValueKey<String>('chain-hop-up-1')));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('跳1 · '), findsOneWidget);
+      expect(find.textContaining('第1跳（'), findsWidgets);
       await tester.ensureVisible(
           find.byKey(const ValueKey<String>('chain-hop-delete-0')));
       await tester
@@ -660,7 +667,10 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey<String>('chain-hops-switch')));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('选前置池'));
+      await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('chain-hop-kind-pool-0')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('chain-hop-kind-pool-0')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('现在没有可选的前置池'), findsOneWidget);
       await tester.ensureVisible(
@@ -670,10 +680,10 @@ void main() {
           .tap(find.byKey(const ValueKey<String>('front-create-pool-0')));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('新建出口池'), findsOneWidget);
-      final Finder nodeRow = find.byKey(const ValueKey<String>('pool-node-b'));
+      final Finder nodeRow = find.byKey(const ValueKey<String>('node-template-check-b'));
       for (int i = 0; i < 10 && nodeRow.evaluate().isEmpty; i++) {
         await tester.drag(
-            find.byType(CustomScrollView).last, const Offset(0, -400));
+            find.byKey(const ValueKey<String>('node-template-list')), const Offset(0, -400));
         await tester.pump(const Duration(milliseconds: 300));
       }
       await tester.ensureVisible(nodeRow.last);
@@ -693,7 +703,7 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('pool options show mode + disabled reasons; collision fixes',
+    testWidgets('pool list shows exit/mode/members + disabled reasons',
         (WidgetTester tester) async {
       await pumpEditor(
         tester,
@@ -712,19 +722,22 @@ void main() {
         ],
         policy: uiPolicy(chainPoolId: 'front'),
       );
-      final Finder frontDropdown =
-          find.byKey(const ValueKey<String>('chain-hop-pool-0-front'));
-      await tester.ensureVisible(frontDropdown);
+      // Pool single-pick list (no dropdown): each row states
+      // current exit / mode / member count; blocked pools
+      // stay visible, disabled, with the reason.
+      final Finder frontRow =
+          find.byKey(const ValueKey<String>('chain-hop-pool-option-0-front'));
+      await tester.ensureVisible(frontRow);
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(frontDropdown);
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.textContaining('前置池 · 自动 · 1 个节点'), findsWidgets);
-      expect(find.textContaining('空池 · 自动 · 无可用节点，不能当前置'), findsOneWidget);
-      expect(find.textContaining('拦截池 · 手动 · 当前固定为拦截（REJECT），不能当前置'),
+      expect(find.textContaining('当前选中：自动挑选（运行时决定） · 模式：自动 · 成员 1 个节点'),
+          findsWidgets);
+      expect(find.textContaining('成员 0 个节点 · 无可用节点，不能当前置'), findsOneWidget);
+      expect(
+          find.textContaining(
+              '当前选中：拦截 · 模式：手动 · 成员 1 个节点 · 当前固定为拦截（REJECT），不能当前置'),
           findsOneWidget);
-      // Dedicated pools are not listed as chain fronts.
-      expect(find.textContaining('出口池 · 自动 · 1 个节点'), findsOneWidget);
-      await tester.tap(find.textContaining('前置池 · 自动').last);
+      expect(find.text('当前前置池'), findsOneWidget);
+      await tester.tap(frontRow);
       await tester.pump(const Duration(milliseconds: 400));
 
       await tester.ensureVisible(find.text('共用出口'));
@@ -830,7 +843,7 @@ void main() {
       await tester.tap(find.text('更换上游'));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('链式代理（多跳）'), findsOneWidget);
-      expect(find.textContaining('第 1 跳 · C节点'), findsOneWidget);
+      expect(find.textContaining('第 1 跳 · 节点「C节点」'), findsOneWidget);
       final Finder addHop = find.byKey(const ValueKey<String>('chain-hop-add'));
       await tester.scrollUntilVisible(addHop, 200,
           scrollable: find.byType(Scrollable).last);

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
@@ -11,9 +9,7 @@ import '../../data/app_store.dart' show AppSettings;
 import '../../data/node_probe.dart';
 import '../mock_data.dart';
 import 'common_widgets.dart';
-import 'locate_current.dart';
 import 'manual_failover_switch.dart';
-import 'node_detail_sheet.dart';
 import 'node_picker.dart';
 import 'pool_card.dart';
 
@@ -38,8 +34,10 @@ core.SelectorType poolSelectorOfMode(String mode) => switch (mode) {
 /// The one ExitGroup adapter for a stored pool, shared by
 /// 代理分组 / 策略出口池 / 首页其他路线 / 规则指定选节点 so
 /// every surface feeds [PoolExpansionPanel] the same shape
-/// (members, pre-exclusion candidates, excluded ids, chain
-/// hops) instead of hand-rolling a near-copy per page.
+/// (member counts, excluded ids, chain hops) instead of
+/// hand-rolling a near-copy per page. The panel lists no
+/// members; counts and the current selection are all it
+/// reads from the group.
 ExitGroup exitGroupForPool({
   required core.ExitPool pool,
   required List<core.ProxyNode> members,
@@ -189,13 +187,13 @@ Future<void> runPoolSpeedTest(
 /// network card all name it. One definition for the panel
 /// capsule and the standard card's bottom action alike.
 bool poolIsDefaultExit(core.RoutingProfile profile, core.ExitPool pool) =>
-    !profile.finalDirect && profile.finalPoolId == pool.id;
+    profile.isDefaultExitPool(pool.id);
 
 /// 设为默认出口 is offered only for a stored, non-exclusive
 /// pool: a rule's exclusive pool serves that one rule and
 /// must never silently become the unmatched-traffic exit.
 bool poolCanSetDefaultExit(core.ExitPool pool) =>
-    !poolIsRuleExclusivePool(pool);
+    !pool.isDedicatedPool;
 
 /// Point the profile's final exit at [pool] and clear
 /// final-direct, through [EngineController.applyProfile] —
@@ -243,13 +241,94 @@ void setPoolAsDefaultExit(
   );
 }
 
+/// Pool-save feedback phrase for the member-count change
+/// （定版：保存反馈报成员数变化，如 45→12；没变化提示原因）.
+/// [beforeIds] is the member id set before the save (null =
+/// newly created pool), [afterIds] the set after it, both in
+/// the one member caliber (`EngineController.poolMembers`).
+/// Same count with a different set says 增减相抵 (members were
+/// swapped); the identical set says why nothing moved.
+///
+/// Membership follows the pool editor's 自动加入新节点 switch
+/// in its filter area, and the phrase states the saved side:
+/// on ([dynamic] true, `ExitPool.hasDynamicMembership`)
+/// saves the filter condition, so future nodes matching it
+/// join automatically and the count moves with them; off
+/// saves only the currently checked nodes and new nodes
+/// never join on their own. [beforeDynamic] names a switch
+/// flip when it differs from [dynamic].
+String poolSaveMemberPhrase({
+  required Set<String>? beforeIds,
+  required Set<String> afterIds,
+  required bool dynamic,
+  bool? beforeDynamic,
+}) {
+  final String mode = dynamic
+      ? '自动加入新节点已开：保存筛选条件，符合条件的新节点以后自动加入'
+      : '自动加入新节点已关：只保存当前勾选，新节点不会自动加入';
+  final String converted = beforeDynamic == null || beforeDynamic == dynamic
+      ? ''
+      : dynamic
+          ? '已打开自动加入新节点；'
+          : '已关闭自动加入新节点；';
+  if (beforeIds == null) {
+    return '成员 ${afterIds.length} 个（新建）；$mode';
+  }
+  if (beforeIds.length != afterIds.length) {
+    return '成员 ${beforeIds.length}→${afterIds.length} 个；$converted$mode';
+  }
+  final bool sameSet =
+      beforeIds.length == afterIds.length && beforeIds.containsAll(afterIds);
+  if (!sameSet) {
+    return '成员数未变（${afterIds.length} 个）：增减相抵，成员已更换；'
+        '$converted$mode';
+  }
+  return '成员数未变（${afterIds.length} 个）：本次未增减成员'
+      '（只改了名称/模式/测速链接等）；$converted$mode';
+}
+
+/// Whether two pool definitions carry the same membership
+/// definition (members / dynamic conditions / direct-reject
+/// flags / probe URL), ignoring name, mode and pin. Rule
+/// contexts use it to tell a pure node pick in the editor
+/// (direct pin, no pool created) from a member edit (lands
+/// on the rule's dedicated pool).
+bool poolDefinitionUnchanged(core.ExitPool a, core.ExitPool b) {
+  bool sameList(List<String> x, List<String> y) =>
+      x.length == y.length &&
+      x.asMap().entries.every((MapEntry<int, String> e) => y[e.key] == e.value);
+  return sameList(a.nodeIds, b.nodeIds) &&
+      sameList(a.regionFilter, b.regionFilter) &&
+      sameList(a.excludedNodeIds, b.excludedNodeIds) &&
+      sameList(a.sourceSubscriptionIds, b.sourceSubscriptionIds) &&
+      sameList(a.protocolFilter, b.protocolFilter) &&
+      sameList(a.nameKeywords, b.nameKeywords) &&
+      sameList(a.nameExcludeKeywords, b.nameExcludeKeywords) &&
+      a.excludeMultiplierAbove == b.excludeMultiplierAbove &&
+      a.includeAll == b.includeAll &&
+      a.includeDirect == b.includeDirect &&
+      a.includeReject == b.includeReject &&
+      a.urltestUrl == b.urltestUrl;
+}
+
 /// The one expanded-pool panel shared by 代理 → 分组 and
 /// 策略 → 出口池: same mode control （自动 / 智能 / 手动 segmented
-/// + 高级故障转移 / 负载均衡）, same action capsules, same member
-/// search / sort / favorite pinning / rich rows / paging, writing
-/// through to the same engine pool + controller stores, so both
-/// pages always show and edit one truth. Deleting a pool lives
-/// only inside the pool editor sheet （编辑出口池）, never here.
+
+/// The one expanded-pool panel shared by 代理 → 分组，
+/// 策略 → 出口池， 首页出口池 and the rule editor's pool
+/// section: information + operations only （定版：池展开删
+/// 节点列表，只留信息，选节点走编辑）. It states the current
+/// selection / member count / health / mode / flow, carries
+/// the mode control （自动 / 智能 / 手动 / 故障转移 / 负载均衡）,
+/// the action capsules （编辑出口池 / 测速本池 / 设为默认出口）,
+/// the 启用策略 switch and the scope note — and no member
+/// list: no search / sort / locate / paging / exclude rows,
+/// and no tap-to-pin. Choosing or changing nodes, adding or
+/// removing members and excluding nodes all go through
+/// 编辑出口池 (the unified NodeTemplate edit mode in the
+/// pool editor sheet), which the panel points at instead of
+/// listing members. Deleting a pool likewise lives only
+/// inside the pool editor sheet, never here.
 class PoolExpansionPanel extends StatefulWidget {
   const PoolExpansionPanel({
     super.key,
@@ -260,39 +339,33 @@ class PoolExpansionPanel extends StatefulWidget {
     this.onEditPool,
     this.controller,
     this.engine,
-    this.editLabel,
     this.onSpeedTestGroup,
     this.speedTesting = false,
     this.speedLabel,
     this.onGroupUpdated,
-    this.onNodeMenu,
-    this.detourNameOf,
     this.selectionOverrideId,
     this.onSelectionOverride,
-    this.onMemberPinned,
     this.draftPool,
     this.onDraftModeChanged,
-    this.onDraftNodeExcludedChanged,
     this.onDraftPoliciesEnabledChanged,
     this.embeddedInStandardCard = false,
   });
 
   final ExitGroup group;
 
-  /// Every node the panel may need to resolve (member lookup).
+  /// Every node the panel may need to resolve (current-node
+  /// name / latency and the healthy count). Never listed.
   final List<ExitNode> nodes;
 
   /// True when [group] is a stored exit pool (engine writes,
-  /// exclude / enable-policy controls); false for region groups.
+  /// enable-policy control); false for region groups.
   final bool isPool;
   final bool connected;
 
   /// Opens the unified pool editor (or the chain editor on the
-  /// proxy page for chain pools).
+  /// proxy page for chain pools) — the one place nodes are
+  /// chosen / changed for this pool.
   final VoidCallback? onEditPool;
-
-  /// Edit capsule label; defaults to 编辑出口池 / 编辑代理链.
-  final String? editLabel;
 
   final AppController? controller;
   final EngineController? engine;
@@ -306,43 +379,31 @@ class PoolExpansionPanel extends StatefulWidget {
   /// (region groups have no engine pool to notify through).
   final ValueChanged<ExitGroup>? onGroupUpdated;
 
-  /// Node 「更多」 / long-press menu (proxy page); hidden when null.
-  final ValueChanged<ExitNode>? onNodeMenu;
-
-  /// Upstream （链式） node name shown on the protocol line.
-  final String? Function(ExitNode node)? detourNameOf;
-
-  /// Rule-designated node picking （规则指定节点）: the exact same
-  /// pool panel template — only the write targets differ:
-  /// tapping a member reports through [onSelectionOverride]
-  /// as a direct single-node pin for the rule (the node itself
-  /// becomes the target, no pool is created), while the mode
-  /// segment reports through [onDraftModeChanged] into the
-  /// caller's exclusive-pool draft. Null = normal pool panel.
+  /// Rule-designated context （规则指定节点）: the information
+  /// section names the rule's designated node (the save
+  /// target) instead of the pool's current exit, and
+  /// 设为默认出口 is never offered. Choosing a different node
+  /// goes through [onEditPool] (the editor's manual mode is
+  /// the direct single-node pin), never a list here.
+  /// [onSelectionOverride] is retained as the marker that
+  /// this is that context; the panel itself never calls it.
   final String? selectionOverrideId;
   final ValueChanged<String>? onSelectionOverride;
-
-  /// Normal-panel member pin notification (home primary pool
-  /// syncs its selected exit / closes its sheet). The panel
-  /// itself still performs the pin exactly as on 代理分组.
-  final ValueChanged<String>? onMemberPinned;
 
   /// True when this panel is the 内容 section of a standard
   /// pool card (`PoolStandardCard` / `ProxyStandardCard`)
   /// whose head summary already states 当前 / 成员 / 测速 and
-  /// whose bottom bar already carries 编辑 / 测速 / 设为默认
-  /// 出口 (right-to-left, 「更多」 bottom-right). The panel then
-  /// repeats none of it: no current-node banner (the summary
-  /// names the current node; 定位当前 stays as a capsule in
-  /// the member header), no 健康 recount in the member
-  /// header, and no left-aligned edit / speed / set-default
-  /// capsule row duplicating the bottom bar. The 启用策略
-  /// switch, the one scope note and the member list stay.
+  /// whose bottom bar carries 编辑 / 测速 / 设为默认出口
+  /// (folded and expanded alike). The panel then repeats
+  /// none of it: no current-node banner, no member/health
+  /// recount and no edit / speed / set-default capsule row.
+  /// The mode control, the 启用策略 switch, the scope note,
+  /// the flow line and the edit-entry note stay.
   ///
-  /// False (default) for standalone panels — picker sheets and
-  /// the rule editor, where the banner is the only current
-  /// indication and the capsules are the only edit / speed /
-  /// set-default entries (right-aligned, same order).
+  /// False (default) for standalone panels — picker sheets
+  /// and the rule editor, where the banner is the only
+  /// current indication and the capsules are the only edit /
+  /// speed / set-default entries (right-aligned, same order).
   final bool embeddedInStandardCard;
 
   /// Exclusive-pool draft isolation: when [onDraftModeChanged]
@@ -355,14 +416,12 @@ class PoolExpansionPanel extends StatefulWidget {
   /// exists yet. The template pool is never written by a rule
   /// save. [group.mode] must then carry the draft mode. The
   /// one exception is designating a single node: a manual pin
-  /// reported through [onDraftModeChanged] /
-  /// [onSelectionOverride] is a direct pin — the node itself
-  /// is the target and no pool is created.
+  /// (mode segment, or the editor's manual current pick
+  /// reported by the caller) is a direct pin — the node
+  /// itself is the target and no pool is created.
   ///
-  /// In the rule editor, 排除 reports to the draft copy
-  /// ([draftPool]) instead of any stored pool; cancelling
-  /// discards the draft. 启用策略 is not a second truth there:
-  /// the caller feeds this rule's own enabled flag through
+  /// 启用策略 is not a second truth in the rule editor: the
+  /// caller feeds this rule's own enabled flag through
   /// [ExitGroup.policiesEnabled] and receives toggles through
   /// [onDraftPoliciesEnabledChanged] into that same flag, so
   /// the panel switch and the editor's 启用 switch always
@@ -376,7 +435,6 @@ class PoolExpansionPanel extends StatefulWidget {
   final core.ExitPool? draftPool;
   final void Function(core.SelectorType type, String? selectedNodeId)?
       onDraftModeChanged;
-  final void Function(String nodeId, bool excluded)? onDraftNodeExcludedChanged;
   final ValueChanged<bool>? onDraftPoliciesEnabledChanged;
 
   @override
@@ -384,17 +442,9 @@ class PoolExpansionPanel extends StatefulWidget {
 }
 
 class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
-  static const int _pageSize = 60;
-  String _query = '';
-  int _cap = _pageSize;
-  final TextEditingController _queryController = TextEditingController();
-  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
-  String? _highlightId;
-  Timer? _highlightTimer;
-
   /// Live latencies re-read from the shared store on revision
-  /// moves (same as NodePickerList): a sweep landing while the
-  /// panel is open shows in place, not at the next reopen.
+  /// moves: a sweep landing while the panel is open updates
+  /// the current-node latency / healthy count in place.
   late List<ExitNode> _liveNodes;
   int _seenLatencyRevision = -1;
 
@@ -422,23 +472,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         if (mounted) widget.engine?.maybeProbePoolOnPickerOpen(_group.id);
       });
     }
-    // Opening the panel auto-locates only when the current node
-    // is beyond the first paging page (invisible and not even
-    // built): expanding cap + scrolling then is the only way to
-    // see it. Within the first page the top banner names the
-    // current node and the ◎ button locates on demand, without
-    // yanking the whole page away from the mode controls.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final List<String> memberIds = _group.allCandidateIds.isEmpty
-          ? _group.candidateIds
-          : _group.allCandidateIds;
-      final String? nodeId = _currentExit.node?.id;
-      if (nodeId == null || memberIds.isEmpty) return;
-      final int index =
-          _sortedMembers(memberIds).indexWhere((ExitNode n) => n.id == nodeId);
-      if (index >= _pageSize) _locateCurrent(memberIds);
-    });
   }
 
   @override
@@ -457,25 +490,15 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   @override
   void dispose() {
     widget.controller?.removeListener(_onControllerChanged);
-    _highlightTimer?.cancel();
-    _queryController.dispose();
     super.dispose();
   }
-
-  GlobalKey _rowKey(String nodeId) =>
-      _rowKeys.putIfAbsent(nodeId, () => GlobalKey());
-
-  /// Sort fallback when no controller is wired (tests / embeds);
-  /// with a controller the per-pool persisted mode is the truth.
-  String _localSortMode = '延迟';
 
   ExitGroup get _group => widget.group;
   AppController? get _controller => widget.controller;
 
-  /// True in the rule editor: member writes go to the draft copy.
-  bool get _isDraft =>
-      widget.onDraftNodeExcludedChanged != null ||
-      widget.onDraftPoliciesEnabledChanged != null;
+  /// True in the rule editor: the 启用策略 switch writes to
+  /// the rule's own enabled flag, not a stored pool.
+  bool get _isDraft => widget.onDraftPoliciesEnabledChanged != null;
 
   /// True when the mode segment edits a pool draft (rule
   /// editor / 首页规则指定） rather than the stored pool itself.
@@ -487,32 +510,14 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   /// stored pool and is neither read nor written for a draft.
   String? _draftRestoreMode;
 
-  ExitNode _nodeById(String id) {
+  ExitNode? _nodeByIdOrNull(String id) {
     for (final ExitNode node in _liveNodes) {
       if (node.id == id) return node;
     }
-    return const ExitNode(
-      id: '',
-      name: '暂无节点',
-      regionCode: '--',
-      regionName: '其他',
-      city: '-',
-      protocol: 'DIRECT',
-      latencyMs: 0,
-      jitterMs: 0,
-      lossPercent: 0,
-      score: 0,
-      loadPercent: 0,
-      uptimePercent: 0,
-      downloadMbps: 0,
-      uploadMbps: 0,
-      exitIp: '',
-      sourceName: '',
-    );
+    return null;
   }
 
-  String get _sortMode =>
-      _controller?.poolSortMode(_group.id) ?? _localSortMode;
+  String _nodeName(String id) => _nodeByIdOrNull(id)?.name ?? '失效跳';
 
   // ------------------------------------------------------------------
   // Mode switching (one behaviour on both pages)
@@ -571,11 +576,9 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
 
   /// True for a stashed preset template (clone source kept out
   /// of the live pool list and off home): it has no live
-  /// wiring, so selector / exclusion writes go through
-  /// upsertPool, which writes the edit back into the stash
-  /// without resurrecting the template live. (The engine
-  /// setters handle the stash too; this path carries the
-  /// panel's whole edited definition.)
+  /// wiring, so selector writes go through upsertPool, which
+  /// writes the edit back into the stash without resurrecting
+  /// the template live.
   bool get _isStashedTemplate =>
       widget.isPool &&
       widget.draftPool == null &&
@@ -602,7 +605,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   /// Cloned exclusive pools never follow template edits.
   String get _scopePhrase {
     final core.ExitPool? pool = _pool;
-    if (pool != null && poolIsRuleExclusivePool(pool)) {
+    if (pool != null && pool.isDedicatedPool) {
       return '只影响这条规则';
     }
     if (widget.isPool) {
@@ -637,7 +640,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         !_isDraftMode &&
         widget.onSelectionOverride == null &&
         pool != null &&
-        poolIsRuleExclusivePool(pool);
+        pool.isDedicatedPool;
   }
 
   /// 设为默认出口 via the shared [setPoolAsDefaultExit]
@@ -656,9 +659,56 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     if (mounted) setState(() {});
   }
 
-  void _applyMode(String mode, {String? pinNodeId}) {
+  /// Current exit from the one engine resolver (manual pin /
+  /// kernel / predicted / direct / reject / chain last hop).
+  /// Region groups without an engine pool fall back to the
+  /// group's stored selection.
+  CurrentExit get _currentExit {
+    // Rule-designated context: the information section names
+    // the rule's designated node (the save target), while the
+    // rest of the panel is the pool's standard information.
+    if (widget.onSelectionOverride != null) {
+      final String? id = widget.selectionOverrideId;
+      if (id == core.kDirectMemberId) {
+        return const CurrentExit(null, CurrentExitBasis.direct);
+      }
+      if (id == core.kRejectMemberId) {
+        return const CurrentExit(null, CurrentExitBasis.reject);
+      }
+      for (final core.ProxyNode node
+          in _controller?.allNodes ?? const <core.ProxyNode>[]) {
+        if (node.id == id) {
+          return CurrentExit(node, CurrentExitBasis.manual);
+        }
+      }
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
+    final core.ExitPool? pool =
+        widget.isPool ? widget.engine?.profile.poolById(_group.id) : null;
+    if (pool != null && widget.engine != null) {
+      return widget.engine!.currentExitOf(pool);
+    }
+    if (_group.selectedExitId.isEmpty) {
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
+    for (final core.ProxyNode node
+        in _controller?.allNodes ?? const <core.ProxyNode>[]) {
+      if (node.id == _group.selectedExitId) {
+        return CurrentExit(node, CurrentExitBasis.manual);
+      }
+    }
+    return const CurrentExit(null, CurrentExitBasis.none);
+  }
+
+  int get _healthyCount => _group.candidateIds
+      .map(_nodeByIdOrNull)
+      .whereType<ExitNode>()
+      .where((ExitNode n) => n.latencyMs > 0 && n.score >= 70)
+      .length;
+
+  void _applyMode(String mode) {
     // Chain pools have no selector (last hop is the exit):
-    // mode / pin edits are fake operations there.
+    // mode edits are fake operations there.
     if (_group.isChain) return;
     if (mode == '手动选择') {
       if (_isDraftMode) {
@@ -667,16 +717,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         _rememberLastAuto();
       }
     }
-    String selectedId =
-        pinNodeId ?? _currentExit.node?.id ?? _group.selectedExitId;
-    final List<ExitNode> candidates =
-        _group.candidateIds.map(_nodeById).toList();
-    // Switching to manual from a direct / reject / unmeasured
-    // current has no node to pin yet: pin the first candidate
-    // explicitly (the user's mode tap is the choice) instead of
-    // saving an empty pin the compiler silently defaults while
-    // the UI reports 固定 with no name.
-    if (mode == '手动选择' && pinNodeId == null) {
+    // Switching mode never chooses a new node here: manual
+    // pins the current exit as-is (changing which node is
+    // pinned goes through 编辑出口池）, automatic modes keep
+    // the current exit until the next probe round re-picks.
+    String selectedId = _currentExit.node?.id ?? _group.selectedExitId;
+    final List<String> candidateIds = _group.candidateIds;
+    if (mode == '手动选择') {
       // A current DIRECT / REJECT exit is a real specification:
       // switching to manual keeps it instead of silently
       // re-pinning to the first proxy candidate.
@@ -685,21 +732,14 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         selectedId = core.kDirectMemberId;
       } else if (current.isReject && (_pool?.includeReject ?? false)) {
         selectedId = core.kRejectMemberId;
-      } else if (!candidates.any((ExitNode n) => n.id == selectedId) &&
-          candidates.isNotEmpty) {
-        selectedId = candidates.first.id;
-      }
-    }
-    if (pinNodeId == null &&
-        (mode == '自动最优' || mode == '智能选择' || mode == '负载均衡')) {
-      candidates.sort((ExitNode a, ExitNode b) => b.score.compareTo(a.score));
-      if (candidates.isNotEmpty) selectedId = candidates.first.id;
-    } else if (pinNodeId == null && mode == '故障转移') {
-      for (final ExitNode candidate in candidates) {
-        if (candidate.latencyMs > 0 && candidate.score >= 70) {
-          selectedId = candidate.id;
-          break;
-        }
+      } else if (!candidateIds.contains(selectedId) &&
+          candidateIds.isNotEmpty) {
+        // No current node to pin yet (unmeasured / empty
+        // selection): pin the first candidate explicitly (the
+        // user's mode tap is the choice) instead of saving an
+        // empty pin the compiler silently defaults while the
+        // UI reports 固定 with no name.
+        selectedId = candidateIds.first;
       }
     }
     if (_isDraftMode) {
@@ -773,7 +813,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       context,
       switch (mode) {
         '手动选择' =>
-          '「${_group.name}」池模式已切换为手动 · 固定 ${_currentExit.node?.name ?? (_group.candidateIds.isEmpty ? '' : _nodeById(_group.candidateIds.first).name)}'
+          '「${_group.name}」池模式已切换为手动 · 固定 ${_currentExit.node?.name ?? (_group.candidateIds.isEmpty ? '' : _nodeName(_group.candidateIds.first))}'
               '（$_scopePhrase）'
               '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
         _ => '「${_group.name}」池模式已切换为$mode'
@@ -954,396 +994,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
   }
 
-  // ------------------------------------------------------------------
-  // Members
-  // ------------------------------------------------------------------
-
-  /// Current exit from the one engine resolver (manual pin /
-  /// kernel / predicted / direct / reject / chain last hop).
-  /// Region groups without an engine pool fall back to the
-  /// group's stored selection.
-  CurrentExit get _currentExit {
-    // Rule-designated reuse: the banner / row highlight name the
-    // rule's designated node (the save target), while the rest
-    // of the panel is the pool's standard template verbatim.
-    if (widget.onSelectionOverride != null) {
-      final String? id = widget.selectionOverrideId;
-      if (id == core.kDirectMemberId) {
-        return const CurrentExit(null, CurrentExitBasis.direct);
-      }
-      if (id == core.kRejectMemberId) {
-        return const CurrentExit(null, CurrentExitBasis.reject);
-      }
-      for (final core.ProxyNode node
-          in _controller?.allNodes ?? const <core.ProxyNode>[]) {
-        if (node.id == id) {
-          return CurrentExit(node, CurrentExitBasis.manual);
-        }
-      }
-      return const CurrentExit(null, CurrentExitBasis.none);
-    }
-    final core.ExitPool? pool =
-        widget.isPool ? widget.engine?.profile.poolById(_group.id) : null;
-    if (pool != null && widget.engine != null) {
-      return widget.engine!.currentExitOf(pool);
-    }
-    if (_group.selectedExitId.isEmpty) {
-      return const CurrentExit(null, CurrentExitBasis.none);
-    }
-    for (final core.ProxyNode node
-        in _controller?.allNodes ?? const <core.ProxyNode>[]) {
-      if (node.id == _group.selectedExitId) {
-        return CurrentExit(node, CurrentExitBasis.manual);
-      }
-    }
-    return const CurrentExit(null, CurrentExitBasis.none);
-  }
-
-  /// 定位当前： expand paging to the current row, scroll it to
-  /// the upper third and glow it. A search that hides the row is
-  /// cleared (and said so); direct / reject / empty pools explain
-  /// instead of locating a stand-in first row.
-  Future<void> _locateCurrent(List<String> memberIds) async {
-    final CurrentExit current = _currentExit;
-    if (current.isDirect) {
-      showSkySnackBar(
-        context,
-        context.pick('本池当前走直连，没有当前节点可定位',
-            'This pool currently goes direct; no node to locate'),
-      );
-      return;
-    }
-    if (current.isReject) {
-      showSkySnackBar(
-        context,
-        context.pick('本池当前为拦截，没有当前节点可定位',
-            'This pool currently rejects traffic; no node to locate'),
-      );
-      return;
-    }
-    final String? nodeId = current.node?.id;
-    if (nodeId == null || nodeId.isEmpty) {
-      showSkySnackBar(
-        context,
-        context.pick('本池暂无当前节点（空池或尚未测速）',
-            'No current node yet (empty pool or unmeasured)'),
-      );
-      return;
-    }
-    bool clearedSearch = false;
-    List<ExitNode> members = _sortedMembers(memberIds);
-    if (!members.any((ExitNode n) => n.id == nodeId)) {
-      if (_query.isNotEmpty) {
-        _query = '';
-        _queryController.clear();
-        clearedSearch = true;
-        members = _sortedMembers(memberIds);
-      }
-    }
-    final int index = members.indexWhere((ExitNode n) => n.id == nodeId);
-    if (index < 0) {
-      showSkySnackBar(
-        context,
-        context.pick('当前节点不在本池成员列表中',
-            'The current node is not in this pool member list'),
-      );
-      return;
-    }
-    setState(() {
-      if (_cap <= index) _cap = index + 1;
-      _highlightId = nodeId;
-    });
-    _highlightTimer?.cancel();
-    _highlightTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _highlightId = null);
-    });
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    await scrollRowIntoView(context, _rowKey(nodeId));
-    if (!mounted) return;
-    final bool excluded = _group.excludedIds.contains(nodeId);
-    if (clearedSearch || excluded) {
-      showSkySnackBar(
-        context,
-        excluded
-            ? context.pick('当前节点已被排除出本池，已定位到它',
-                'The current node is excluded from this pool; located it')
-            : context.pick('已清除池内搜索并定位当前节点',
-                'Cleared the in-pool search and located the current node'),
-      );
-    }
-  }
-
-  /// Sort drawer: 延迟 / 名称 / 地区， applied immediately, drawer
-  /// stays open. Favorite pinning is always on (not a switch);
-  /// the footer says so instead of the old inline 收藏置顶 text.
-  void _openSortDrawer() {
-    showFilterDrawer(
-      context,
-      title: '池内排序',
-      footerNote: context.pick(
-        '收藏节点始终置顶（全局收藏在仅本池收藏之前），排序只决定同层顺序。',
-        'Favorites always stay pinned (global before pool-only); '
-            'sort only orders within each layer.',
-      ),
-      sections: (BuildContext sheetContext) => <Widget>[
-        StatefulBuilder(
-          builder: (BuildContext context, StateSetter sheetSetState) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                for (final String mode in const <String>['延迟', '名称', '地区'])
-                  DrawerOptionTile(
-                    label: context.tr(mode),
-                    selected: _sortMode == mode,
-                    onTap: () {
-                      if (_controller != null) {
-                        _controller!.setPoolSortMode(_group.id, mode);
-                      } else {
-                        _localSortMode = mode;
-                      }
-                      sheetSetState(() {});
-                      setState(() {});
-                    },
-                  ),
-              ],
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  /// Member list for display: shared search / favorite pinning /
-  /// sort with the rule editor picker; excluded members sink.
-  List<ExitNode> _sortedMembers(List<String> ids) {
-    return filterSortPickerNodes(
-      ids.map(_nodeById).toList(),
-      query: _query,
-      sortMode: _sortMode,
-      favoriteScopeOf: (ExitNode n) =>
-          _controller?.favoriteScopeOf(_group.id, n.id) ?? FavoriteScope.none,
-      excludedIds: _group.excludedIds.toSet(),
-    );
-  }
-
-  int get _healthyCount => _group.candidateIds
-      .map(_nodeById)
-      .where((ExitNode n) => n.latencyMs > 0 && n.score >= 70)
-      .length;
-
-  Future<void> _showFavoriteScopeMenu(ExitNode node) async {
-    final AppController? controller = _controller;
-    if (controller == null) return;
-    await showNodeFavoriteScopeMenu(
-      context,
-      controller: controller,
-      poolId: _group.id,
-      poolName: _group.name,
-      node: node,
-      onChanged: () {
-        if (mounted) setState(() {});
-      },
-    );
-    if (mounted) setState(() {});
-  }
-
-  /// SnackBar with an action （恢复自动）, longer window and
-  /// floating placement above the bottom nav, like the proxy page.
-  void _showActionSnackBar(
-    String message, {
-    required String actionLabel,
-    required VoidCallback onAction,
-  }) {
-    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final double bottomMargin = keyboardUp
-        ? AppSpacing.lg
-        : AppSpacing.floatingNavClearance +
-            MediaQuery.viewPaddingOf(context).bottom;
-    messenger.clearSnackBars();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 6),
-        persist: false,
-        behavior: SnackBarBehavior.floating,
-        margin: EdgeInsets.fromLTRB(
-          AppSpacing.lg,
-          0,
-          AppSpacing.lg,
-          bottomMargin,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.seg),
-        ),
-        action: SnackBarAction(label: actionLabel, onPressed: onAction),
-      ),
-    );
-  }
-
-  /// One member row: tap selects (manual pin), trailing button
-  /// excludes/restores the node in the pool.
-  Widget _memberRow(ExitNode node) {
-    final bool excluded = _group.excludedIds.contains(node.id);
-    return Opacity(
-      opacity: excluded ? 0.45 : 1,
-      child: LocateGlow(
-        key: _rowKey(node.id),
-        highlighted: _highlightId == node.id,
-        child: NodePickerRow(
-          node: node,
-          selected: node.id == _currentExit.node?.id,
-          favoriteScope: _controller?.favoriteScopeOf(_group.id, node.id),
-          detourName: widget.detourNameOf?.call(node),
-          onNodeMenu:
-              widget.onNodeMenu == null ? null : () => widget.onNodeMenu!(node),
-          onFavoriteTap: () => _showFavoriteScopeMenu(node),
-          onDetailTap: _controller == null
-              ? null
-              : () => showNodeDetailSheet(
-                    context,
-                    controller: _controller!,
-                    node: node,
-                    onConfigChanged: () =>
-                        widget.engine?.notifyExternalConfigChange(),
-                  ),
-          // Standard template behaviour first: chain hops
-          // are read-only in every scope. Otherwise only
-          // the save target differs （规则指定 vs 固定本池）.
-          onTap: _group.isChain
-              ? () =>
-                  showSkySnackBar(context, '这是代理链的跳，点选不能改出口；改顺序或换跳请点「编辑代理链」')
-              : widget.onSelectionOverride != null
-                  ? excluded
-                      ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                      : () => widget.onSelectionOverride!(node.id)
-                  : excluded
-                      ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                      : () {
-                          final bool wasAuto = _group.mode != '手动选择';
-                          final String restoreLabel = _restoreLabel;
-                          _applyMode('手动选择', pinNodeId: node.id);
-                          widget.onMemberPinned?.call(node.id);
-                          if (wasAuto) {
-                            _showActionSnackBar(
-                              '池模式已设为手动 · 固定 ${node.name}（$_scopePhrase）'
-                              '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
-                              actionLabel: restoreLabel,
-                              onAction: _restoreAuto,
-                            );
-                          }
-                        },
-          removeAction: widget.isPool &&
-                  (widget.engine != null ||
-                      widget.onDraftNodeExcludedChanged != null) &&
-                  !_group.isChain
-              ? Tooltip(
-                  message: excluded ? '恢复到本池' : '从本池排除',
-                  child: TextButton(
-                    onPressed: () {
-                      if (_isDraft) {
-                        widget.onDraftNodeExcludedChanged
-                            ?.call(node.id, !excluded);
-                        showSkySnackBar(
-                          context,
-                          context.pick(
-                            excluded
-                                ? '${node.name} 已恢复，保存规则后生效'
-                                : '${node.name} 已排除，保存规则后生效',
-                            excluded
-                                ? '${node.name} restored in the own-pool '
-                                    'draft; saved in place with the rule'
-                                : '${node.name} excluded in the own-pool '
-                                    'draft; saved in place with the rule',
-                          ),
-                        );
-                        return;
-                      }
-                      if (_isStashedTemplate && _pool != null) {
-                        final List<String> ids =
-                            List<String>.of(_pool!.excludedNodeIds);
-                        if (excluded) {
-                          ids.remove(node.id);
-                        } else if (!ids.contains(node.id)) {
-                          ids.add(node.id);
-                        }
-                        widget.engine!.upsertPool(_pool!.copyWith(
-                          excludedNodeIds: ids,
-                          clearSelectedNodeId:
-                              !excluded && _pool!.selectedNodeId == node.id,
-                        ));
-                      } else {
-                        widget.engine!.setPoolNodeExcluded(
-                          _group.id,
-                          node.id,
-                          !excluded,
-                        );
-                      }
-                      showSkySnackBar(
-                        context,
-                        excluded
-                            ? '${node.name} 已恢复到本池（$_scopePhrase）'
-                            : '${node.name} 已从本池排除（$_scopePhrase）',
-                      );
-                    },
-                    child: Text(excluded ? '恢复' : '移出'),
-                  ),
-                )
-              : null,
-        ),
-      ),
-    );
-  }
-
-  /// DIRECT / REJECT specification rows for pools offering
-  /// those members: tapping pins the sentinel in manual mode
-  /// and persists it (compiler routes direct / rejects).
-  Widget _specialMemberRows() {
-    final core.ExitPool? pool = _pool;
-    if (pool == null || pool.isChain) return const SizedBox.shrink();
-    if (!pool.includeDirect && !pool.includeReject) {
-      return const SizedBox.shrink();
-    }
-    Widget row(String key, String label, String detail, String memberId) {
-      final bool picked = widget.onSelectionOverride != null
-          ? widget.selectionOverrideId == memberId
-          : pool.selectorType == core.SelectorType.manual &&
-              pool.selectedNodeId == memberId;
-      return SpecialNodePickerRow(
-        rowKey: ValueKey<String>(key),
-        label: label,
-        detail: detail,
-        picked: picked,
-        onTap: () {
-          if (widget.onSelectionOverride != null) {
-            widget.onSelectionOverride!(memberId);
-            return;
-          }
-          _applyMode('手动选择', pinNodeId: memberId);
-          widget.onMemberPinned?.call(memberId);
-          showSkySnackBar(context,
-              '池模式已设为手动 · 固定 $label（$_scopePhrase）${widget.connected ? '，配置热重载中' : '，下次连接生效'}');
-        },
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text('指定出口', style: AppText.of(context).caption()),
-        const SizedBox(height: AppSpacing.xs),
-        if (pool.includeDirect)
-          row('pool-panel-direct', '直连 DIRECT', '手动固定直连，不经代理',
-              core.kDirectMemberId),
-        if (pool.includeReject)
-          row('pool-panel-reject', '拦截 REJECT', '手动固定拦截，命中流量直接拒绝',
-              core.kRejectMemberId),
-        const SizedBox(height: AppSpacing.sm),
-      ],
-    );
-  }
-
   Widget _capsuleAction(IconData icon, String label, VoidCallback? onTap) {
     return Material(
       color: context.palette.surface,
@@ -1388,44 +1038,17 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
   }
 
-  Widget _showMoreRow(int shown, int total) {
-    if (shown >= total) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.md),
-      child: Center(
-        child: TextButton.icon(
-          onPressed: () => setState(() => _cap += _pageSize),
-          style: TextButton.styleFrom(
-            minimumSize: const Size(0, 44),
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          ),
-          icon: const Icon(Icons.expand_more, size: 18),
-          label: Text(
-            context.pick(
-              '显示更多（已显示 $shown / $total）',
-              'Show more ($shown / $total shown)',
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Top banner above the member list: current node name +
-  /// basis （手动固定 / 内核当前选择 / 预计 …) + protocol/latency,
-  /// with the shared ◎ 定位当前 button — the same design as the
-  /// rule editor's 手动指定节点 picker, so opening a long pool
-  /// never hides which node is current. Direct / reject / empty
-  /// pools say so in the banner and the button explains on tap.
-  Widget _currentNodeBanner(List<String> memberIds) {
+  /// Current-selection information banner (standalone panels
+  /// only; embedded cards state the current node in their
+  /// summary): current node name + basis （手动固定 / 内核当前
+  /// 选择 / 预计 …) + protocol/latency. Information only —
+  /// no locate button and no tap-to-pin; changing the node
+  /// goes through 编辑出口池.
+  Widget _currentNodeBanner() {
     final CurrentExit current = _currentExit;
     final String? nodeId = current.node?.id;
-    ExitNode? node;
-    if (nodeId != null && nodeId.isNotEmpty) {
-      final ExitNode resolved = _nodeById(nodeId);
-      if (resolved.id == nodeId) node = resolved;
-    }
+    final ExitNode? node =
+        nodeId == null || nodeId.isEmpty ? null : _nodeByIdOrNull(nodeId);
     final String basis = switch (current.basis) {
       CurrentExitBasis.manual => context.pick('手动固定', 'Manual pin'),
       CurrentExitBasis.kernel => context.pick('内核当前选择', 'Kernel selection'),
@@ -1449,50 +1072,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           ? '$basis · ${node.protocol} · ${node.latencyLabel}'
           : (current.isDirect || current.isReject ? basis : null),
       locateLabel: context.pick('定位当前', 'Locate current'),
-      locateHint: context.pick(
-          '在本池里找到当前生效的节点', 'Find the node currently in effect in this pool'),
-      onLocate: () => _locateCurrent(memberIds),
-    );
-  }
-
-  /// 定位当前 capsule for the embedded panel (no banner):
-  /// same locate behaviour, without restating the current
-  /// node the card summary already names.
-  Widget _locateCapsule(List<String> memberIds) {
-    return Material(
-      color: context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.pill),
-      child: InkWell(
-        onTap: () => _locateCurrent(memberIds),
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          decoration: BoxDecoration(
-            border: Border.all(color: context.palette.border),
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(Icons.my_location_outlined,
-                  size: 15, color: context.palette.textSecondary),
-              const SizedBox(width: AppSpacing.xs),
-              Flexible(
-                child: Text(
-                  context.pick('定位当前', 'Locate current'),
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      onLocate: null,
     );
   }
 
@@ -1502,8 +1082,9 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     final List<String> memberIds = group.allCandidateIds.isEmpty
         ? group.candidateIds
         : group.allCandidateIds;
-    final String editLabel =
-        widget.editLabel ?? (group.isChain ? '编辑代理链' : '编辑出口池');
+    // Edit entry everywhere: pen icon + 「编辑」 only
+    // （定版：去长文案，池/链同一按钮）.
+    const String editLabel = '编辑';
     final bool embedded = widget.embeddedInStandardCard;
     final bool showPoliciesSwitch = widget.isPool &&
         (widget.engine != null ||
@@ -1513,13 +1094,14 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         (widget.onEditPool != null ||
             widget.onSpeedTestGroup != null ||
             _canSetDefaultExit);
+    final CurrentExit current = _currentExit;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (group.isChain) ...<Widget>[
           Text(
-            '代理链 · ${group.chainIds.map((String id) => _nodeById(id).name).join(' → ')}'
-            '（最后一跳为出口；下方跳只读，改顺序/换跳点编辑，失效跳会让整条链不可用）',
+            '代理链 · ${group.chainIds.map(_nodeName).join(' → ')}'
+            '（最后一跳为出口；改顺序/换跳点「$editLabel」，失效跳会让整条链不可用）',
             style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -1647,92 +1229,53 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           ),
         ],
         const SizedBox(height: AppSpacing.md),
-        _specialMemberRows(),
-        if (memberIds.isEmpty)
+        // Information only from here: current selection
+        // (standalone), member / health counts (standalone —
+        // embedded cards state them in summary + 信息）, the
+        // flow line, and where nodes are chosen. No member
+        // list in any surface.
+        if (!embedded) ...<Widget>[
+          _currentNodeBanner(),
+          const SizedBox(height: AppSpacing.sm),
           Text(
-            '池内暂无节点，点「$editLabel」添加。',
-            style: AppText.of(context).caption(),
-          )
-        else ...<Widget>[
-          // Standalone: current-node banner first (with the
-          // one ◎ 定位当前 button). Embedded in a standard
-          // card the head summary already names the current
-          // node, so no banner repeats it — 定位当前 moves
-          // into the member header as a capsule.
-          if (!embedded) ...<Widget>[
-            _currentNodeBanner(memberIds),
-            const SizedBox(height: AppSpacing.sm),
-          ],
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(
-                embedded
-                    ? context.pick('池内节点', 'Pool members')
-                    : context.pick(
-                        '池内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
-                        'Pool members · healthy $_healthyCount/${group.candidateIds.length}',
-                      ),
-                style: AppText.of(context).caption(),
-              ),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.xs,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  if (embedded) _locateCapsule(memberIds),
-                  SummaryCapsule(
-                    label: '${context.tr(_sortMode)} ★',
-                    icon: Icons.swap_vert,
-                    emphasised: _sortMode != '延迟',
-                    onTap: _openSortDrawer,
+            memberIds.isEmpty
+                ? context.pick('成员 0 个', 'Members: 0')
+                : context.pick(
+                    '成员 ${memberIds.length} 个 · 健康 $_healthyCount/${group.candidateIds.length}'
+                    '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+                    'Members: ${memberIds.length} · healthy '
+                        '$_healthyCount/${group.candidateIds.length}'
+                    '${group.excludedIds.isEmpty ? '' : ' · excluded ${group.excludedIds.length}'}',
                   ),
-                ],
-              ),
-            ],
+            style: AppText.of(context).caption(),
           ),
-          const SizedBox(height: AppSpacing.sm),
-          TextField(
-            controller: _queryController,
-            onChanged: (String v) => setState(() {
-              _query = v;
-              _cap = _pageSize;
-            }),
-            style: AppText.of(context).body(),
-            decoration: skyInputDecoration(
-              context,
-              label: context.tr('搜索池内节点'),
-              hint: context.tr('名称、地区、协议或订阅'),
-              icon: Icons.search,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Builder(
-            builder: (BuildContext context) {
-              final List<ExitNode> members = _sortedMembers(memberIds);
-              if (members.isEmpty) {
-                return Text(
-                  '没有匹配的节点',
-                  style: AppText.of(context).caption(),
-                );
-              }
-              final int shown = members.length < _cap ? members.length : _cap;
-              return Column(
-                children: <Widget>[
-                  for (int i = 0; i < shown; i++) ...<Widget>[
-                    _memberRow(members[i]),
-                    if (i != members.length - 1)
-                      const SizedBox(height: AppSpacing.sm),
-                  ],
-                  _showMoreRow(shown, members.length),
-                ],
-              );
-            },
-          ),
+          const SizedBox(height: AppSpacing.xs),
         ],
+        if (current.node != null && !group.isChain) ...<Widget>[
+          Text(
+            context.pick('走向：本机 → 当前选中节点 → 目标',
+                'Flow: this device → current node → target'),
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+        ],
+        // Chain pools already state the edit entry in the
+        // hop line above; ordinary pools point at the editor
+        // as the one place nodes are chosen / changed.
+        if (!group.isChain)
+          Text(
+            memberIds.isEmpty
+                ? context.pick(
+                    '池内暂无节点，点「$editLabel」添加。',
+                    'No nodes in this pool yet; add some via "$editLabel".',
+                  )
+                : context.pick(
+                    '选/换节点、增减成员、排除节点都点「$editLabel」。',
+                    'Pick or change nodes, add or remove members '
+                        'and exclude nodes via "$editLabel".',
+                  ),
+            style: AppText.of(context).caption(),
+          ),
       ],
     );
   }

@@ -101,7 +101,7 @@ void main() {
           extraActions: <Widget>[
             PoolBottomAction(
               icon: Icons.edit_outlined,
-              label: '编辑出口池',
+              label: '编辑',
               onTap: () {},
             ),
           ],
@@ -131,7 +131,7 @@ void main() {
     expect(find.textContaining('当前延迟'), findsNothing);
     // Bottom bar: 编辑 left of 测速 left of 更多, same row,
     // 更多 at the bottom-right.
-    final Offset edit = tester.getCenter(find.text('编辑出口池'));
+    final Offset edit = tester.getCenter(find.text('编辑'));
     final Offset speed = tester.getCenter(find.text('测速'));
     final Offset more = tester.getCenter(find.text('更多'));
     expect(edit.dx, lessThan(speed.dx));
@@ -229,14 +229,17 @@ void main() {
     // Host card owns summary + bottom actions: panel repeats
     // neither the current banner nor the capsules.
     expect(find.text('本池当前节点'), findsNothing);
-    expect(find.text('编辑出口池'), findsNothing);
+    expect(find.text('编辑'), findsNothing);
     expect(find.text('测速本池'), findsNothing);
     expect(find.text('设为默认出口'), findsNothing);
-    // Locate + enable switch + member header stay.
-    expect(find.text('定位当前'), findsOneWidget);
+    // No member list: no locate, no member header, no rows.
+    // Enable switch + edit-entry note stay.
+    expect(find.text('定位当前'), findsNothing);
     expect(find.text('启用策略'), findsOneWidget);
-    expect(find.text('池内节点'), findsOneWidget);
+    expect(find.text('池内节点'), findsNothing);
     expect(find.textContaining('池内节点 · 健康'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    expect(find.textContaining('选/换节点'), findsOneWidget);
     // Scope note exactly once.
     expect(find.textContaining('共用出口：改这里'), findsOneWidget);
     // Mode segments: 3 + 2 rows, labels whole on one line.
@@ -292,11 +295,20 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.text('本池当前节点'), findsOneWidget);
-    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
     expect(find.textContaining('共用出口：改这里'), findsOneWidget);
-    // Capsules hug the right edge, not the left.
-    final double editRight = tester.getTopRight(find.text('编辑出口池')).dx;
-    expect(editRight, greaterThan(390 / 2));
+    // Information only: member/health counts, flow, edit
+    // entry — no list, no locate.
+    expect(find.textContaining('成员 1 个 · 健康'), findsOneWidget);
+    expect(find.textContaining('选/换节点'), findsOneWidget);
+    expect(find.text('定位当前'), findsNothing);
+    expect(find.text('搜索池内节点'), findsNothing);
+    // Capsules hug the right edge, not the left (the last
+    // capsule's right edge is past mid-width; 编辑 itself is
+    // now just pen icon + two chars).
+    final double speedRight = tester.getTopRight(find.text('测速本池')).dx;
+    expect(speedRight, greaterThan(390 / 2));
+    expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
   });
 }

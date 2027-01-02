@@ -101,8 +101,6 @@ void main() {
 
     test('restore-recommended and pool terminology', () {
       expect(en.tr('恢复推荐'), 'Restore recommended settings');
-      expect(en.tr('池内排序'), 'Sort pool members');
-      expect(en.tr('搜索池内节点'), 'Search nodes in pool');
       expect(en.tr('测速本池'), 'Test this pool');
       expect(en.tr('末尾（兜底之前）'), 'At the end (before fallback)');
       expect(en.tr('★ 推荐'), '★ Recommended');
@@ -152,7 +150,7 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('locate labels keep scope, hint explains it',
+    testWidgets('picker banner names pick; locate is template capsule',
         (WidgetTester tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -167,15 +165,13 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('定位已选'), findsOneWidget);
+      // Banner title + designated-row label; no second locate
+      // button in the banner (the template ◎ capsule locates,
+      // hidden here because the short list cannot scroll).
+      expect(find.text('当前指定'), findsOneWidget);
+      expect(find.text('当前选中'), findsOneWidget);
+      expect(find.text('定位已选'), findsNothing);
       expect(find.text('定位当前'), findsNothing);
-      final Tooltip tooltip = tester.widget<Tooltip>(
-        find.ancestor(
-          of: find.text('定位已选'),
-          matching: find.byType(Tooltip),
-        ),
-      );
-      expect(tooltip.message, '在本列表里找到已指定的节点');
     });
   });
 
