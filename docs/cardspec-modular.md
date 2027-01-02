@@ -1,6 +1,6 @@
 # CardSpec 模块化卡片（实验分支）
 
-分支：`experiment/cardspec-modular`，基线主线 #174（67e1159）。
+分支：`experiment/cardspec-modular`，基线主线 #176（656d95c，卡规矩最终版）。
 本分支只验证效果，不合主线；合并前需与主线定版规矩逐条对齐。
 
 ## 做法

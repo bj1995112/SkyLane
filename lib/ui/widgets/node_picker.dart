@@ -321,8 +321,9 @@ Future<void> showNodeFavoriteScopeMenu(
 /// 编辑多选， 池编辑成员勾选， 全局搜索定位）, rendered through
 /// the one [SkyCardTemplate] （定版 2027-01-01): left the flag
 /// badge, bold full-wrapping name and a summary hard-capped
-/// at four fields （协议 / 延迟 / 来源； favorite scope / hop /
-/// other-pool chips live in the attribute row); bottom bar
+/// at four fields （协议 / 延迟 / 来源； hop / other-pool
+/// chips — capped, overflow counted — live in the attribute
+/// row, favorite state only on the star); bottom bar
 /// right-to-left — 「更多」 rightmost, then [removeAction],
 /// then the favorite star (no ⓘ anywhere). Selected state is
 /// stated exactly once, by a check: the entrance's own
@@ -396,8 +397,11 @@ class NodePickerRow extends StatefulWidget {
   /// shown as a chip so order survives sorting / searching.
   final int? orderIndex;
 
-  /// Extra wording appended to the protocol line （池编辑的
-  /// 地区 · 来源）.
+  /// Legacy extra wording （池编辑的地区 · 来源）: no longer
+  /// spliced into the summary protocol line — 地区 lives in
+  /// the expanded detail and 来源 is its own summary field,
+  /// so the same facts are never said twice. Kept so
+  /// existing callers compile unchanged.
   final String? extraDetail;
 
   @override
@@ -424,7 +428,6 @@ class _NodePickerRowState extends State<NodePickerRow> {
     final Widget? leadingControl = widget.leadingControl;
     final Widget? trailingControl = widget.trailingControl;
     final int? orderIndex = widget.orderIndex;
-    final String? extraDetail = widget.extraDetail;
     // 国旗去重：名称自带旗帜 emoji 时徽标已显示同一面旗，
     // 展示名去掉开头旗帜，避免一卡两旗。
     final String displayName = node.name.replaceFirst(
@@ -442,19 +445,14 @@ class _NodePickerRowState extends State<NodePickerRow> {
     bool shows(CardInfoField field) =>
         style == null || style.fields.contains(field);
 
-    // Attribute-row chips under the title （收藏作用域 /
-    // 跳序 / 其他池当前 / 信息·不支持）; the summary below
-    // keeps protocol / latency only, nothing said twice.
+    // Attribute-row chips under the title （跳序 / 其他池
+    // 当前 / 信息·不支持）; the summary below keeps
+    // protocol / latency / source, nothing said twice.
+    // 收藏只由右列星标表示（颜色+圆点分作用域，点按改），
+    // 不再叠一枚收藏芯片重复状态。多池当前芯片封顶两枚，
+    // 其余合并成一枚计数，完整名单进展开详情。
+    const int maxOtherPoolChips = 2;
     final List<Widget> chips = <Widget>[
-      if (!node.isInfo &&
-          favoriteScope != null &&
-          favoriteScope != FavoriteScope.none)
-        TagChip(
-          label: nodeFavoriteScopeLabel(favoriteScope),
-          color: favoriteScope == FavoriteScope.poolOnly
-              ? AppColors.accentViolet
-              : context.palette.warning,
-        ),
       if (orderIndex != null)
         TagChip(
           label: context.pick(
@@ -463,11 +461,19 @@ class _NodePickerRowState extends State<NodePickerRow> {
           ),
           color: AppColors.accentViolet,
         ),
-      for (final String poolName in otherPoolNames)
+      for (final String poolName in otherPoolNames.take(maxOtherPoolChips))
         TagChip(
           label: context.pick(
             '$poolName 当前',
             '$poolName current',
+          ),
+          color: AppColors.accentBlue,
+        ),
+      if (otherPoolNames.length > maxOtherPoolChips)
+        TagChip(
+          label: context.pick(
+            '+${otherPoolNames.length - maxOtherPoolChips} 个池当前',
+            '+${otherPoolNames.length - maxOtherPoolChips} more pools current',
           ),
           color: AppColors.accentBlue,
         ),
@@ -533,14 +539,24 @@ class _NodePickerRowState extends State<NodePickerRow> {
     final VoidCallback? moreTap =
         node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap);
     // 来源进摘要（节点字段归属：协议 / 延迟 / 来源，摘要
-    // 硬封四字段；选中态由勾选表示，不占摘要字段），
-    // 展开内容只留地区/标签，不重复来源。
+    // 硬封四字段；选中态由勾选表示，不占摘要字段）。
+    // 地区 / 标签 / 中转 / 芯片封顶外的其余池当前名单
+    // 进展开详情，不拼进摘要协议行、不与摘要重复。
     final String detailLine = <String>[
       if (node.regionName.isNotEmpty)
         node.city.isEmpty
             ? node.regionName
             : '${node.regionName} · ${node.city}',
       if (node.tags.isNotEmpty) node.tags.join(' · '),
+      if (detourName != null && detourName.isNotEmpty)
+        context.pick('经 $detourName 中转', 'Via $detourName'),
+      if (otherPoolNames.length > 2)
+        context.pick(
+          '另有 ${otherPoolNames.length - 2} 个池当前：'
+              '${otherPoolNames.skip(2).join('、')}',
+          'Also current in ${otherPoolNames.length - 2} more pools: '
+              '${otherPoolNames.skip(2).join(', ')}',
+        ),
     ].join(' · ');
 
     final Widget row = Semantics(
@@ -658,9 +674,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
                         ? context.tr('订阅信息 · 不是可用出口')
                         : node.isUnsupported
                             ? context.tr(unsupportedNodeDetailLabel(node))
-                            : '${node.protocol}'
-                                '${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}'
-                                '${detourName == null ? '' : ' · 经 $detourName 中转'}',
+                            // 协议字段只说协议；地区/中转进展开，
+                            // 来源是摘要自己的字段。
+                            : node.protocol,
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
@@ -695,8 +711,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                     widget: CardInfoView(style: style, items: <CardInfoItem>[
                     CardInfoItem(
                       field: CardInfoField.protocol,
-                      value:
-                          '${node.protocol}${extraDetail == null || extraDetail.isEmpty ? '' : ' · $extraDetail'}${detourName == null ? '' : ' · 经 $detourName 中转'}',
+                      value: node.protocol,
                     ),
                     if (node.latencyLabel.isNotEmpty)
                       CardInfoItem(
@@ -770,8 +785,9 @@ class _NodePickerRowState extends State<NodePickerRow> {
                   ),
               ],
               gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
-              // 展开内容整宽在下：地区/来源/标签（摘要已说的
-              // 协议/延迟/收藏不重复，「更多」 在功能区不重复）。
+              // 展开内容整宽在下：地区/标签/中转/其余池
+              // 当前（摘要已说的协议/延迟/来源不重复，
+              // 收藏只看星标，「更多」 在功能区不重复）。
               expansion: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -801,6 +817,10 @@ class _NodePickerRowState extends State<NodePickerRow> {
         ? row
         : SkyCard(
             style: style,
+            // 节点行高度随内容（展开详情/长名换行），与
+            // 代理标准卡一致忽略固定高度；编辑器因此不
+            // 给代理/节点层显示自适应高度死设置。
+            ignoreFixedHeight: true,
             contentPadding: EdgeInsets.zero,
             child: row,
           );
@@ -832,7 +852,12 @@ class _NodePickerRowState extends State<NodePickerRow> {
               '${context.pick('点按改作用域', 'tap to change scope')}',
       child: Semantics(
         button: true,
-        label: context.tr('收藏（选作用域）'),
+        // 星标是收藏状态的唯一表示：语义标签带作用域，
+        // 读屏也能分清全局/本池，不靠颜色猜。
+        label: favoriteScope == FavoriteScope.none
+            ? context.tr('收藏（选作用域）')
+            : '${context.tr(nodeFavoriteScopeLabel(favoriteScope))}'
+                ' · ${context.pick('点按改作用域', 'tap to change scope')}',
         child: Material(
           color: AppColors.transparent,
           shape: const CircleBorder(),

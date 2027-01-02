@@ -1513,8 +1513,32 @@ class CardInfoView extends StatelessWidget {
     );
   }
 
+  /// 详细行（定版展开信息左对齐）：标签定宽一列——列宽取
+  /// 本卡最长标签的实测宽（随样式字号与系统字号），每行
+  /// 同宽；值紧跟标签左对齐、长值在值列内整宽换行。
+  /// 不标签贴左值贴右成墙、不两端对齐。任一行有图标时
+  /// 每行都留图标位，标签列不错位。
   Widget _rows(
       BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
+    final TextStyle labelStyle = _labelStyle(visual);
+    final TextScaler scaler = MediaQuery.textScalerOf(context);
+    final TextDirection direction = Directionality.of(context);
+    double labelWidth = 0;
+    for (final CardInfoItem item in visible) {
+      final TextPainter painter = TextPainter(
+        text: TextSpan(text: _label(context, item), style: labelStyle),
+        textDirection: direction,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      if (painter.width > labelWidth) labelWidth = painter.width;
+      painter.dispose();
+    }
+    // 异常长标签封顶并在列内换行，不把值挤没。
+    final double columnWidth =
+        labelWidth.clamp(0, 96 * visual.fontScale * scaler.scale(1));
+    final bool hasIcon = visible.any((CardInfoItem i) => i.icon != null);
+    final double iconSlot = 15 * visual.fontScale + AppSpacing.sm;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1523,17 +1547,35 @@ class CardInfoView extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              if (visible[i].icon != null) ...<Widget>[
-                Icon(visible[i].icon,
-                    size: 15 * visual.fontScale, color: visual.subtitleColor),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Text(_label(context, visible[i]), style: _labelStyle(visual)),
-              SizedBox(width: AppSpacing.md * visual.density.factor),
+              if (hasIcon)
+                SizedBox(
+                  width: iconSlot,
+                  child: visible[i].icon == null
+                      ? null
+                      : Align(
+                          alignment: Alignment.centerLeft,
+                          child: Icon(visible[i].icon,
+                              size: 15 * visual.fontScale,
+                              color: visual.subtitleColor),
+                        ),
+                ),
+              SizedBox(
+                width: columnWidth,
+                child: Text(
+                  _label(context, visible[i]),
+                  textAlign: TextAlign.start,
+                  softWrap: true,
+                  overflow: TextOverflow.visible,
+                  style: labelStyle,
+                ),
+              ),
+              SizedBox(width: AppSpacing.sm * visual.density.factor),
               Expanded(
                 child: Text(
                   visible[i].value,
-                  textAlign: TextAlign.end,
+                  textAlign: TextAlign.start,
+                  softWrap: true,
+                  overflow: TextOverflow.visible,
                   style: _valueStyle(context, visual, visible[i]),
                 ),
               ),
