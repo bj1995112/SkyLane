@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2027-01-01T06:27:44.940828Z",
+  "generatedAt": "2027-01-02T18:19:01.483863Z",
   "scope": "default+dustinwin",
   "sets": [
     {
@@ -189,8 +189,8 @@
       "tag": "geosite-cn",
       "file": "geosite-cn.srs",
       "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-      "size": 62095,
-      "sha256": "cab64a7cbfb5e7a176865506d6843a70da5090f2d1a22ec2ea1318725911e672"
+      "size": 62094,
+      "sha256": "5d731027d8893aaaf0224e378e958dbfa5846f17d8ecb1dd21f1e4f0d36e0b27"
     },
     {
       "tag": "geosite-cn@dustinwin",
