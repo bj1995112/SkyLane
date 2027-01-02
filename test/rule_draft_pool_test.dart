@@ -231,6 +231,9 @@ Future<void> _openExistingRule(WidgetTester tester, String name) async {
 Future<void> _pickRegionAndSave(WidgetTester tester,
     {bool english = false}) async {
   await _tapVisible(tester, find.text('编辑').last);
+  // 筛选条件默认收纳，先展开再点地区芯片。
+  await _tapVisible(
+      tester, find.byKey(const ValueKey<String>('node-template-filter-toggle')));
   await _tapVisible(tester, find.textContaining('日本 JP · 2').first);
   // The pool editor's own save returns to the rule editor draft.
   await _tapVisible(tester, find.text('保存').last);

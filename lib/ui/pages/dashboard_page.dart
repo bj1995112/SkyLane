@@ -4931,24 +4931,9 @@ class _DashboardPageState extends State<DashboardPage>
           ),
       ],
       content: _poolPanel(pool, embeddedInStandardCard: true),
-      // 走向说明在面板信息段（同一模板一处）；操作段只留
-      // 故障切换事件与链池操作。
-      actions: failoverEvent == null && !pool.isChain
-          ? const SizedBox.shrink()
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (failoverEvent != null)
-                  Text(
-                    failoverEvent.describe(english: context.l10n.isEnglish),
-                    style: AppText.of(context).caption(),
-                  ),
-                // 链池展开操作区：删除入口 + 失败走向提醒 +
-                // 禁用的兜底跳过开关（与代理页同一口径）。
-                if (pool.isChain) _chainPoolOps(pool),
-              ],
-            ),
+      // 走向说明与故障切换事件在面板信息段（同一模板一处，
+      // 与代理页共用）；操作段只留链池操作，不重复事件。
+      actions: pool.isChain ? _chainPoolOps(pool) : const SizedBox.shrink(),
     );
     if (!padded) return card;
     return Padding(
