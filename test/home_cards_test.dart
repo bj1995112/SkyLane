@@ -174,9 +174,9 @@ void main() {
 
     // Drag the first card down: order changes and persists.
     final List<String> beforeDrag = controller.homeCardIds;
-    await reveal(find.byIcon(Icons.drag_handle).first, -300);
+    await reveal(find.byIcon(Icons.drag_indicator).first, -300);
     final TestGesture gesture = await tester.startGesture(
-      tester.getCenter(find.byIcon(Icons.drag_handle).first),
+      tester.getCenter(find.byIcon(Icons.drag_indicator).first),
     );
     await tester.pump(const Duration(milliseconds: 100));
     for (int i = 0; i < 14; i++) {

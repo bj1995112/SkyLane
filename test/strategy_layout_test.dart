@@ -55,10 +55,18 @@ void main() {
       CardKind.of(scope: CardStyleScope.strategy, slotId: 'strategy.flow'),
       CardKind.strategyFlow,
     );
-    expect(CardKind.strategy.previewKinds,
-        <CardKind>[CardKind.strategyScene, CardKind.strategyFlow]);
+    expect(
+      CardKind.of(scope: CardStyleScope.strategy, slotId: 'strategy.content'),
+      CardKind.strategyContent,
+    );
+    expect(CardKind.strategy.previewKinds, <CardKind>[
+      CardKind.strategyScene,
+      CardKind.strategyFlow,
+      CardKind.strategyContent,
+    ]);
     expect(CardKind.strategyScene.fields, isEmpty);
     expect(CardKind.strategyFlow.fields, isEmpty);
+    expect(CardKind.strategyContent.fields, isEmpty);
 
     CardStyleConfig config = CardStyleConfig.factory.withPatch(
       const CardStylePatch(appearance: CardAppearance.deepSeaNight),
@@ -80,6 +88,22 @@ void main() {
             .resolve(scope: CardStyleScope.strategy, slotId: 'strategy.flow')
             .appearance,
         CardAppearance.deepSeaNight);
+    // 内容区 own slot: restyling flow must not sync content
+    // (real-device report: the two cards shared strategy.flow).
+    config = config.withPatch(
+      const CardStylePatch(appearance: CardAppearance.mint),
+      slotId: 'strategy.flow',
+    );
+    expect(
+        config
+            .resolve(scope: CardStyleScope.strategy, slotId: 'strategy.content')
+            .appearance,
+        CardAppearance.deepSeaNight);
+    expect(
+        config
+            .resolve(scope: CardStyleScope.strategy, slotId: 'strategy.flow')
+            .appearance,
+        CardAppearance.mint);
     // Rule cards keep the rules scope, untouched by strategy.
     expect(config.resolve(scope: CardStyleScope.rules).appearance,
         CardAppearance.creamGradient);

@@ -91,7 +91,8 @@ void main() {
     });
   });
 
-  testWidgets('PoolStandardCard 展开三段信息/池设置/引用与管理，槽位操作折叠展开同一批', (WidgetTester tester) async {
+  testWidgets('PoolStandardCard 展开三段信息/池设置/引用与管理，槽位操作折叠展开同一批',
+      (WidgetTester tester) async {
     Widget card(bool expanded) => MaterialApp(
           theme: AppTheme.light(),
           home: Scaffold(
@@ -151,8 +152,8 @@ void main() {
             find.byKey(const ValueKey<String>('pool-card-section-pool-a-信息')))
         .dy;
     final double opsY = tester
-        .getTopLeft(
-            find.byKey(const ValueKey<String>('pool-card-section-pool-a-引用与管理')))
+        .getTopLeft(find
+            .byKey(const ValueKey<String>('pool-card-section-pool-a-引用与管理')))
         .dy;
     final double contentY = tester
         .getTopLeft(
@@ -177,9 +178,18 @@ void main() {
     expect(source, contains('换节点点操作段「换节点」；改成池出口点「改专属 / 改共用」。'));
     expect(source, contains("'改专属'"));
     expect(source, contains("'改共用'"));
-    // 链编辑选节点走统一 NodePickerList，不另造选节点 UI。
-    expect(source, contains('所有选节点处共用全部节点模板'));
+    // 链新编辑器（今晚定版）：subscriptions 不再内嵌链编辑，
+    // 改走共用 ChainHopsEditor；链换节点在编辑器内走统一
+    // NodePickerList（NodeTemplate single 的兼容壳），
+    // 不另造选节点 UI。
+    expect(source, contains('ChainHopsEditor('));
     expect(source, contains('NodePickerList('));
+    final String chainSource =
+        File('lib/ui/widgets/chain_hops_editor.dart').readAsStringSync();
+    expect(chainSource, contains('NodePickerList('));
+    final String pickerSource =
+        File('lib/ui/widgets/node_picker.dart').readAsStringSync();
+    expect(pickerSource, contains('NodeTemplateMode.single'));
   });
 
   testWidgets('全部节点 NodeTemplate browse：测速/已选标签×/收藏置顶/短列表无胶囊',
@@ -244,18 +254,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // 模板 browse：测速 + 改测速链接第一屏可见，
-    // 无池属性/勾选框。
-    expect(find.byKey(const ValueKey<String>('node-template-probe')),
+    // 展开外壳操作一排：测速 + 改测速链接第一屏可见，
+    // 模板无探针行，无池属性/勾选框。
+    expect(find.byKey(const ValueKey<String>('all-nodes-speed-test')),
         findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('node-template-probe')),
+        findsNothing);
     expect(find.text('测速'), findsOneWidget);
-    expect(find.textContaining('测速测全部节点'), findsOneWidget);
     expect(find.text('改测速链接'), findsOneWidget);
     expect(find.byType(Checkbox), findsNothing);
     // 当前选中=兜底池出口（节点乙），走向一行不重复状态。
     expect(find.text('当前选中'), findsOneWidget);
-    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
-    expect(find.textContaining('当前选中是兜底池'), findsOneWidget);
+    expect(find.textContaining('当前是兜底池（默认出口）的出口'), findsOneWidget);
     // 卡头摘要：节点总数/当前。
     expect(find.textContaining('节点 3 个'), findsWidgets);
     // 收藏本组内置顶：节点丙在节点甲上方。

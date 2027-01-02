@@ -874,6 +874,89 @@ class SegmentedCapsule extends StatelessWidget {
   }
 }
 
+/// The one pool-mode selector, shared by the expanded pool
+/// card and the pool editor sheet (same entry, different
+/// pages — one control, one order): 自动 / 智能 / 手动 /
+/// 故障转移 / 负载均衡 in one row, segment widths allocated
+/// by measured label width （两字档窄、四字档宽） with tight
+/// segment padding so every label stays whole at phone card
+/// width. Only when the measured labels truly cannot all
+/// stay whole in one row — narrow screen, large text scale,
+/// or long English labels — does it fall back to 3 + 2 rows
+/// instead of wrapping or ellipsizing a label.
+class PoolModeSegmentsControl extends StatelessWidget {
+  const PoolModeSegmentsControl({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  static const List<String> options = <String>[
+    '自动',
+    '智能',
+    '手动',
+    '故障转移',
+    '负载均衡',
+  ];
+
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final TextStyle labelStyle = AppText.of(context).body().copyWith(
+              fontSize: AppType.bodyCompact,
+              fontWeight: FontWeight.w600,
+            );
+        final List<double> labelWidths = <double>[];
+        for (final String option in options) {
+          final TextPainter painter = TextPainter(
+            text: TextSpan(text: context.tr(option), style: labelStyle),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout();
+          labelWidths.add(painter.width);
+          painter.dispose();
+        }
+        // Track padding (xs both sides) + every label whole
+        // plus its xxs segment padding.
+        final double oneRowWidth = AppSpacing.xs * 2 +
+            labelWidths.fold<double>(
+                0, (double sum, double w) => sum + w + AppSpacing.xxs * 2);
+        if (constraints.maxWidth >= oneRowWidth) {
+          return SegmentedCapsule(
+            options: options,
+            selected: selected,
+            onSelected: onSelected,
+            segmentHorizontalPadding: AppSpacing.xxs,
+            flexes: <int>[
+              for (final double w in labelWidths) (w + AppSpacing.md).round(),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SegmentedCapsule(
+              options: options.sublist(0, 3),
+              selected: selected,
+              onSelected: onSelected,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            SegmentedCapsule(
+              options: options.sublist(3),
+              selected: selected,
+              onSelected: onSelected,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// Rounded box with a dashed border (add-entry tiles).
 class DashedBorderBox extends StatelessWidget {
   const DashedBorderBox({

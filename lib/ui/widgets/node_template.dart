@@ -6,6 +6,17 @@
 /// Browse ([NodeTemplateMode.browse], 全部节点）:
 ///  * no pool attributes (the caller simply passes no
 ///    [NodeTemplate.header]), no checkboxes;
+///  * tapping the card only expands / collapses; setting
+///    the current exit is the explicit 「设为当前」 text
+///    button in the bottom row (non-current rows only),
+///    reported through [NodeTemplate.onNodeTap];
+///
+/// Batch delete ([NodeTemplateMode.batchDelete], 全部节点
+/// 批量管理）: same checkbox visuals as edit, but an
+/// independent caller-owned selection reported through
+/// [NodeTemplate.onBatchSelectionChanged]. Conditions only
+/// filter display (like browse) — they never re-check by
+/// condition and never touch pool membership.
 ///  * tapping a condition only filters what is displayed;
 ///  * [NodeTemplate.currentNodeId] is the 兜底池 current exit,
 ///    stated once by a text label on its row;
@@ -22,7 +33,12 @@
 ///  * every node carries a checkbox; membership is exactly
 ///    the checked set (plus 直连/拦截 sentinels when checked);
 ///  * [NodeTemplate.currentNodeId] is this pool's current
-///    exit, same text label as browse;
+///    exit / manual landing, same text label as browse;
+///  * tapping card / flag / title only toggles the check;
+///    re-designating current / landing is the explicit
+///    [NodeTemplate.setCurrentLabel] text button on
+///    checked non-current rows (sentinels included),
+///    reported through [NodeTemplate.onCurrentChanged];
 ///  * last action decides the membership mode:
 ///    - tapping a filter condition re-checks by condition
 ///      (only hits stay checked). With the 自动加入新节点
@@ -88,13 +104,14 @@ import 'node_picker.dart';
 /// each entrance with this template; no second node-picker
 /// UI remains.
 ///
-/// browse: conditions filter display only, row tap is the
-/// caller's action. edit: checkboxes, last-action
-/// membership mode. single: one designated node
+/// browse: conditions filter display only, row tap
+/// expands, 「设为当前」 button is the caller's action.
+/// edit: checkboxes, last-action membership mode, row
+/// tap toggles the check. single: one designated node
 /// ([NodeTemplate.currentNodeId] + label), tap re-designates
 /// through [NodeTemplate.onNodeTap]. ordered: caller-owned
 /// order list with 第 N 跳 chips.
-enum NodeTemplateMode { browse, edit, single, ordered }
+enum NodeTemplateMode { browse, edit, single, ordered, batchDelete }
 
 /// 显示范围 condition.
 enum NodeDisplayScope {
@@ -354,6 +371,7 @@ class NodeTemplate extends StatefulWidget {
     this.mode = NodeTemplateMode.browse,
     this.currentNodeId,
     this.currentLabel = '当前选中',
+    this.setCurrentLabel = '设为当前',
     this.header,
     this.footer,
     this.initialConditions = const NodeFilterConditions(),
@@ -368,6 +386,8 @@ class NodeTemplate extends StatefulWidget {
     this.onCurrentChanged,
     this.selectedOrder = const <String>[],
     this.onToggleOrdered,
+    this.batchSelectedIds = const <String>{},
+    this.onBatchSelectionChanged,
     this.onProbe,
     this.probeLabel = '测速',
     this.onEditProbeUrl,
@@ -392,6 +412,13 @@ class NodeTemplate extends StatefulWidget {
   /// the state, no dot.
   final String? currentNodeId;
   final String currentLabel;
+
+  /// Bottom-row text button that explicitly designates a
+  /// non-current row: 「设为当前」 (browse / manual pool) or
+  /// 「设为落位」 (non-manual pool edit). The current /
+  /// landing row shows [currentLabel] chip instead and no
+  /// button; unchecked edit rows show no button either.
+  final String setCurrentLabel;
 
   /// Caller-injected header: pool attributes in edit, the
   /// designated-node banner in single/ordered entrances.
@@ -436,20 +463,21 @@ class NodeTemplate extends StatefulWidget {
   /// transient conditions that must not be saved).
   final ValueChanged<NodeFilterConditions>? onConditionsChanged;
 
-  /// Browse row tap (e.g. pin as 兜底池 exit) and single
-  /// pick （规则手动指定 / 前置节点 / 测速选节点 / 链换节点）.
-  /// Edit row taps never call this (see [onCurrentChanged]);
-  /// ordered taps go through [onToggleOrdered].
+  /// Browse 「设为当前」 button (pin as 兜底池 exit) and
+  /// single row-tap pick （规则手动指定 / 前置节点 / 测速选
+  /// 节点 / 链换节点）. Browse row taps only expand and
+  /// never call this; edit / batch row taps toggle the
+  /// check and never call this; ordered taps go through
+  /// [onToggleOrdered].
   final ValueChanged<ExitNode>? onNodeTap;
 
-  /// Edit only: tapping an already-checked node's row
-  /// re-designates it as the pool's 当前选中 (the manual pin /
-  /// switch-back landing) without changing membership — the
-  /// checkbox alone toggles membership. Tapping an unchecked
-  /// row checks it as before. Null keeps the old behaviour
-  /// (row tap toggles membership). Without this, changing
-  /// the pinned node in the editor meant unchecking members
-  /// until the fallback landing happened to be the target.
+  /// Edit only: the explicit [setCurrentLabel] button on a
+  /// checked non-current row (sentinels included)
+  /// re-designates it as the pool's 当前选中 / 手动落位
+  /// without changing membership. Row / flag / title taps
+  /// only toggle the check. The caller keeps this in
+  /// editor-local state until save — nothing is persisted
+  /// by the tap itself. Null hides the button.
   final ValueChanged<String>? onCurrentChanged;
 
   /// ordered: selected ids in order, owned by the caller
@@ -460,6 +488,10 @@ class NodeTemplate extends StatefulWidget {
   /// ordered row tap: toggle this id in the caller's
   /// order list (append when absent, remove when present).
   final ValueChanged<String>? onToggleOrdered;
+
+  /// batchDelete: caller-owned checked set (delete targets).
+  final Set<String> batchSelectedIds;
+  final ValueChanged<Set<String>>? onBatchSelectionChanged;
 
   /// 测速 entry (browse keeps it; edit may pass it too).
   /// Returns an optional result message for the snackbar.
@@ -503,6 +535,8 @@ class NodeTemplate extends StatefulWidget {
   bool get isEdit => mode == NodeTemplateMode.edit;
 
   bool get isOrdered => mode == NodeTemplateMode.ordered;
+
+  bool get isBatchDelete => mode == NodeTemplateMode.batchDelete;
 
   @override
   State<NodeTemplate> createState() => _NodeTemplateState();
@@ -707,6 +741,14 @@ class _NodeTemplateState extends State<NodeTemplate> {
   }
 
   void _toggleNode(ExitNode node) {
+    if (widget.isBatchDelete) {
+      // Any listed node can be deleted, info / unsupported
+      // included; membership semantics never apply here.
+      final Set<String> next = Set<String>.of(widget.batchSelectedIds);
+      if (!next.remove(node.id)) next.add(node.id);
+      widget.onBatchSelectionChanged?.call(Set<String>.unmodifiable(next));
+      return;
+    }
     if (!node.isSelectableExit) return;
     final Set<String> next = Set<String>.of(_checked);
     if (!next.remove(node.id)) next.add(node.id);
@@ -722,6 +764,23 @@ class _NodeTemplateState extends State<NodeTemplate> {
   /// Bulk / group actions operate on the currently listed
   /// nodes and count as manual actions.
   void _bulk(List<ExitNode> scope, String action) {
+    if (widget.isBatchDelete) {
+      final Set<String> next = Set<String>.of(widget.batchSelectedIds);
+      for (final ExitNode node in scope) {
+        final bool target = switch (action) {
+          'all' => true,
+          'invert' => !next.contains(node.id),
+          _ => false,
+        };
+        if (target) {
+          next.add(node.id);
+        } else {
+          next.remove(node.id);
+        }
+      }
+      widget.onBatchSelectionChanged?.call(Set<String>.unmodifiable(next));
+      return;
+    }
     final Set<String> next = Set<String>.of(_checked);
     for (final ExitNode node in scope) {
       if (!node.isSelectableExit) continue;
@@ -777,9 +836,11 @@ class _NodeTemplateState extends State<NodeTemplate> {
       list = list.where(
         (ExitNode n) => widget.isEdit
             ? !_checked.contains(n.id)
-            : widget.isOrdered
-                ? !widget.selectedOrder.contains(n.id)
-                : n.id != _effectiveCurrentId,
+            : widget.isBatchDelete
+                ? !widget.batchSelectedIds.contains(n.id)
+                : widget.isOrdered
+                    ? !widget.selectedOrder.contains(n.id)
+                    : n.id != _effectiveCurrentId,
       );
     }
     return list.toList();
@@ -1312,13 +1373,16 @@ class _NodeTemplateState extends State<NodeTemplate> {
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
-              widget.isEdit
-                  ? '点筛选条件即按条件重新勾选，只勾命中的节点；'
-                      '手动勾选任一节点即改成按勾选保存，清筛选条件并关自动加入。'
-                      '收藏节点在本组内置顶，排序只决定同层顺序。'
-                  : '筛选只改变显示，不改变当前出口。'
-                      '收藏节点在本组内置顶，排序只决定同层顺序；'
-                      '「未分组」是不在任何出口池中的节点。',
+              widget.isBatchDelete
+                  ? '批量删除：筛选和搜索只改变当前列表，全选/反选/清空只作用于当前列表；'
+                      '勾选不会改任何出口池，点底部删除才生效。'
+                  : widget.isEdit
+                      ? '点筛选条件即按条件重新勾选，只勾命中的节点；'
+                          '手动勾选任一节点即改成按勾选保存，清筛选条件并关自动加入。'
+                          '收藏节点在本组内置顶，排序只决定同层顺序。'
+                      : '筛选只改变显示，不改变当前出口。'
+                          '收藏节点在本组内置顶，排序只决定同层顺序；'
+                          '「未分组」是不在任何出口池中的节点。',
               style: AppText.of(context).caption(),
             ),
           ],
@@ -1539,10 +1603,14 @@ class _NodeTemplateState extends State<NodeTemplate> {
   // ------------------------------------------------------------------
 
   Widget _groupHeader(String title, List<ExitNode> nodes) {
-    final List<ExitNode> selectable =
-        nodes.where((ExitNode n) => n.isSelectableExit).toList();
-    final int checked =
-        selectable.where((ExitNode n) => _checked.contains(n.id)).length;
+    final List<ExitNode> selectable = widget.isBatchDelete
+        ? nodes
+        : nodes.where((ExitNode n) => n.isSelectableExit).toList();
+    final int checked = selectable
+        .where((ExitNode n) => widget.isBatchDelete
+            ? widget.batchSelectedIds.contains(n.id)
+            : _checked.contains(n.id))
+        .length;
     final bool? value =
         checked == 0 ? false : (checked == selectable.length ? true : null);
     return Padding(
@@ -1552,16 +1620,48 @@ class _NodeTemplateState extends State<NodeTemplate> {
       ),
       child: Row(
         children: <Widget>[
-          if (widget.isEdit)
-            Checkbox(
+          if (widget.isEdit || widget.isBatchDelete) ...<Widget>[
+            // 分组勾选收窄并对齐节点列：占位宽 = 节点卡
+            // 内边距 12 + 国旗 32，框居中在国旗列上，
+            // 后留模板同款 12 间距，分组名与节点标题
+            // 左边缘对齐。
+            GestureDetector(
               key: ValueKey<String>('node-template-group-check-$title'),
-              tristate: true,
-              value: selectable.isEmpty ? false : value,
-              visualDensity: VisualDensity.compact,
-              onChanged: selectable.isEmpty
+              behavior: HitTestBehavior.opaque,
+              onTap: selectable.isEmpty
                   ? null
-                  : (_) => _bulk(selectable, value == true ? 'clear' : 'all'),
+                  : () => _bulk(selectable, value == true ? 'clear' : 'all'),
+              child: SizedBox(
+                // +1 节点卡边框，分组名与节点标题严丝合缝。
+                width: AppSpacing.md + AppSpacing.iconTile + 1,
+                height: AppSpacing.iconTile,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: AppSpacing.md),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: IgnorePointer(
+                        child: Checkbox(
+                          tristate: true,
+                          value: selectable.isEmpty ? false : value,
+                          visualDensity: const VisualDensity(
+                            horizontal: -4,
+                            vertical: -4,
+                          ),
+                          onChanged: selectable.isEmpty
+                              ? null
+                              : (_) => _bulk(
+                                  selectable, value == true ? 'clear' : 'all'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
+            const SizedBox(width: AppSpacing.md),
+          ],
           Expanded(
             child: Text(
               title,
@@ -1571,7 +1671,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
             ),
           ),
           Text(
-            widget.isEdit
+            widget.isEdit || widget.isBatchDelete
                 ? '已选 $checked/${nodes.length}'
                 : widget.isOrdered
                     ? '已选 ${nodes.where((ExitNode n) => widget.selectedOrder.contains(n.id)).length}/${nodes.length}'
@@ -1585,7 +1685,9 @@ class _NodeTemplateState extends State<NodeTemplate> {
 
   Widget _nodeRow(ExitNode node) {
     final bool isCurrent = node.id == _effectiveCurrentId;
-    final bool checked = _checked.contains(node.id);
+    final bool checked = widget.isBatchDelete
+        ? widget.batchSelectedIds.contains(node.id)
+        : _checked.contains(node.id);
     final int orderIndex =
         widget.isOrdered ? widget.selectedOrder.indexOf(node.id) : -1;
     return Padding(
@@ -1599,7 +1701,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
           // checked member. The current exit additionally
           // carries the text label; membership itself is
           // stated by the checkbox, once.
-          selected: widget.isEdit
+          selected: widget.isEdit || widget.isBatchDelete
               ? checked
               : widget.isOrdered
                   ? orderIndex >= 0
@@ -1618,18 +1720,38 @@ class _NodeTemplateState extends State<NodeTemplate> {
           onDetailTap: widget.onDetailTap == null
               ? null
               : () => widget.onDetailTap!(node),
-          memberChecked: widget.isEdit ? checked : null,
-          onMemberCheckedChanged:
-              widget.isEdit ? (_) => _toggleNode(node) : null,
+          memberChecked: widget.isEdit || widget.isBatchDelete ? checked : null,
+          memberCheckAllowsAnyNode: widget.isBatchDelete,
+          onMemberCheckedChanged: widget.isEdit || widget.isBatchDelete
+              ? (_) => _toggleNode(node)
+              : null,
           memberCheckKey: ValueKey<String>('node-template-check-${node.id}'),
-          onTap: widget.isEdit
-              ? () {
-                  if (checked && widget.onCurrentChanged != null) {
-                    widget.onCurrentChanged!(node.id);
-                  } else {
-                    _toggleNode(node);
-                  }
-                }
+          // Explicit set-current / set-landing button, text
+          // only, bottom row via the template primary slot.
+          // Browse: non-current selectable rows. Edit:
+          // checked non-current rows only. Batch / single /
+          // ordered never show it (tap already means pick /
+          // check there).
+          primaryAction: !isCurrent &&
+                  node.isSelectableExit &&
+                  ((widget.mode == NodeTemplateMode.browse &&
+                          widget.onNodeTap != null) ||
+                      (widget.isEdit &&
+                          checked &&
+                          widget.onCurrentChanged != null))
+              ? TextButton(
+                  key: ValueKey<String>(
+                    'node-template-set-current-${node.id}',
+                  ),
+                  onPressed: widget.isEdit
+                      ? () => widget.onCurrentChanged!(node.id)
+                      : () => widget.onNodeTap!(node),
+                  child: Text(widget.setCurrentLabel),
+                )
+              : null,
+          tapExpands: widget.mode == NodeTemplateMode.browse,
+          onTap: widget.isBatchDelete || widget.isEdit
+              ? () => _toggleNode(node)
               : widget.isOrdered
                   ? () => widget.onToggleOrdered?.call(node.id)
                   : () => widget.onNodeTap?.call(node),
@@ -1647,9 +1769,19 @@ class _NodeTemplateState extends State<NodeTemplate> {
     final bool isCurrent = widget.currentNodeId == memberId;
     return SpecialNodePickerRow(
       rowKey: ValueKey<String>('node-template-sentinel-$memberId'),
-      label: isCurrent ? '$label · ${widget.currentLabel}' : label,
+      label: label,
       detail: detail,
       picked: checked,
+      currentLabel: isCurrent ? widget.currentLabel : null,
+      primaryAction: checked && !isCurrent && widget.onCurrentChanged != null
+          ? TextButton(
+              key: ValueKey<String>(
+                'node-template-set-current-$memberId',
+              ),
+              onPressed: () => widget.onCurrentChanged!(memberId),
+              child: Text(widget.setCurrentLabel),
+            )
+          : null,
       onTap: () => _toggleSentinel(memberId),
     );
   }
@@ -1806,7 +1938,9 @@ class _NodeTemplateState extends State<NodeTemplate> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
         Text(
-          '已选 $_checkedKnownCount/${widget.nodes.length}',
+          widget.isBatchDelete
+              ? '已勾选 ${widget.batchSelectedIds.length} 个待删除'
+              : '已选 $_checkedKnownCount/${widget.nodes.length}',
           style: AppText.of(context).caption(),
         ),
         TextButton(
@@ -1898,7 +2032,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
                   ),
           ),
         ),
-        if (widget.isEdit) _bulkRow(listed),
+        if (widget.isEdit || widget.isBatchDelete) _bulkRow(listed),
         Expanded(
           child: Stack(
             children: <Widget>[

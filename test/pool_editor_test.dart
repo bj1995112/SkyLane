@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/core/models.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
 import 'package:skylane/ui/widgets/pool_editor_sheet.dart';
 
 const List<PoolEditorNode> _nodes = <PoolEditorNode>[
@@ -143,6 +144,62 @@ void main() {
     expect(pool.includeAll, isFalse);
     expect(pool.regionFilter, isEmpty);
     expect(pool.excludedNodeIds, isEmpty);
+  });
+
+  testWidgets(
+      'mode selector: shared one-row five segments, same order '
+      'as expanded card, tap switches', (WidgetTester tester) async {
+    await _openEditor(tester);
+    expect(find.byType(PoolModeSegmentsControl), findsOneWidget);
+    expect(find.byType(SegmentedCapsule), findsOneWidget);
+    const List<String> order = <String>['自动', '智能', '手动', '故障转移', '负载均衡'];
+    final List<Offset> centers = <Offset>[
+      for (final String mode in order) tester.getCenter(find.text(mode)),
+    ];
+    // One row: same vertical centre; order left to right.
+    for (int i = 1; i < centers.length; i++) {
+      expect(centers[i].dy, closeTo(centers[0].dy, 0.5), reason: order[i]);
+      expect(centers[i].dx, greaterThan(centers[i - 1].dx), reason: order[i]);
+    }
+    // Non-equal widths: four-character segments wider than
+    // two-character ones.
+    final double autoWidth = tester.getSize(find.text('自动')).width;
+    final double failoverWidth = tester.getSize(find.text('故障转移')).width;
+    expect(failoverWidth, greaterThan(autoWidth));
+    await _tapVisible(tester, find.text('手动'));
+    expect(
+      find.text('手动固定，不定期测速；故障切换开启时，确认故障才换同池可用节点'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+      'mode selector falls back to 3+2 when labels cannot '
+      'stay whole in one row', (WidgetTester tester) async {
+    String selected = '自动';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 200,
+              child: PoolModeSegmentsControl(
+                selected: selected,
+                onSelected: (String v) => selected = v,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SegmentedCapsule), findsNWidgets(2));
+    final double firstRowY = tester.getCenter(find.text('自动')).dy;
+    expect(tester.getCenter(find.text('手动')).dy, closeTo(firstRowY, 0.5));
+    expect(tester.getCenter(find.text('故障转移')).dy, greaterThan(firstRowY));
+    await tester.tap(find.text('负载均衡'));
+    expect(selected, '负载均衡');
   });
 
   testWidgets('bulk actions and search operate on the filtered list',
@@ -524,6 +581,66 @@ void main() {
     expect(pool.nodeIds.toSet(), <String>{'jp1', 'jp2'});
   });
 
+  testWidgets('click口径： card tap toggles, 设为当前 button only, cancel discards',
+      (WidgetTester tester) async {
+    final ExitPool existing = ExitPool(
+      id: 'pool-click',
+      name: '点击池',
+      nodeIds: const <String>['jp1', 'jp2'],
+      selectorType: SelectorType.manual,
+      selectedNodeId: 'jp1',
+    );
+    final PoolEditorResult? Function() result =
+        await _openEditor(tester, existing: existing);
+    expect(find.textContaining('当前选中：JP 01'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp2')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp1')),
+      findsNothing,
+    );
+    // Card-body tap on checked JP 02 unchecks it, current stays.
+    await _tapVisible(tester, find.text('JP 02'));
+    expect(find.textContaining('当前选中：JP 01'), findsOneWidget);
+    // Re-check, then button moves current (editor-local only).
+    await _tapVisible(tester, find.text('JP 02'));
+    await _tapVisible(
+      tester,
+      find.byKey(const ValueKey<String>('node-template-set-current-jp2')),
+    );
+    expect(find.textContaining('当前选中：JP 02'), findsOneWidget);
+    // Cancel: nothing persisted / returned.
+    await _tapVisible(tester, find.text('取消'));
+    expect(result(), isNull);
+    expect(existing.selectedNodeId, 'jp1');
+  });
+
+  testWidgets('non-manual: chip is 手动落位, button 设为落位, save writes it',
+      (WidgetTester tester) async {
+    final ExitPool existing = ExitPool(
+      id: 'pool-landing',
+      name: '落位池',
+      nodeIds: const <String>['jp1', 'jp2'],
+      selectorType: SelectorType.smart,
+      selectedNodeId: 'jp1',
+    );
+    final PoolEditorResult? Function() result =
+        await _openEditor(tester, existing: existing);
+    expect(find.textContaining('手动落位：JP 01'), findsOneWidget);
+    expect(find.text('手动落位'), findsOneWidget);
+    expect(find.text('当前选中'), findsNothing);
+    await _tapVisible(
+      tester,
+      find.byKey(const ValueKey<String>('node-template-set-current-jp2')),
+    );
+    expect(find.textContaining('手动落位：JP 02'), findsOneWidget);
+    await _save(tester);
+    expect(result()!.pool!.selectorType, SelectorType.smart);
+    expect(result()!.pool!.selectedNodeId, 'jp2');
+  });
+
   testWidgets('showOnHome writes back; save bar order 删除池/取消/保存',
       (WidgetTester tester) async {
     final ExitPool existing = ExitPool(
@@ -536,7 +653,7 @@ void main() {
         await _openEditor(tester, existing: existing);
     expect(find.text('显示在首页'), findsOneWidget);
     expect(
-      find.textContaining('默认出口卡不受此开关影响'),
+      find.text('仅控制首页其他路线显示，不影响默认卡。'),
       findsOneWidget,
     );
     expect(

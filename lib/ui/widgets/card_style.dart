@@ -273,8 +273,15 @@ enum CardKind {
   /// stages and entry actions are never field-gated.
   strategyFlow('策略流量走向卡', 'Strategy Flow Card', <CardInfoField>[]),
 
-  /// The strategy scope spans the scene strip and flow/entry
-  /// blocks, not rule or pool cards.
+  /// Strategy content block （内容区：四页签/子页同壳）:
+  /// appearance only; tabs and section bodies inside are
+  /// never field-gated. Its slot is `strategy.content` —
+  /// separate from `strategy.flow` so restyling the content
+  /// card never restyles the traffic-flow card (and back).
+  strategyContent('策略内容区卡', 'Strategy Content Card', <CardInfoField>[]),
+
+  /// The strategy scope spans the scene strip, flow and
+  /// content blocks, not rule or pool cards.
   strategy('策略区块卡', 'Strategy Block Cards', <CardInfoField>[]),
 
   /// Insights 现在 block card: appearance only; the share bar,
@@ -332,6 +339,7 @@ enum CardKind {
       if (slotId == 'home.network') return CardKind.homeNetwork;
       if (slotId == 'strategy.scene') return CardKind.strategyScene;
       if (slotId == 'strategy.flow') return CardKind.strategyFlow;
+      if (slotId == 'strategy.content') return CardKind.strategyContent;
       if (slotId == 'insights.now') return CardKind.insightsNow;
       if (slotId.startsWith('tools.') && slotId.length > 'tools.'.length) {
         return CardKind.toolsGroup;
@@ -370,6 +378,7 @@ enum CardKind {
         CardKind.strategy => const <CardKind>[
             CardKind.strategyScene,
             CardKind.strategyFlow,
+            CardKind.strategyContent,
           ],
         CardKind.insights => const <CardKind>[CardKind.insightsNow],
         CardKind.tools => const <CardKind>[CardKind.toolsGroup],
@@ -2365,4 +2374,40 @@ class CardPresetLibrary {
 
   @override
   int get hashCode => Object.hashAll(presets);
+}
+
+/// Effective card text sizes/colours handed from [SkyCard]
+/// (card_system.dart, which resolves the visual spec) down to
+/// the standard template inside the card, so the editor's
+/// 标题字号 / 属性字号 settings actually render on template
+/// cards — the template title and attribute row used to use
+/// fixed AppType sizes and ignore the settings entirely.
+/// Sizes are the *base* sizes (before 整体字号 fontScale):
+/// card content already rides a fontScale-multiplied text
+/// scaler, so applying the scaled spec size here would
+/// scale twice.
+class CardTextStyleScope extends InheritedWidget {
+  const CardTextStyleScope({
+    super.key,
+    required this.titleFontSize,
+    required this.subtitleFontSize,
+    required this.titleColor,
+    required this.subtitleColor,
+    required super.child,
+  });
+
+  final double titleFontSize;
+  final double subtitleFontSize;
+  final Color titleColor;
+  final Color subtitleColor;
+
+  static CardTextStyleScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CardTextStyleScope>();
+
+  @override
+  bool updateShouldNotify(CardTextStyleScope oldWidget) =>
+      titleFontSize != oldWidget.titleFontSize ||
+      subtitleFontSize != oldWidget.subtitleFontSize ||
+      titleColor != oldWidget.titleColor ||
+      subtitleColor != oldWidget.subtitleColor;
 }

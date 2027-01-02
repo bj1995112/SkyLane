@@ -52,6 +52,7 @@ class ChainHopsEditor extends StatefulWidget {
     this.poolCurrentExitNameOf,
     this.initialNotice,
     this.chainProbeNode,
+    this.lastHopIsExit = false,
   });
 
   final bool enabled;
@@ -108,6 +109,12 @@ class ChainHopsEditor extends StatefulWidget {
   /// measures each hop's current node on its own — it is not a
   /// through-the-chain measurement and the UI labels it as such.
   final Future<ProbeResult> Function(ProxyNode node)? chainProbeNode;
+
+  /// Proxy-chain pool surface: the hops themselves are the
+  /// whole chain and the last hop is the exit, so there is no
+  /// separate exit stage, no on/off switch (the chain is the
+  /// pool), and no exit-own-front tail switch.
+  final bool lastHopIsExit;
 
   @override
   State<ChainHopsEditor> createState() => _ChainHopsEditorState();
@@ -369,14 +376,29 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
       return null;
     }
     if (pool.isChain) {
-      return pool.chainNodeIds.isEmpty
-          ? null
-          : _nodeById(pool.chainNodeIds.last);
+      return _chainLastNode(pool, <String>{pool.id});
     }
     if (pool.selectorType == SelectorType.manual) {
       for (final ProxyNode member in widget.membersOf(pool)) {
         if (member.id == pool.selectedNodeId) return member;
       }
+    }
+    return null;
+  }
+
+  /// Last-hop node of a proxy-chain pool, following a pool
+  /// last hop into that pool's current node (cycle-guarded).
+  ProxyNode? _chainLastNode(ExitPool pool, Set<String> visiting) {
+    if (pool.chainHops.isEmpty) return null;
+    final ChainHop last = pool.chainHops.last;
+    if (last.mode == ChainFrontMode.node) return _nodeById(last.nodeId);
+    if (last.mode == ChainFrontMode.pool &&
+        last.poolId != null &&
+        visiting.add(last.poolId!)) {
+      final ExitPool? hopPool = _poolById(last.poolId);
+      if (hopPool == null) return null;
+      if (hopPool.isChain) return _chainLastNode(hopPool, visiting);
+      return _poolCurrentNode(hopPool);
     }
     return null;
   }
@@ -475,7 +497,9 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
     } else {
       addChip(_pathChip('前置（无）', muted: true));
     }
-    addChip(_pathChip('出口（${widget.exitLabel}）'));
+    if (!widget.lastHopIsExit) {
+      addChip(_pathChip('出口（${widget.exitLabel}）'));
+    }
     addChip(_pathChip('目标'));
     return Container(
       key: const ValueKey<String>('front-path-diagram'),
@@ -583,7 +607,7 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
     final String? resolved = widget.poolCurrentExitNameOf?.call(pool);
     if (resolved != null && resolved.isNotEmpty) return resolved;
     if (pool.isChain) {
-      final ProxyNode? last = _nodeById(pool.chainNodeIds.last);
+      final ProxyNode? last = _chainLastNode(pool, <String>{pool.id});
       return last == null ? '暂无可用出口' : '${last.name}（代理链末跳）';
     }
     final List<ProxyNode> members = widget.membersOf(pool);
@@ -701,10 +725,11 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                 index: index,
                 child: Tooltip(
                   message: context.pick('拖动排序', 'Drag to reorder'),
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSpacing.xs),
+                  child: SizedBox(
+                    width: 32,
+                    height: 32,
                     child: Icon(
-                      Icons.drag_handle,
+                      Icons.drag_indicator,
                       key: ValueKey<String>('chain-hop-drag-$index'),
                       size: 20,
                       color: context.palette.textSecondary,
@@ -983,7 +1008,7 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
           : _blockReason(pool, except: index);
       return '当前选中：${_poolCurrentExitLabel(pool)}'
           ' · 模式：${pool.isChain ? '代理链' : _selectorLabel(pool.selectorType)}'
-          ' · 成员 ${pool.isChain ? '${pool.chainNodeIds.length} 跳' : '${widget.membersOf(pool).length} 个节点'}'
+          ' · 成员 ${pool.isChain ? '${pool.chainHops.length} 跳' : '${widget.membersOf(pool).length} 个节点'}'
           '${blocked == null ? '' : ' · $blocked'}';
     }
 
@@ -1186,38 +1211,41 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                         .copyWith(fontWeight: FontWeight.w600),
                   ),
                   Text(
-                    widget.enabled
-                        ? '开：按下面跳的顺序拨号，本机 → 跳1 → … → 出口。'
-                        : (widget.offSubtitle ?? '关：不加链式前置，自带前置（如有）照常生效。'),
+                    widget.lastHopIsExit
+                        ? '按下面跳的顺序拨号，本机 → 跳1 → … → 最后一跳为出口。'
+                        : widget.enabled
+                            ? '开：按下面跳的顺序拨号，本机 → 跳1 → … → 出口。'
+                            : (widget.offSubtitle ?? '关：不加链式前置，自带前置（如有）照常生效。'),
                     style: AppText.of(context).caption(),
                   ),
                 ],
               ),
             ),
-            KeyedSubtree(
-              key: const ValueKey<String>('chain-hops-switch'),
-              child: skyIosSwitch(
-                context,
-                value: widget.enabled,
-                onChanged: (bool v) {
-                  widget.onEnabledChanged(v);
-                  if (v && widget.hops.isEmpty) {
-                    final ChainHop hop = _defaultHop(first: true);
-                    if (hop.isConcrete) {
-                      setState(() {
-                        _expandedNodePicker =
-                            hop.mode == ChainFrontMode.node ? 0 : null;
-                        _expandedPoolPicker =
-                            hop.mode == ChainFrontMode.pool ? 0 : null;
-                      });
-                      _emit(<ChainHop>[hop], tailInherit: false);
-                    } else {
-                      _emit(const <ChainHop>[], tailInherit: false);
+            if (!widget.lastHopIsExit)
+              KeyedSubtree(
+                key: const ValueKey<String>('chain-hops-switch'),
+                child: skyIosSwitch(
+                  context,
+                  value: widget.enabled,
+                  onChanged: (bool v) {
+                    widget.onEnabledChanged(v);
+                    if (v && widget.hops.isEmpty) {
+                      final ChainHop hop = _defaultHop(first: true);
+                      if (hop.isConcrete) {
+                        setState(() {
+                          _expandedNodePicker =
+                              hop.mode == ChainFrontMode.node ? 0 : null;
+                          _expandedPoolPicker =
+                              hop.mode == ChainFrontMode.pool ? 0 : null;
+                        });
+                        _emit(<ChainHop>[hop], tailInherit: false);
+                      } else {
+                        _emit(const <ChainHop>[], tailInherit: false);
+                      }
                     }
-                  }
-                },
+                  },
+                ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
@@ -1263,8 +1291,10 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                 child: _hopCard(index),
               ),
             ),
-          const SizedBox(height: AppSpacing.sm),
-          _tailSwitch(),
+          if (!widget.lastHopIsExit) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            _tailSwitch(),
+          ],
           const SizedBox(height: AppSpacing.sm),
           Wrap(
             spacing: AppSpacing.sm,

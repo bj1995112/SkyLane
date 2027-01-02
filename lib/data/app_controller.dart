@@ -141,6 +141,73 @@ class DeletedSubscriptionSnapshot {
   final List<String> subscriptionOrder;
 }
 
+/// What deleting a set of nodes would touch, shown verbatim in
+/// the confirmation dialog before anything is removed.
+class NodeDeletionImpact {
+  const NodeDeletionImpact({
+    required this.nodeIds,
+    required this.manualCount,
+    required this.subscriptionCount,
+    required this.poolNames,
+    required this.currentPoolNames,
+    required this.ruleNames,
+    required this.chainDescriptions,
+    required this.referenceCount,
+  });
+
+  final Set<String> nodeIds;
+  final int manualCount;
+  final int subscriptionCount;
+
+  /// Pools listing a deleted node as a member.
+  final List<String> poolNames;
+
+  /// Pools whose pinned/current node is being deleted.
+  final List<String> currentPoolNames;
+
+  /// Rules pinned directly to a deleted node （规则指定）.
+  final List<String> ruleNames;
+
+  /// Chain hops pointing at a deleted node, named by owner.
+  final List<String> chainDescriptions;
+  final int referenceCount;
+}
+
+/// Undo snapshot for one [AppController.deleteNodes] call.
+class NodeDeletionSnapshot {
+  const NodeDeletionSnapshot({
+    required this.manualNodes,
+    required this.nodeOverrides,
+    required this.activeProfile,
+    required this.userScenarios,
+    required this.favoriteNodeIds,
+    required this.poolFavoriteNodeIds,
+    required this.groupSelections,
+    required this.nodeDetours,
+    required this.nodeChainHops,
+    required this.nodeLatencies,
+    required this.selectedNodeId,
+  });
+
+  final List<ProxyNode> manualNodes;
+  final Map<String, NodeOverride> nodeOverrides;
+  final RoutingProfile? activeProfile;
+  final List<RoutingProfile> userScenarios;
+  final List<String> favoriteNodeIds;
+  final Map<String, List<String>> poolFavoriteNodeIds;
+  final Map<String, String> groupSelections;
+  final Map<String, String> nodeDetours;
+  final Map<String, List<ChainHop>> nodeChainHops;
+  final Map<String, NodeLatency> nodeLatencies;
+  final String? selectedNodeId;
+}
+
+class NodeDeletionResult {
+  const NodeDeletionResult({required this.impact, required this.snapshot});
+  final NodeDeletionImpact impact;
+  final NodeDeletionSnapshot snapshot;
+}
+
 /// Favorite scope of a node inside one pool: [global] pins it in
 /// every pool + the 全部收藏 filter, [poolOnly] pins it in that
 /// pool alone, [both] is the two combined.
@@ -652,8 +719,37 @@ class AppController extends ChangeNotifier {
   ProxyNode applyNodeOverride(ProxyNode node) =>
       _state.nodeOverrides[node.id]?.applyTo(node) ?? node;
 
-  bool isNodeHidden(String nodeId) =>
-      _state.nodeOverrides[nodeId]?.hidden ?? false;
+  bool isNodeHidden(String nodeId) => isNodeDeleted(nodeId);
+
+  /// 已删除名单 state: new [NodeOverride.deleted] plus legacy
+  /// hidden data, which now reads as deleted (restorable).
+  bool isNodeDeleted(String nodeId) =>
+      _state.nodeOverrides[nodeId]?.isDeleted ?? false;
+
+  /// Nodes on the 已删除名单 (subscription nodes deleted in
+  /// 全部节点 plus legacy hidden ones), overlays applied.
+  /// Manual nodes are truly deleted, so only legacy-hidden
+  /// manual nodes can appear here.
+  List<ProxyNode> get deletedNodes => <ProxyNode>[
+        for (final Subscription s in _state.subscriptions)
+          for (final ProxyNode n in s.nodes)
+            if (isNodeDeleted(n.id)) applyNodeOverride(n),
+        for (final ProxyNode n in _state.manualNodes)
+          if (isNodeDeleted(n.id)) applyNodeOverride(n),
+      ];
+
+  /// Restore one node from the 已删除名单 back to the list.
+  /// Other overlay fields (alias / region) are kept. Pool
+  /// membership cleaned at deletion time is not revived;
+  /// undo right after deleting restores that instead.
+  void restoreDeletedNode(String nodeId) {
+    final NodeOverride? existing = _state.nodeOverrides[nodeId];
+    if (existing == null || !existing.isDeleted) return;
+    setNodeOverride(
+      nodeId,
+      existing.copyWith(hidden: false, deleted: false),
+    );
+  }
 
   /// Saves (or clears, when empty/null) the local overlay for
   /// [nodeId]. Persisted beside the subscription, so updates
@@ -671,8 +767,8 @@ class AppController extends ChangeNotifier {
   /// nodes, with local overlays applied, minus subscription
   /// info pseudo-nodes （剩余流量/到期/官网… — account notices,
   /// not exits, unless the overlay force-marks one usable) and
-  /// minus overlay-hidden nodes. Info/hidden nodes remain in
-  /// [subscriptions] so the node list can show / unhide them.
+  /// minus 已删除名单 nodes. Deleted nodes remain in
+  /// [subscriptions] so 全部节点 → 已删除 can restore them.
   List<ProxyNode> get visibleNodes => <ProxyNode>[
         for (final Subscription s in _state.subscriptions)
           if (metaOf(s.id).enabled)
@@ -2233,8 +2329,7 @@ class AppController extends ChangeNotifier {
   }
 
   void removeManualNode(String nodeId) {
-    _state.manualNodes.removeWhere((n) => n.id == nodeId);
-    _persist();
+    deleteNodes(<String>{nodeId});
   }
 
   // ------------------------------------------------------------------
@@ -2327,7 +2422,9 @@ class AppController extends ChangeNotifier {
           ? null
           : SubscriptionMeta.fromJson(
               _state.metaBySubscriptionId[subscription.id]!.toJson()),
-      activeProfile: _state.activeProfile?.clone(),
+      activeProfile: _state.activeProfile == null
+          ? null
+          : _cloneProfileExact(_state.activeProfile!),
       template: template == null
           ? null
           : SubscriptionTemplate.fromJson(template.toJson()),
@@ -2675,7 +2772,12 @@ class AppController extends ChangeNotifier {
     ExitPool remapPool(ExitPool pool) => pool.copyWith(
           nodeIds: mapIds(pool.nodeIds),
           excludedNodeIds: mapIds(pool.excludedNodeIds),
-          chainNodeIds: mapIds(pool.chainNodeIds),
+          chainHops: <ChainHop>[
+            for (final ChainHop hop in pool.chainHops)
+              hop.mode == ChainFrontMode.node
+                  ? ChainHop.node(mapId(hop.nodeId!))
+                  : hop,
+          ],
           selectedNodeId:
               pool.selectedNodeId == null ? null : mapId(pool.selectedNodeId!),
           clearSelectedNodeId: pool.selectedNodeId == null,
@@ -2710,6 +2812,237 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  /// References [ids] would lose if deleted, for the confirm
+  /// dialog. Only ids that still exist are counted.
+  NodeDeletionImpact nodeDeletionImpact(Set<String> ids) {
+    final Set<String> manualIds = <String>{
+      for (final ProxyNode n in _state.manualNodes)
+        if (ids.contains(n.id)) n.id,
+    };
+    final Set<String> subscriptionIds = <String>{
+      for (final Subscription s in _state.subscriptions)
+        for (final ProxyNode n in s.nodes)
+          if (ids.contains(n.id)) n.id,
+    };
+    final Set<String> nodeIds = <String>{...manualIds, ...subscriptionIds};
+    final List<String> poolNames = <String>[];
+    final List<String> currentPoolNames = <String>[];
+    final List<String> ruleNames = <String>[];
+    final List<String> chainDescriptions = <String>[];
+    int references = 0;
+
+    void scanProfile(RoutingProfile profile) {
+      void scanPool(ExitPool pool) {
+        final int members = pool.nodeIds.where(nodeIds.contains).length +
+            pool.chainNodeIds.where(nodeIds.contains).length;
+        if (members > 0) {
+          if (!poolNames.contains(pool.name)) poolNames.add(pool.name);
+          references += members;
+        }
+        if (pool.selectedNodeId != null &&
+            nodeIds.contains(pool.selectedNodeId)) {
+          if (!currentPoolNames.contains(pool.name)) {
+            currentPoolNames.add(pool.name);
+          }
+          references++;
+        }
+        final int front = pool.frontChainHops
+            .where((ChainHop h) =>
+                h.mode == ChainFrontMode.node && nodeIds.contains(h.nodeId))
+            .length;
+        if (front > 0) {
+          chainDescriptions.add('出口池「${pool.name}」的链式前置 $front 跳');
+          references += front;
+        }
+      }
+
+      for (final ExitPool pool in profile.pools) {
+        scanPool(pool);
+      }
+      for (final ExitPool pool in profile.preservedBuiltinPools.values) {
+        scanPool(pool);
+      }
+      for (final ExitPool pool in profile.preservedScenePools.values) {
+        scanPool(pool);
+      }
+      for (final FlowPolicy policy in profile.policies) {
+        if (policy.selectedNodeId != null &&
+            nodeIds.contains(policy.selectedNodeId)) {
+          if (!ruleNames.contains(policy.name)) ruleNames.add(policy.name);
+          references++;
+        }
+        final int hops = policy.chainHops
+            .where((ChainHop h) =>
+                h.mode == ChainFrontMode.node && nodeIds.contains(h.nodeId))
+            .length;
+        if (hops > 0) {
+          chainDescriptions.add('规则「${policy.name}」的链式代理 $hops 跳');
+          references += hops;
+        }
+      }
+    }
+
+    final RoutingProfile? active = _state.activeProfile;
+    if (active != null) scanProfile(active);
+    for (final RoutingProfile profile in _state.userScenarios) {
+      scanProfile(profile);
+    }
+    final Map<String, String> nameById = <String, String>{
+      for (final ProxyNode n in allNodes) n.id: applyNodeOverride(n).name,
+    };
+    for (final MapEntry<String, List<ChainHop>> e
+        in _state.nodeChainHops.entries) {
+      if (nodeIds.contains(e.key)) continue;
+      final int hops = e.value
+          .where((ChainHop h) =>
+              h.mode == ChainFrontMode.node && nodeIds.contains(h.nodeId))
+          .length;
+      if (hops > 0) {
+        chainDescriptions.add('节点「${nameById[e.key] ?? e.key}」的上游链 $hops 跳');
+        references += hops;
+      }
+    }
+    if (settings.selectedNodeId != null &&
+        nodeIds.contains(settings.selectedNodeId)) {
+      if (!currentPoolNames.contains('全局当前选中')) {
+        currentPoolNames.add('全局当前选中');
+      }
+      references++;
+    }
+    return NodeDeletionImpact(
+      nodeIds: nodeIds,
+      manualCount: manualIds.length,
+      subscriptionCount: subscriptionIds.difference(manualIds).length,
+      poolNames: poolNames,
+      currentPoolNames: currentPoolNames,
+      ruleNames: ruleNames,
+      chainDescriptions: chainDescriptions,
+      referenceCount: references,
+    );
+  }
+
+  /// Exact profile copy for undo. RoutingProfile.clone() goes
+  /// through JSON, whose load migration folds a manual rule
+  /// pin into a dedicated-pool clone — undo must restore the
+  /// pin exactly, so copy pools/policies field-wise instead.
+  RoutingProfile _cloneProfileExact(RoutingProfile profile) => profile.copyWith(
+        pools: <ExitPool>[
+          for (final ExitPool pool in profile.pools) pool.copyWithIdentity(),
+        ],
+        policies: <FlowPolicy>[
+          for (final FlowPolicy policy in profile.policies) policy.copyWith(),
+        ],
+        preservedBuiltinPools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in profile.preservedBuiltinPools.entries)
+            e.key: e.value.copyWithIdentity(),
+        },
+        preservedScenePools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in profile.preservedScenePools.entries)
+            e.key: e.value.copyWithIdentity(),
+        },
+      );
+
+  NodeDeletionSnapshot _captureNodeDeletion() => NodeDeletionSnapshot(
+        manualNodes: List<ProxyNode>.of(_state.manualNodes),
+        nodeOverrides: Map<String, NodeOverride>.of(_state.nodeOverrides),
+        activeProfile: _state.activeProfile == null
+            ? null
+            : _cloneProfileExact(_state.activeProfile!),
+        userScenarios: <RoutingProfile>[
+          for (final RoutingProfile p in _state.userScenarios)
+            _cloneProfileExact(p),
+        ],
+        favoriteNodeIds: List<String>.of(_state.favoriteNodeIds),
+        poolFavoriteNodeIds: <String, List<String>>{
+          for (final MapEntry<String, List<String>> e
+              in _state.poolFavoriteNodeIds.entries)
+            e.key: List<String>.of(e.value),
+        },
+        groupSelections: Map<String, String>.of(_state.groupSelections),
+        nodeDetours: Map<String, String>.of(_state.nodeDetours),
+        nodeChainHops: _state.nodeChainHops.map(
+          (k, v) => MapEntry<String, List<ChainHop>>(k, List<ChainHop>.of(v)),
+        ),
+        nodeLatencies: Map<String, NodeLatency>.of(_state.nodeLatencies),
+        selectedNodeId: settings.selectedNodeId,
+      );
+
+  /// Delete nodes for real: manual nodes are removed;
+  /// subscription nodes go on the 已删除名单 (overlay
+  /// [NodeOverride.deleted], beside the subscription, so an
+  /// update never brings them back; restore from
+  /// 全部节点 → 已删除）. References are cleaned uniformly
+  /// either way. Returns the impact + an undo snapshot.
+  NodeDeletionResult deleteNodes(Set<String> ids) {
+    final NodeDeletionImpact impact = nodeDeletionImpact(ids);
+    final NodeDeletionSnapshot snapshot = _captureNodeDeletion();
+    if (impact.nodeIds.isEmpty) {
+      return NodeDeletionResult(impact: impact, snapshot: snapshot);
+    }
+    final Set<String> manualIds = <String>{
+      for (final ProxyNode n in _state.manualNodes)
+        if (impact.nodeIds.contains(n.id)) n.id,
+    };
+    _state.manualNodes.removeWhere((n) => manualIds.contains(n.id));
+    for (final String id in manualIds) {
+      _state.nodeOverrides.remove(id);
+    }
+    for (final String id in impact.nodeIds.difference(manualIds)) {
+      final NodeOverride existing =
+          _state.nodeOverrides[id] ?? const NodeOverride();
+      _state.nodeOverrides[id] =
+          existing.copyWith(hidden: false, deleted: true);
+    }
+    _cleanStaleNodeReferences(impact.nodeIds);
+    _persist();
+    return NodeDeletionResult(impact: impact, snapshot: snapshot);
+  }
+
+  /// Undo one [deleteNodes]: manual nodes, deleted-list
+  /// marks and every cleaned reference return.
+  void restoreNodeDeletion(NodeDeletionSnapshot snap) {
+    _state.manualNodes
+      ..clear()
+      ..addAll(snap.manualNodes);
+    _state.nodeOverrides
+      ..clear()
+      ..addAll(snap.nodeOverrides);
+    if (snap.activeProfile != null &&
+        _state.activeProfile?.id == snap.activeProfile!.id) {
+      _state.activeProfile = snap.activeProfile;
+    }
+    if (snap.userScenarios.length == _state.userScenarios.length) {
+      for (int i = 0; i < snap.userScenarios.length; i++) {
+        if (_state.userScenarios[i].id == snap.userScenarios[i].id) {
+          _state.userScenarios[i] = snap.userScenarios[i];
+        }
+      }
+    }
+    _state.favoriteNodeIds
+      ..clear()
+      ..addAll(snap.favoriteNodeIds);
+    _state.poolFavoriteNodeIds
+      ..clear()
+      ..addAll(snap.poolFavoriteNodeIds);
+    _state.groupSelections
+      ..clear()
+      ..addAll(snap.groupSelections);
+    _state.nodeDetours
+      ..clear()
+      ..addAll(snap.nodeDetours);
+    _state.nodeChainHops
+      ..clear()
+      ..addAll(snap.nodeChainHops);
+    _state.nodeLatencies
+      ..clear()
+      ..addAll(snap.nodeLatencies);
+    _latencyRevision++;
+    settings.selectedNodeId = snap.selectedNodeId;
+    _persist();
+  }
+
   /// Removes references to [removedIds] (nodes cleared by a
   /// subscription update) from exit pools / policy picks in the
   /// active profile and user scenes, plus favourite / detour /
@@ -2735,12 +3068,27 @@ class AppController extends ChangeNotifier {
         final bool selectedGone = pool.selectedNodeId != null &&
             removedIds.contains(pool.selectedNodeId);
         if (selectedGone) cleaned++;
+        final List<ChainHop> frontHops = <ChainHop>[
+          for (final ChainHop hop in pool.frontChainHops)
+            if (hop.mode != ChainFrontMode.node ||
+                !removedIds.contains(hop.nodeId))
+              hop,
+        ];
+        cleaned += pool.frontChainHops.length - frontHops.length;
+        final List<ChainHop> chainHops = <ChainHop>[
+          for (final ChainHop hop in pool.chainHops)
+            if (hop.mode != ChainFrontMode.node ||
+                !removedIds.contains(hop.nodeId))
+              hop,
+        ];
+        cleaned += pool.chainHops.length - chainHops.length;
         return pool.copyWith(
-          // Chain pools mirror chainNodeIds into nodeIds; count a
-          // removed hop once (via chainNodeIds), not twice.
-          nodeIds: keep(pool.nodeIds, count: pool.chainNodeIds.isEmpty),
+          frontChainHops: frontHops,
+          // Chain pools mirror node hops into nodeIds; count a
+          // removed hop once (via chainHops), not twice.
+          nodeIds: keep(pool.nodeIds, count: pool.chainHops.isEmpty),
           excludedNodeIds: keep(pool.excludedNodeIds),
-          chainNodeIds: keep(pool.chainNodeIds),
+          chainHops: chainHops,
           clearSelectedNodeId: selectedGone,
         );
       }
@@ -2771,6 +3119,11 @@ class AppController extends ChangeNotifier {
         preservedBuiltinPools: <String, ExitPool>{
           for (final MapEntry<String, ExitPool> e
               in profile.preservedBuiltinPools.entries)
+            e.key: cleanPool(e.value),
+        },
+        preservedScenePools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in profile.preservedScenePools.entries)
             e.key: cleanPool(e.value),
         },
         policies: policies,

@@ -170,6 +170,13 @@ void main() {
     expect(pool.selectorType, SelectorType.manual);
     expect(pool.selectedNodeId, 'n1');
     expect(setup.engine.profile.poolById('pool-main')!.selectedNodeId, 'n1');
+    // 手动说明与故障切换状态合并一句，不再单列状态行；
+    // 恢复按钮保留。
+    expect(
+      find.text('手动固定，不定期测速；确认故障才换同池可用节点（故障切换已开启）。'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('手动故障切换：'), findsNothing);
     expect(find.text('恢复故障转移'), findsWidgets);
     await tester.ensureVisible(find.text('恢复故障转移').first);
     await tester.tap(find.text('恢复故障转移').first);

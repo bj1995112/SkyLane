@@ -141,6 +141,7 @@ class ExitGroup {
     this.policiesEnabled,
     this.regionCode = '',
     this.chainIds = const <String>[],
+    this.chainHopCount = 0,
   });
 
   final String id;
@@ -167,10 +168,14 @@ class ExitGroup {
   /// Dominant region code for the flag badge ('' when mixed).
   final String regionCode;
 
-  /// Ordered hop node ids when this group is a proxy chain.
+  /// Ordered node-hop ids when this group is a proxy chain
+  /// (pool hops carry no node id; see [chainHopCount]).
   final List<String> chainIds;
 
-  bool get isChain => chainIds.isNotEmpty;
+  /// Total proxy-chain hops (pool + node); 0 = ordinary group.
+  final int chainHopCount;
+
+  bool get isChain => chainHopCount > 0 || chainIds.isNotEmpty;
 
   ExitGroup copyWith({String? mode, String? selectedExitId}) {
     return ExitGroup(
@@ -187,6 +192,7 @@ class ExitGroup {
       policiesEnabled: policiesEnabled,
       regionCode: regionCode,
       chainIds: chainIds,
+      chainHopCount: chainHopCount,
     );
   }
 }

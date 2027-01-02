@@ -435,8 +435,11 @@ List<NodeDetailField> buildNodeDetailFields(
                   : pick('可用', 'Usable');
   add(health, pick('状态', 'Status'), state);
   if (detail.hidden) {
-    add(health, pick('可见性', 'Visibility'),
-        pick('已隐藏（不进池与选择列表）', 'Hidden (kept out of pools)'));
+    add(
+        health,
+        pick('可见性', 'Visibility'),
+        pick('已删除（在全部节点「已删除」里可恢复）',
+            'Deleted (restorable under All nodes → Deleted)'));
   }
   if (!detail.sourceEnabled) {
     add(
@@ -1057,7 +1060,7 @@ Future<bool> _showManualEditForm(
     controller.addManualNode(node);
     if (node.id == stored.id) {
       // A local alias would keep masking the name just edited;
-      // drop only the alias, keep region/hidden/force-usable.
+      // drop only the alias, keep region/deleted/force-usable.
       final core.NodeOverride? override = controller.nodeOverrideOf(node.id);
       if (override != null &&
           override.alias != null &&
@@ -1068,6 +1071,7 @@ Future<bool> _showManualEditForm(
             region: override.region,
             forceUsable: override.forceUsable,
             hidden: override.hidden,
+            deleted: override.deleted,
           ),
         );
       }

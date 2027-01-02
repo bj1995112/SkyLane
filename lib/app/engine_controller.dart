@@ -2858,8 +2858,7 @@ class EngineController extends ChangeNotifier {
     for (final String poolId in changedPools) {
       final ExitPool oldPool = oldPools[poolId]!;
       final ExitPool newPool = newProfile.poolById(poolId)!;
-      if (oldPool.selectorType != SelectorType.manual ||
-          oldPool.chainNodeIds.isNotEmpty) {
+      if (oldPool.selectorType != SelectorType.manual || oldPool.isChain) {
         return null;
       }
       final String? groupTag = tags.poolTags[poolId];
@@ -2925,7 +2924,7 @@ class EngineController extends ChangeNotifier {
     final Map<String, String> desired = <String, String>{};
     for (final ExitPool pool in _profile.pools) {
       if (pool.selectorType != SelectorType.manual ||
-          pool.chainNodeIds.isNotEmpty ||
+          pool.isChain ||
           pool.selectedNodeId == null) {
         continue;
       }
@@ -4655,7 +4654,7 @@ class EngineController extends ChangeNotifier {
           // A pool another pool dials through as its front hop
           // is referenced wiring, not residue.
           for (final ExitPool pool in _profile.pools)
-            ...pool.frontHopPoolIds,
+            ...pool.referencedHopPoolIds,
         };
         final List<ExitPool> kept = <ExitPool>[];
         for (final ExitPool candidate in pools) {
@@ -4720,7 +4719,7 @@ class EngineController extends ChangeNotifier {
           // A pool another pool dials through as its front hop
           // is referenced wiring, not residue.
           for (final ExitPool pool in _profile.pools)
-            ...pool.frontHopPoolIds,
+            ...pool.referencedHopPoolIds,
         };
         final ExitPool? existingDedicated = pools
             .where((ExitPool candidate) =>
@@ -5253,7 +5252,7 @@ class EngineController extends ChangeNotifier {
             p.hopPoolIds.contains(pool.id)) ||
         _profile.pools.any((ExitPool other) =>
             other.id != pool.id &&
-            other.frontHopPoolIds.contains(pool.id)) ||
+            other.referencedHopPoolIds.contains(pool.id)) ||
         (!_profile.finalDirect && _profile.finalPoolId == pool.id);
     if (_profile.isPreservedScenePool(pool.id) && !liveReferenced) {
       // A stashed dedicated pool edited in place stays stashed
@@ -5378,7 +5377,7 @@ class EngineController extends ChangeNotifier {
       ..._profile.preservedScenePools.values,
       ..._profile.preservedSubscriptionPools.values,
     ].any((ExitPool pool) =>
-        pool.id != poolId && pool.frontHopPoolIds.contains(poolId));
+        pool.id != poolId && pool.referencedHopPoolIds.contains(poolId));
     if (frontReferenced) return false;
     if (_retentionReferencedPoolIds.contains(poolId)) {
       final bool inactiveDedicated =
@@ -7852,9 +7851,9 @@ class EngineController extends ChangeNotifier {
   bool _reloadInFlight = false;
   bool _reloadQueued = false;
 
-  /// Group selections snapshotted before a hot reload, restored
-  /// once on the first groups report after it (the kernel resets
-  /// selector/urltest picks to the compiled defaults on reload).
+  /// Group selections snapshotted before a hot reload; selector
+  /// picks are restored once on the first groups report after it
+  /// (the kernel resets them to the compiled defaults on reload).
   /// One-shot: consumed by that first report, never re-armed by
   /// the restore itself, so it cannot loop.
   Map<String, String>? _pendingSelectionRestore;
@@ -9759,20 +9758,42 @@ class EngineController extends ChangeNotifier {
   ///
   /// Reading this never probes: selection changes must not
   /// trigger urltest sweeps (feedback loop, see _onGroups).
-  CurrentExit currentExitOf(ExitPool pool) {
+  CurrentExit currentExitOf(ExitPool pool) => _currentExitOf(pool, <String>{});
+
+  CurrentExit _currentExitOf(ExitPool pool, Set<String> visitingPools) {
     if (pool.isChain) {
+      if (!visitingPools.add(pool.id)) {
+        return const CurrentExit(null, CurrentExitBasis.none);
+      }
       final Map<String, ProxyNode> byId = _nodesById;
       final Set<String> seen = <String>{};
       ProxyNode? last;
-      for (final String id in pool.chainNodeIds) {
-        final ProxyNode? hop = byId[id];
-        if (!seen.add(id) ||
-            hop == null ||
-            !hop.isUsableExit ||
-            hop.protocol == ProxyProtocol.wireguard) {
+      for (final ChainHop hop in pool.chainHops) {
+        if (!seen.add(hop.encode)) {
           return const CurrentExit(null, CurrentExitBasis.none);
         }
-        last = hop;
+        switch (hop.mode) {
+          case ChainFrontMode.node:
+            final ProxyNode? node = byId[hop.nodeId];
+            if (node == null ||
+                !node.isUsableExit ||
+                node.protocol == ProxyProtocol.wireguard) {
+              return const CurrentExit(null, CurrentExitBasis.none);
+            }
+            last = node;
+          case ChainFrontMode.pool:
+            final ExitPool? hopPool = _profile.poolById(hop.poolId);
+            if (hopPool == null) {
+              return const CurrentExit(null, CurrentExitBasis.none);
+            }
+            final CurrentExit hopExit = _currentExitOf(hopPool, visitingPools);
+            if (hopExit.node == null) {
+              return const CurrentExit(null, CurrentExitBasis.none);
+            }
+            last = hopExit.node;
+          case ChainFrontMode.none || ChainFrontMode.inherit:
+            return const CurrentExit(null, CurrentExitBasis.none);
+        }
       }
       return last == null
           ? const CurrentExit(null, CurrentExitBasis.none)
@@ -10010,17 +10031,21 @@ class EngineController extends ChangeNotifier {
     }
     // Reload selection restore (one-shot): the first groups
     // report after a hot reload re-selects the pre-reload picks
-    // on groups that still exist with that member. Manual groups
-    // whose current profile prescribes a different pick are
-    // skipped — a manual choice made since the snapshot wins.
-    // The pending map is cleared before any RPC, so the restore
-    // can never re-trigger itself on the next report.
+    // on selector groups that still exist with that member.
+    // urltest groups reject selectOutbound in the native layer,
+    // so skip them instead of issuing a doomed RPC (and its
+    // failure log) on every reload. Manual groups whose current
+    // profile prescribes a different pick are also skipped — a
+    // manual choice made since the snapshot wins. The pending
+    // map is cleared before any RPC, so the restore can never
+    // re-trigger itself on the next report.
     final Map<String, String>? restore =
         groups.isEmpty ? null : _pendingSelectionRestore;
     if (restore != null) {
       _pendingSelectionRestore = null;
       final Map<String, String> desiredManual = _desiredManualSelections();
       for (final KernelGroup group in groups) {
+        if (group.type != 'selector') continue;
         final String? wanted = restore[group.tag];
         if (wanted == null || wanted == group.selected) continue;
         if (desiredManual[group.tag] != null &&

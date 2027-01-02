@@ -343,6 +343,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// and deleted.
   bool _showDisabledPools = false;
 
+  /// 全部节点批量管理（批量勾选删除）state. Independent of
+  /// pool-edit membership: checking here only marks delete
+  /// targets, nothing saves into any pool.
+  bool _batchDeleting = false;
+  Set<String> _batchDeleteIds = <String>{};
+
+  /// 全部节点 → 已删除 recovery list open.
+  bool _showDeletedNodes = false;
+
   /// Disabled dedicated pool ids in the current profile
   /// (owning rule closed / non-route / pinned, nothing live
   /// keeping them active).
@@ -499,12 +508,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.Subscription sub in c.subscriptions)
         if (c.metaOf(sub.id).enabled)
           for (final core.ProxyNode n in sub.nodes)
-            if (!c.isNodeHidden(n.id))
+            if (!c.isNodeDeleted(n.id))
               exitNodeOf(c.applyNodeOverride(n),
                   sourceName: sub.name, latency: c.latencyOf(n.id)),
       if (c.manualEnabled)
         for (final core.ProxyNode n in c.manualNodes)
-          if (!c.isNodeHidden(n.id))
+          if (!c.isNodeDeleted(n.id))
             exitNodeOf(c.applyNodeOverride(n),
                 sourceName: '手动添加', latency: c.latencyOf(n.id)),
     ].where((ExitNode n) => n.isProxy).toList();
@@ -603,6 +612,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           )
                           .regionCode),
               chainIds: pool.chainNodeIds,
+              chainHopCount: pool.chainHops.length,
             );
           }(),
       ];
@@ -1885,17 +1895,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         );
         if (confirmed != true || !mounted) return;
         if (source.id == 'manual') {
-          final List<core.ProxyNode> snapshot =
-              List<core.ProxyNode>.of(widget.controller.manualNodes);
-          for (final core.ProxyNode n in snapshot) {
-            widget.controller.removeManualNode(n.id);
-          }
+          final NodeDeletionResult result = widget.controller.deleteNodes(
+            <String>{
+              for (final core.ProxyNode n in widget.controller.manualNodes)
+                n.id,
+            },
+          );
           widget.engine?.notifyExternalConfigChange();
           _showActionSnackBar(
             '已删除「${source.name}」',
             actionLabel: '撤销',
             onAction: () {
-              widget.controller.restoreManualNodes(snapshot);
+              widget.controller.restoreNodeDeletion(result.snapshot);
               widget.engine?.notifyExternalConfigChange();
             },
           );
@@ -1948,8 +1959,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   /// Local overlay editor （节点本地覆盖层）: alias / region /
-  /// force-usable / hidden, stored beside the subscription so
-  /// updates never wipe it.
+  /// force-usable, stored beside the subscription so updates
+  /// never wipe it. Deleting a node is its own entry （更多 →
+  /// 删除节点 / 批量管理）, not a switch in here.
   Future<void> _editNodeOverride(ExitNode node) async {
     final core.ProxyNode? raw = _coreNodeById(node.id);
     if (raw == null) return;
@@ -1960,7 +1972,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final TextEditingController regionController =
         TextEditingController(text: existing?.region ?? '');
     bool forceUsable = existing?.forceUsable ?? false;
-    bool hidden = existing?.hidden ?? false;
     final bool? saved = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => StatefulBuilder(
@@ -2007,13 +2018,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     onChanged: (bool v) =>
                         setDialogState(() => forceUsable = v),
                   ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('隐藏节点'),
-                  subtitle: const Text('不进池与选择列表，本页仍可取消隐藏'),
-                  value: hidden,
-                  onChanged: (bool v) => setDialogState(() => hidden = v),
-                ),
               ],
             ),
           ),
@@ -2021,7 +2025,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             if (existing != null)
               TextButton(
                 onPressed: () {
-                  widget.controller.setNodeOverride(node.id, null);
+                  // Clearing alias/region must not resurrect a
+                  // deleted node; keep the deleted mark.
+                  widget.controller.setNodeOverride(
+                    node.id,
+                    existing.isDeleted
+                        ? const core.NodeOverride(deleted: true)
+                        : null,
+                  );
                   widget.engine?.notifyExternalConfigChange();
                   Navigator.of(dialogContext).pop(false);
                   showSkySnackBar(context, '已清除「${raw.name}」的本地覆盖');
@@ -2049,11 +2060,83 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         alias: alias.isEmpty ? null : alias,
         region: region.isEmpty ? null : region,
         forceUsable: forceUsable,
-        hidden: hidden,
+        deleted: existing?.isDeleted ?? false,
       ),
     );
     widget.engine?.notifyExternalConfigChange();
     showSkySnackBar(context, '已保存「${raw.name}」的本地覆盖');
+  }
+
+  /// Delete confirmation shared by single （更多 → 删除节点） and
+  /// batch （批量管理）: says plainly what happens to manual vs
+  /// subscription nodes and lists every reference that will
+  /// be cleaned, then deletes with undo.
+  Future<bool> _confirmDeleteNodes(Set<String> ids) async {
+    final NodeDeletionImpact impact = widget.controller.nodeDeletionImpact(ids);
+    if (impact.nodeIds.isEmpty) return false;
+    final List<String> names = <String>[
+      for (final String id in impact.nodeIds) _nodeById(id).name,
+    ];
+    final String title = impact.nodeIds.length == 1
+        ? '删除节点「${names.single}」？'
+        : '删除 ${impact.nodeIds.length} 个节点？';
+    final List<String> lines = <String>[
+      if (impact.subscriptionCount > 0)
+        '订阅节点 ${impact.subscriptionCount} 个：进「已删除」名单，'
+            '订阅更新不会再回来；想找回在全部节点点「已删除」恢复。',
+      if (impact.manualCount > 0) '手动节点 ${impact.manualCount} 个：直接删除（提示条里可撤销）。',
+      if (impact.poolNames.isNotEmpty)
+        '在 ${impact.poolNames.length} 个出口池里（${impact.poolNames.join('、')}）：'
+            '会从池里移出。',
+      if (impact.currentPoolNames.isNotEmpty)
+        '是 ${impact.currentPoolNames.join('、')} 的当前选中：'
+            '会清掉选中，改走池内其他节点。',
+      if (impact.ruleNames.isNotEmpty)
+        '被规则 ${impact.ruleNames.join('、')} 直接指定：'
+            '会清掉指定，规则回落到它的出口池/兜底。',
+      for (final String chain in impact.chainDescriptions)
+        '$chain：这一跳会整跳移除，链路少一跳继续走。',
+      if (impact.referenceCount == 0) '没有出口池或规则引用它们。',
+    ];
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const ValueKey<String>('node-delete-confirm'),
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Text(lines.join('\n')),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const ValueKey<String>('node-delete-confirm-ok'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: context.palette.danger,
+            ),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return false;
+    final NodeDeletionResult result =
+        widget.controller.deleteNodes(impact.nodeIds);
+    widget.engine?.notifyExternalConfigChange();
+    _showActionSnackBar(
+      impact.nodeIds.length == 1
+          ? '已删除 ${names.single}'
+          : '已删除 ${impact.nodeIds.length} 个节点',
+      actionLabel: '撤销',
+      onAction: () {
+        widget.controller.restoreNodeDeletion(result.snapshot);
+        widget.engine?.notifyExternalConfigChange();
+      },
+    );
+    return true;
   }
 
   Future<void> _nodeMenu(ExitNode node) async {
@@ -2106,7 +2189,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             _menuTile(
               sheetContext,
               Icons.tune_outlined,
-              '本地覆盖（别名 / 地区 / 隐藏）',
+              '本地覆盖（别名 / 地区）',
               'override',
               subtitle: '只改本机显示与归组，不改服务器；订阅更新不会冲掉',
             ),
@@ -2179,31 +2262,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   '链接内含节点凭据，请勿公开传播。',
         );
       case 'delete':
-        final bool isManual = widget.controller.manualNodes.any(
-          (core.ProxyNode n) => n.id == node.id,
-        );
-        if (!isManual) {
-          showSkySnackBar(context, '订阅节点请通过更新或删除订阅移除');
-          return;
-        }
-        final List<core.ProxyNode> snapshot =
-            List<core.ProxyNode>.of(widget.controller.manualNodes);
-        final List<core.ChainHop> upstreamHops =
-            widget.controller.nodeChainHopsOf(node.id);
-        widget.controller.removeManualNode(node.id);
-        widget.controller.setNodeChainHops(node.id, const <core.ChainHop>[]);
-        widget.engine?.notifyExternalConfigChange();
-        _showActionSnackBar(
-          '已删除 ${node.name}',
-          actionLabel: '撤销',
-          onAction: () {
-            widget.controller.restoreManualNodes(snapshot);
-            if (upstreamHops.isNotEmpty) {
-              widget.controller.setNodeChainHops(node.id, upstreamHops);
-            }
-            widget.engine?.notifyExternalConfigChange();
-          },
-        );
+        await _confirmDeleteNodes(<String>{node.id});
     }
   }
 
@@ -2429,8 +2488,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Tapping a node on 全部 (incl. the 未分组 filter) pins it
-  /// as the default
+  /// The 「设为当前」 button on 全部 (incl. the 未分组
+  /// filter) pins the node as the default
   /// pool's manual exit — the same pool the home card governs,
   /// so the highlight, home exit and real traffic agree. A node
   /// outside the default pool asks before joining it; nothing
@@ -3094,6 +3153,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         dragHandle: dragHandle,
         sectionKeyPrefix: 'proxy-section-subscription-${source.id}',
+        // 展开外壳骨架：短内容删段标题，信息全部保留。
+        showSectionTitles: false,
         summaryFieldKeyPrefix: 'proxy-summary-subscription-${source.id}',
         headerExtra: SkyMoreActionsButton<String>(
           key: ValueKey<String>('source-actions-${source.id}'),
@@ -4020,9 +4081,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         group.candidateIds.contains(group.selectedExitId);
     final ExitNode? selected =
         hasCurrent ? _nodeById(group.selectedExitId) : null;
+    final core.ExitPool? chainPool = _poolOfGroup(group);
     final List<String> chainNames = <String>[
-      for (final String id in group.chainIds)
-        _nodes.any((ExitNode n) => n.id == id) ? _nodeById(id).name : '失效跳',
+      for (final core.ChainHop hop
+          in chainPool?.chainHops ?? const <core.ChainHop>[])
+        if (hop.mode == core.ChainFrontMode.node)
+          _nodes.any((ExitNode n) => n.id == hop.nodeId)
+              ? _nodeById(hop.nodeId!).name
+              : '失效跳'
+        else if (hop.mode == core.ChainFrontMode.pool)
+          widget.engine?.profile.poolById(hop.poolId)?.name ?? '失效跳',
     ];
     final bool chainBroken = chainNames.contains('失效跳');
     final core.ExitPool? pool = _poolOfGroup(group);
@@ -4201,7 +4269,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   CurrentExitBasis.reject => '拦截',
                   _ => '无',
                 },
-        historyChainIds: group.chainIds,
+        historyChainIds: <String>[
+          for (final core.ChainHop hop
+              in chainPool?.chainHops ?? const <core.ChainHop>[])
+            hop.encode,
+        ],
         historyChainLabel: chainNames.join(' → '),
         historyProbeStamp: probeTiming?.lastAttemptAt != null &&
                 (probeTiming!.lastProbeAt == null ||
@@ -4236,7 +4308,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   void _undoPoolHistory(core.ExitPool pool, ScrollHistoryAction action) {
     if (action.category == '链变化' && action.previousChainIds != null) {
       widget.engine?.upsertPool(
-        pool.copyWith(chainNodeIds: action.previousChainIds),
+        pool.copyWith(
+          chainHops: <core.ChainHop>[
+            for (final String e in action.previousChainIds!)
+              if (core.ChainHop.decode(e) case final core.ChainHop hop) hop,
+          ],
+        ),
       );
       showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
       return;
@@ -4423,47 +4500,62 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// Create / edit a proxy chain: ordered hops, tap to append,
   /// compiled as detour-linked cloned outbounds.
+  /// Proxy-chain pool editor: the same shared [ChainHopsEditor]
+  /// as the exit-pool / rule / node-upstream surfaces, in its
+  /// last-hop-is-exit shape — each hop 经过池 / 指定节点， drag
+  /// reorder, path preview, 测整条链. Legacy chainNodeIds pools
+  /// open as node hops in stored order (constructor migration);
+  /// saving writes the ChainHop model. At least two hops, the
+  /// last hop is the exit, any invalid hop blocks saving and
+  /// is never skipped.
   Future<void> _openChainEditor({ExitGroup? existing}) async {
     if (widget.engine == null) {
       showSkySnackBar(context, '引擎未就绪，无法编辑代理链');
       return;
     }
+    final EngineController engine = widget.engine!;
+    final core.ExitPool? oldPool = existing == null
+        ? null
+        : engine.profile.poolOrPreservedById(existing.id);
+    final String poolId =
+        existing?.id ?? 'chain-${DateTime.now().millisecondsSinceEpoch}';
     final TextEditingController nameController = TextEditingController(
       text: existing?.name ?? '',
     );
-    final List<String> hops = List<String>.of(existing?.chainIds ?? const []);
+    final List<core.ExitPool> pools = engine.profile.pools;
+    List<core.ProxyNode> membersOf(core.ExitPool pool) =>
+        engine.poolMembers(pool);
+    final List<core.ProxyNode> nodes = widget.controller.visibleNodes;
+    core.ProxyNode? nodeById(String? id) {
+      if (id == null) return null;
+      for (final core.ProxyNode n in widget.controller.allNodes) {
+        if (n.id == id) return n;
+      }
+      return null;
+    }
+
+    final ({List<core.ChainHop> hops, String? notice}) sanitized =
+        sanitizeChainHops(
+      oldPool?.chainHops ?? const <core.ChainHop>[],
+      pools: pools,
+      exitPoolId: poolId,
+      membersOf: membersOf,
+      nodeById: nodeById,
+      nodeCandidates: chainNodeCandidates(nodes),
+    );
+    List<core.ChainHop> hops = sanitized.hops;
+    String? error;
     final bool? saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter sheetSetState) {
-            // Stored hops are shown as-is: a missing / WireGuard
-            // / duplicate hop is named and blocks saving, never
-            // silently dropped or skipped (the compiler breaks
-            // the whole chain on any invalid hop).
-            final Set<String> seenHops = <String>{};
-            final List<int> invalidHops = <int>[
-              for (int i = 0; i < hops.length; i++)
-                if (!seenHops.add(hops[i]) ||
-                    _coreNodeById(hops[i]) == null ||
-                    !_coreNodeById(hops[i])!.isUsableExit ||
-                    _coreNodeById(hops[i])!.protocol ==
-                        core.ProxyProtocol.wireguard)
-                  i,
-            ];
-            String hopName(String id) {
-              final core.ProxyNode? node = _coreNodeById(id);
-              if (node == null) return '失效跳（节点已不存在）';
-              if (node.protocol == core.ProxyProtocol.wireguard) {
-                return '${node.name}（WireGuard，不能串联）';
-              }
-              return node.name;
-            }
-
+            final int concrete = chainConcreteHops(hops).length;
             return _SheetScaffold(
               title: existing == null ? '新建代理链' : '编辑代理链',
-              subtitle: '流量按顺序经每一跳转发，最后一跳为出口。',
+              subtitle: '流量按顺序经每一跳转发，最后一跳为出口；'
+                  '同一节点/池不能重复成环，失效的跳保存前会拦下说明。',
               children: <Widget>[
                 _sheetField(
                   context,
@@ -4472,134 +4564,61 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   hint: '如 香港中转日本',
                   icon: Icons.alt_route_outlined,
                 ),
-                Text(
-                  '转发顺序（${hops.length} 跳）',
-                  style: AppText.of(context).caption(),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                if (hops.isEmpty)
-                  Text('在下方点选节点依次添加。', style: AppText.of(context).caption()),
-                for (int i = 0; i < hops.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                    child: Row(
-                      children: <Widget>[
-                        CircleAvatar(
-                          radius: 13,
-                          backgroundColor: AppColors.accent.withValues(
-                            alpha: 0.15,
-                          ),
-                          child: Text(
-                            '${i + 1}',
-                            style: AppText.of(
-                              context,
-                            ).caption(AppColors.accent),
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(
-                          child: Text(
-                            hopName(hops[i]),
-                            style: AppText.of(context).body(
-                                invalidHops.contains(i)
-                                    ? context.palette.danger
-                                    : null),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '上移',
-                          icon: const Icon(Icons.arrow_upward, size: 17),
-                          onPressed: i == 0
-                              ? null
-                              : () => sheetSetState(() {
-                                    final String t = hops[i - 1];
-                                    hops[i - 1] = hops[i];
-                                    hops[i] = t;
-                                  }),
-                        ),
-                        IconButton(
-                          tooltip: '下移',
-                          icon: const Icon(Icons.arrow_downward, size: 17),
-                          onPressed: i == hops.length - 1
-                              ? null
-                              : () => sheetSetState(() {
-                                    final String t = hops[i + 1];
-                                    hops[i + 1] = hops[i];
-                                    hops[i] = t;
-                                  }),
-                        ),
-                        IconButton(
-                          tooltip: '移除',
-                          icon: const Icon(Icons.close, size: 17),
-                          onPressed: () =>
-                              sheetSetState(() => hops.removeAt(i)),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: AppSpacing.md),
-                Text('点选添加一跳（再点一次移除，顺序即跳序）',
-                    style: AppText.of(context).caption()),
-                const SizedBox(height: AppSpacing.sm),
-                // 所有选节点处共用全部节点模板（定版）：链换
-                // 节点也走同一 NodePickerList，不另造选节点
-                // UI，只加条件——有序多选（第 N 跳 chips）、
-                // WireGuard 排除。统一模板接入点即此处。
-                // 整合设计（每跳可选池或节点）：跳行加「池 /
-                // 节点」切换；选池展开池列表（PoolStandardCard
-                // 折叠行单选，显示池当前出口），选节点用统一
-                // 全部节点模板单选。落地需 ExitPool 链跳模型
-                // 从 chainNodeIds 扩到 ChainHop（node/pool，
-                // 规则前置链已有）+ 编译器按池当前出口拨号，
-                // 属核心路；本路不先做假开关。
-                NodePickerList(
-                  nodes: <ExitNode>[
-                    for (final ExitNode node in _usableNodes)
-                      if (_coreNodeById(node.id)?.protocol !=
-                          core.ProxyProtocol.wireguard)
-                        node,
-                  ],
-                  selectedId: null,
-                  selectedOrder: List<String>.of(hops),
-                  onToggleSelected: (String nodeId) {
-                    sheetSetState(
-                      () => hops.contains(nodeId)
-                          ? hops.remove(nodeId)
-                          : hops.add(nodeId),
-                    );
-                  },
+                ChainHopsEditor(
+                  enabled: true,
+                  onEnabledChanged: (_) {},
+                  lastHopIsExit: true,
+                  hops: hops,
+                  onHopsChanged: (List<core.ChainHop> v) =>
+                      sheetSetState(() => hops = v),
+                  pools: pools,
+                  membersOf: membersOf,
+                  nodes: nodes,
+                  exitLabel: existing?.name ?? '代理链',
+                  exitPoolId: poolId,
+                  selfFrontNames: const <String>[],
                   controller: widget.controller,
-                  currentTitle: '已选跳序',
-                  locateLabel: '定位首跳',
-                  bannerSubtitle: hops.isEmpty
-                      ? '尚未选跳，在下方点选节点依次添加'
-                      : hops.map(hopName).join(' → '),
-                  maxHeight: 380,
+                  latencyOf: (String id) => widget.controller.latencyOf(id),
+                  initialNotice: sanitized.notice,
+                  poolCurrentExitNameOf: (core.ExitPool p) =>
+                      engine.currentExitOf(p).node?.name,
                 ),
+                if (error != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    error!,
+                    style: AppText.of(context)
+                        .caption()
+                        .copyWith(color: context.palette.danger),
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.md),
                 _GradientButton(
                   label: '保存代理链',
-                  onTap: hops.length < 2 || invalidHops.isNotEmpty
+                  onTap: concrete < 2
                       ? null
-                      : () => Navigator.of(sheetContext).pop(true),
+                      : () {
+                          final String? chainError = chainHopsError(
+                            hops,
+                            pools: pools,
+                            exitPoolId: poolId,
+                            membersOf: membersOf,
+                            nodeById: nodeById,
+                            nodeCandidates: chainNodeCandidates(nodes),
+                          );
+                          if (chainError != null) {
+                            sheetSetState(() => error = chainError);
+                            return;
+                          }
+                          Navigator.of(sheetContext).pop(true);
+                        },
                 ),
-                if (hops.length < 2)
+                if (concrete < 2)
                   Padding(
                     padding: const EdgeInsets.only(top: AppSpacing.sm),
                     child: Text(
                       '至少需要两跳。',
                       style: AppText.of(context).caption(),
-                    ),
-                  ),
-                if (invalidHops.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: AppSpacing.sm),
-                    child: Text(
-                      '第 ${invalidHops.map((int i) => i + 1).join('、')} 跳失效'
-                      '（不存在、重复或 WireGuard）：整条链不会跳过失效跳，'
-                      '请移除或换跳后再保存；取消则保持原样。',
-                      style:
-                          AppText.of(context).caption(context.palette.danger),
                     ),
                   ),
               ],
@@ -4609,9 +4628,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       },
     );
     if (saved != true || !mounted) return;
+    final List<core.ChainHop> concreteHops = chainConcreteHops(hops);
     final String name = nameController.text.trim().isEmpty
         ? (existing?.name ?? '新代理链')
         : nameController.text.trim();
+    final List<String> nodeHopIds = <String>[
+      for (final core.ChainHop hop in concreteHops)
+        if (hop.nodeId != null) hop.nodeId!,
+    ];
+    final String? lastNodeId =
+        concreteHops.last.mode == core.ChainFrontMode.node
+            ? concreteHops.last.nodeId
+            : null;
     // Editing an existing chain copies the stored pool and
     // changes only name / hops: rebuilding a fresh ExitPool
     // here dropped originRuleId / originPoolId /
@@ -4621,25 +4649,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // show-on-home flag that had to be hand-carried. copyWith
     // keeps every marker; the engine diff then marks the pool
     // (and its owning rule) modified if the hops changed.
-    final core.ExitPool? oldPool = existing == null
-        ? null
-        : widget.engine!.profile.poolOrPreservedById(existing.id);
     final core.ExitPool edited = oldPool == null
         ? core.ExitPool(
-            id: existing?.id ??
-                'chain-${DateTime.now().millisecondsSinceEpoch}',
+            id: poolId,
             name: name,
-            nodeIds: List<String>.of(hops),
+            nodeIds: nodeHopIds,
             selectorType: core.SelectorType.manual,
-            selectedNodeId: hops.last,
-            chainNodeIds: List<String>.of(hops),
+            selectedNodeId: lastNodeId,
+            chainHops: concreteHops,
           )
         : oldPool.copyWith(
             name: name,
-            nodeIds: List<String>.of(hops),
+            nodeIds: nodeHopIds,
             selectorType: core.SelectorType.manual,
-            selectedNodeId: hops.last,
-            chainNodeIds: List<String>.of(hops),
+            selectedNodeId: lastNodeId,
+            clearSelectedNodeId: lastNodeId == null,
+            chainHops: concreteHops,
             // A chain rename is a user-chosen name, like a
             // pool-editor rename; keeping the name keeps the
             // stored customName / showOnHome flags.
@@ -4653,7 +4678,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     if (oldPool == null ||
         core.normalizedPoolName(name) !=
             core.normalizedPoolName(oldPool.name)) {
-      final core.RoutingProfile profile = widget.engine!.profile;
+      final core.RoutingProfile profile = engine.profile;
       final String? conflict = core.poolNameConflict(
         name,
         poolId: oldPool?.id,
@@ -4677,7 +4702,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // edits in place.
     if (oldPool != null && isBuiltinTemplatePoolRename(oldPool, edited)) {
       final copy = copyBuiltinTemplatePoolRename(
-        profile: widget.engine!.profile,
+        profile: engine.profile,
         original: oldPool,
         edited: edited,
         newPolicyId: 'pol-${DateTime.now().millisecondsSinceEpoch}',
@@ -4689,7 +4714,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         );
         return;
       }
-      widget.engine!.applyProfile(copy.profile);
+      engine.applyProfile(copy.profile);
       showSkySnackBar(
         context,
         '已复制新增规则「${copy.policy.name}」和专属池「${copy.pool.name}」，'
@@ -4697,15 +4722,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       );
       return;
     }
-    final int? beforeHops = oldPool?.chainNodeIds.length;
-    widget.engine!.upsertPool(edited);
+    final int? beforeHops = oldPool?.chainHops.length;
+    engine.upsertPool(edited);
     showSkySnackBar(
       context,
       beforeHops == null
-          ? '代理链「$name」已保存（新建，${hops.length} 跳）'
-          : beforeHops != hops.length
-              ? '代理链「$name」已保存（跳数 $beforeHops→${hops.length}）'
-              : '代理链「$name」已保存（跳数未变，${hops.length} 跳：'
+          ? '代理链「$name」已保存（新建，${concreteHops.length} 跳）'
+          : beforeHops != concreteHops.length
+              ? '代理链「$name」已保存（跳数 $beforeHops→${concreteHops.length}）'
+              : '代理链「$name」已保存（跳数未变，${concreteHops.length} 跳：'
                   '本次未增减跳，只改了名称或换跳）',
     );
   }
@@ -4930,6 +4955,123 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// 附近行，不一次全建；模板本身没有 60 一页的显示更多
   /// 分页，连续懒滚动即分页语义的替代，筛选/搜索/定位
   /// 都作用于全量节点，不被页大小截断）。
+
+  /// Bottom bar of 批量管理： live summary + delete / exit.
+  Widget _batchDeleteBar() {
+    final NodeDeletionImpact impact =
+        widget.controller.nodeDeletionImpact(_batchDeleteIds);
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.sm),
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Text(
+            '已勾选 ${impact.nodeIds.length} 个：订阅 ${impact.subscriptionCount} 进已删除名单、'
+            '手动 ${impact.manualCount} 直接删、涉及引用 ${impact.referenceCount} 处',
+            key: const ValueKey<String>('all-nodes-batch-summary'),
+            style: AppText.of(context).caption(),
+          ),
+          TextButton(
+            key: const ValueKey<String>('all-nodes-batch-exit'),
+            style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+            onPressed: () => setState(() {
+              _batchDeleting = false;
+              _batchDeleteIds = <String>{};
+            }),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('all-nodes-batch-confirm'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              backgroundColor: context.palette.danger,
+            ),
+            onPressed: impact.nodeIds.isEmpty
+                ? null
+                : () async {
+                    final bool done =
+                        await _confirmDeleteNodes(_batchDeleteIds);
+                    if (done && mounted) {
+                      setState(() {
+                        _batchDeleting = false;
+                        _batchDeleteIds = <String>{};
+                      });
+                    }
+                  },
+            child: Text('删除 ${impact.nodeIds.length} 个'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 已删除 recovery list: deleted subscription nodes (and
+  /// legacy hidden ones) with one-tap restore.
+  Widget _deletedNodesList(
+    double height,
+    Map<String, String> sourceNameById,
+    Map<String, String> sourceIdByNodeId,
+  ) {
+    final List<core.ProxyNode> deleted = widget.controller.deletedNodes;
+    return SizedBox(
+      key: const ValueKey<String>('all-nodes-deleted-list'),
+      height: height,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '已删除的订阅节点在这里，订阅更新不会把它们带回来。'
+            '点「恢复」回到全部节点列表（删除时移出的池成员不会自动加回）。',
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Expanded(
+            child: deleted.isEmpty
+                ? Text(
+                    '没有已删除的节点。',
+                    style: AppText.of(context).caption(),
+                  )
+                : ListView.builder(
+                    itemCount: deleted.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final core.ProxyNode node = deleted[index];
+                      final String source =
+                          sourceNameById[sourceIdByNodeId[node.id]] ?? '订阅';
+                      return ListTile(
+                        key: ValueKey<String>(
+                          'all-nodes-deleted-${node.id}',
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(node.name),
+                        subtitle: Text('$source · ${node.protocol}'),
+                        trailing: TextButton(
+                          key: ValueKey<String>(
+                            'all-nodes-restore-${node.id}',
+                          ),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                          ),
+                          onPressed: () {
+                            widget.controller.restoreDeletedNode(node.id);
+                            widget.engine?.notifyExternalConfigChange();
+                            showSkySnackBar(
+                              context,
+                              '已恢复「${node.name}」到全部节点',
+                            );
+                          },
+                          child: const Text('恢复'),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _allNodesTabSlivers(BuildContext context) {
     final bool expanded = _cardExpanded(ProxyCardKind.allNodes);
     final String slotId = ProxyCardStandard.slotId(ProxyCardKind.allNodes);
@@ -5001,6 +5143,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             child: ProxyCardSection(
               section: section,
               keyPrefix: 'proxy-section-allNodes',
+              // 展开外壳骨架：短内容删段标题，信息全部保留。
+              showTitle: false,
               child: child,
             ),
           ),
@@ -5069,8 +5213,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  // 展开隐藏卡头摘要：节点/当前两字段移进
-                  // 信息段说一次，不与卡头重复。
+                  // 信息全部保留：滚动屏与信息行都说节点/当前，
+                  // 只删段标题（展开外壳骨架定版）。
                   Wrap(
                     spacing: AppSpacing.md,
                     runSpacing: AppSpacing.xs,
@@ -5084,15 +5228,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   const SizedBox(height: AppSpacing.sm),
                   Text(
                     context.pick(
-                      '走向：本机 → 当前选中节点 → 目标。当前选中是兜底池（默认出口）的出口，点节点行即固定它。'
-                          '收藏节点在本组内置顶，测速测全部节点。长按或点「更多」看详情（服务器/端口/延迟）并编辑节点；'
-                          '手动节点改完真生效，订阅节点需复制为手动节点再改。',
-                      'Flow: this device → current node → target. The current '
-                          'selection is the fallback (default) pool exit; '
-                          'tap a row to pin it. Favorites pin to the top of '
-                          'their group. Long-press or tap More for details '
-                          'and editing; manual nodes edit for real, '
-                          'subscription nodes must be copied first.',
+                      '当前是兜底池（默认出口）的出口，点节点卡只展开/收起，点「设为当前」才固定。'
+                          '删节点走「更多」或「批量管理」，已删除可恢复。',
+                      'Current is the fallback (default) pool exit; tap a card to expand, '
+                          'tap Set current to pin it. Delete via More or Batch; '
+                          'deleted nodes can be restored.',
                     ),
                     style: AppText.of(context).caption(),
                   ),
@@ -5102,19 +5242,52 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             const SliverToBoxAdapter(
               child: SizedBox(height: ProxyCardStandard.sectionGap),
             ),
-            // 操作段：改测速链接保留在这里（与模板测速同排
-            // 时 320 宽 2 倍字号会溢出模板探针行）；测速
-            // 本身在内容段模板探针行，第一屏可见。
+            // 操作一排：测速 / 批量管理 / 已删除 / 改测速
+            // 链接同排（展开外壳骨架）；测速由外壳按钮调
+            // 同一 _speedTestAll，模板不传 onProbe。
             sectionBox(
               2,
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  key: const ValueKey<String>('all-nodes-probe-url'),
-                  style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-                  onPressed: _openProbeUrlSheet,
-                  child: const Text('改测速链接'),
-                ),
+              Wrap(
+                spacing: AppSpacing.sm,
+                children: <Widget>[
+                  TextButton(
+                    key: const ValueKey<String>('all-nodes-speed-test'),
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                    onPressed: _speedTesting ? null : _speedTestAll,
+                    child: Text(
+                        _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '测速'),
+                  ),
+                  TextButton(
+                    key: const ValueKey<String>('all-nodes-batch-delete'),
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                    onPressed: () => setState(() {
+                      _batchDeleting = !_batchDeleting;
+                      _batchDeleteIds = <String>{};
+                      if (_batchDeleting) _showDeletedNodes = false;
+                    }),
+                    child: Text(_batchDeleting ? '退出批量管理' : '批量管理'),
+                  ),
+                  TextButton(
+                    key: const ValueKey<String>('all-nodes-deleted'),
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                    onPressed: () => setState(() {
+                      _showDeletedNodes = !_showDeletedNodes;
+                      if (_showDeletedNodes) {
+                        _batchDeleting = false;
+                        _batchDeleteIds = <String>{};
+                      }
+                    }),
+                    child: Text(
+                      '已删除 ${widget.controller.deletedNodes.length}',
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey<String>('all-nodes-probe-url'),
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                    onPressed: _openProbeUrlSheet,
+                    child: const Text('改测速链接'),
+                  ),
+                ],
               ),
             ),
             const SliverToBoxAdapter(
@@ -5122,61 +5295,63 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             ),
             sectionBox(
               1,
-              _visibleNodes.isEmpty
-                  ? _emptyState(
-                      icon: Icons.travel_explore_outlined,
-                      title: '暂无节点',
-                      subtitle: '添加并启用订阅后，全部节点会列在这里。',
-                      actionLabel: '添加订阅',
-                      onAction: _openAddSheet,
-                    )
-                  : KeyedSubtree(
-                      key: const ValueKey<String>('all-nodes-template'),
-                      child: SizedBox(
-                        height: templateHeight,
-                        child: NodeTemplate(
-                          mode: NodeTemplateMode.browse,
-                          nodes: _visibleNodes,
-                          currentNodeId: _primaryCurrentNodeId,
-                          probeLabel: _speedTesting
-                              ? '测速中 $_speedDone/$_speedTotal'
-                              : '测速',
-                          onProbe: () async {
-                            if (_speedTesting) {
-                              return '测速进行中，稍等本轮完成';
-                            }
-                            await _speedTestAll();
-                            return null;
-                          },
-                          onNodeTap: _selectNode,
-                          favoriteScopeOf: (ExitNode node) =>
-                              _isFavorite(node.id)
-                                  ? FavoriteScope.global
-                                  : FavoriteScope.none,
-                          onFavoriteTap: (ExitNode node) {
-                            widget.controller.toggleFavoriteNode(node.id);
-                            showSkySnackBar(
-                              context,
-                              _isFavorite(node.id)
-                                  ? '已全局收藏 ${node.name}，全部池置顶'
-                                  : '已取消全局收藏 ${node.name}',
-                            );
-                          },
-                          isUngrouped: (ExitNode node) =>
-                              ungroupedIds.contains(node.id),
-                          detourNameOf: (ExitNode node) =>
-                              _upstreamNameOf(node.id),
-                          otherPoolNamesOf: (ExitNode node) =>
-                              _otherPoolNamesOf(node.id),
-                          onNodeMenu: _nodeMenu,
-                          onDetailTap: _openNodeDetail,
-                          sourceKeyOf: (ExitNode node) =>
-                              sourceIdByNodeId[node.id] ?? node.sourceName,
-                          sourceLabelOf: (String key) =>
-                              sourceNameById[key] ?? key,
+              _showDeletedNodes
+                  ? _deletedNodesList(
+                      templateHeight, sourceNameById, sourceIdByNodeId)
+                  : _visibleNodes.isEmpty
+                      ? _emptyState(
+                          icon: Icons.travel_explore_outlined,
+                          title: '暂无节点',
+                          subtitle: '添加并启用订阅后，全部节点会列在这里。',
+                          actionLabel: '添加订阅',
+                          onAction: _openAddSheet,
+                        )
+                      : KeyedSubtree(
+                          key: const ValueKey<String>('all-nodes-template'),
+                          child: SizedBox(
+                            height: templateHeight,
+                            child: NodeTemplate(
+                              mode: _batchDeleting
+                                  ? NodeTemplateMode.batchDelete
+                                  : NodeTemplateMode.browse,
+                              batchSelectedIds: _batchDeleteIds,
+                              onBatchSelectionChanged: (Set<String> ids) =>
+                                  setState(() => _batchDeleteIds = ids),
+                              footer: _batchDeleting ? _batchDeleteBar() : null,
+                              nodes: _visibleNodes,
+                              currentNodeId: _primaryCurrentNodeId,
+                              // Browse 「设为当前」 button pins the
+                              // current exit (row tap only expands);
+                              // batchDelete never calls this.
+                              onNodeTap: _selectNode,
+                              favoriteScopeOf: (ExitNode node) =>
+                                  _isFavorite(node.id)
+                                      ? FavoriteScope.global
+                                      : FavoriteScope.none,
+                              onFavoriteTap: (ExitNode node) {
+                                widget.controller.toggleFavoriteNode(node.id);
+                                showSkySnackBar(
+                                  context,
+                                  _isFavorite(node.id)
+                                      ? '已全局收藏 ${node.name}，全部池置顶'
+                                      : '已取消全局收藏 ${node.name}',
+                                );
+                              },
+                              isUngrouped: (ExitNode node) =>
+                                  ungroupedIds.contains(node.id),
+                              detourNameOf: (ExitNode node) =>
+                                  _upstreamNameOf(node.id),
+                              otherPoolNamesOf: (ExitNode node) =>
+                                  _otherPoolNamesOf(node.id),
+                              onNodeMenu: _nodeMenu,
+                              onDetailTap: _openNodeDetail,
+                              sourceKeyOf: (ExitNode node) =>
+                                  sourceIdByNodeId[node.id] ?? node.sourceName,
+                              sourceLabelOf: (String key) =>
+                                  sourceNameById[key] ?? key,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
             ),
             const SliverToBoxAdapter(
               child: SizedBox(height: AppSpacing.cardPadding),

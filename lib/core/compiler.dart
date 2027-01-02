@@ -630,7 +630,6 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
   return members;
 }
 
-
 /// Shared validity oracle for every chain shape: a node's own
 /// upstream chain, a rule chain, and a pool's front chain
 /// ([ExitPool.frontChainHops]). One truth for selection
@@ -699,8 +698,7 @@ class _FrontValidator {
       if (cached != null) return cached;
     }
     final Set<String> nextNodes = <String>{...visitingNodes, nodeId};
-    final List<ChainHop> hops =
-        chainHopsByNodeId[nodeId] ?? const <ChainHop>[];
+    final List<ChainHop> hops = chainHopsByNodeId[nodeId] ?? const <ChainHop>[];
     final bool valid;
     if (hops.isEmpty) {
       valid = _legacyFrontValid(nodeId, nextNodes, visitingPools);
@@ -711,8 +709,7 @@ class _FrontValidator {
         visitingPools: visitingPools,
       );
       valid = layers != null &&
-          (layers == 0 ||
-              _legacyFrontValid(nodeId, nextNodes, visitingPools));
+          (layers == 0 || _legacyFrontValid(nodeId, nextNodes, visitingPools));
     }
     if (rootContext) _nodeMemo[nodeId] = valid;
     return valid;
@@ -864,6 +861,54 @@ class _FrontValidator {
         .toList();
   }
 
+  /// Whether a proxy-chain pool's hops all resolve: node hops
+  /// exist / non-WireGuard / unduplicated, pool hops can front
+  /// in this visiting context, no hop repeats or cycles back
+  /// to the chain pool itself. All-node chains keep the legacy
+  /// check (first hop own front consulted only when it applies
+  /// on this path); chains with a pool hop validate as one
+  /// concatenated stage list, exactly as they compile.
+  bool chainPoolValid(
+    ExitPool pool, {
+    Set<String> visitingNodes = const <String>{},
+    Set<String> visitingPools = const <String>{},
+    bool memberOwnFrontsApply = true,
+  }) {
+    if (pool.chainHops.isEmpty ||
+        pool.chainHops.any((ChainHop h) => !h.isConcrete)) {
+      return false;
+    }
+    if (pool.chainHopPoolIds.isEmpty) {
+      final Set<String> seen = <String>{};
+      final bool valid = pool.chainNodeIds.every((String id) {
+        final ProxyNode? hop = nodeById[id];
+        return seen.add(id) &&
+            hop != null &&
+            hop.protocol != ProxyProtocol.wireguard;
+      });
+      if (!valid) return false;
+      if (memberOwnFrontsApply && !pool.frontChainEnabled) {
+        final String firstId = pool.chainNodeIds.first;
+        if (!nodeFrontValid(
+              firstId,
+              visitingNodes: visitingNodes,
+              visitingPools: <String>{...visitingPools, pool.id},
+            ) &&
+            nodeFrontValid(firstId)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return hopsValid(
+          pool.chainHops,
+          visitingNodes: visitingNodes,
+          visitingPools: <String>{...visitingPools, pool.id},
+          firstConcreteOwnFront: memberOwnFrontsApply,
+        ) !=
+        null;
+  }
+
   /// Whether [pool] has a real dial path as a hop: a usable
   /// chain, a non-WireGuard member clone, or (first hop only,
   /// no concrete front of its own) a DIRECT member — detouring
@@ -902,28 +947,13 @@ class _FrontValidator {
       return false;
     }
     if (pool.isChain) {
-      final Set<String> seen = <String>{};
-      final bool chainValid = pool.chainNodeIds.every((String id) {
-        final ProxyNode? hop = nodeById[id];
-        return seen.add(id) &&
-            hop != null &&
-            hop.protocol != ProxyProtocol.wireguard;
-      });
-      if (!chainValid) return false;
-      // The chain's first hop dials as itself when the pool is
-      // referenced as a group / through an inherit layer and
-      // the pool has no front of its own to strip that front;
-      // it must not lead back onto the visiting path.
-      if (memberOwnFrontsApply && !pool.frontChainEnabled) {
-        final String firstId = pool.chainNodeIds.first;
-        if (!nodeFrontValid(
-              firstId,
-              visitingNodes: visitingNodes,
-              visitingPools: <String>{...visitingPools, pool.id},
-            ) &&
-            nodeFrontValid(firstId)) {
-          return false;
-        }
+      if (!chainPoolValid(
+        pool,
+        visitingNodes: visitingNodes,
+        visitingPools: visitingPools,
+        memberOwnFrontsApply: memberOwnFrontsApply,
+      )) {
+        return false;
       }
       return true;
     }
@@ -934,8 +964,7 @@ class _FrontValidator {
     if (pin != null &&
         pin.protocol == ProxyProtocol.wireguard &&
         members.any((ProxyNode n) => n.id == pin.id) &&
-        (laterHop ||
-            (pool.frontChainEnabled && !pool.frontChainAllNone))) {
+        (laterHop || (pool.frontChainEnabled && !pool.frontChainAllNone))) {
       return false;
     }
     final List<ProxyNode> cloneMembers = frontCloneMembers(pool)
@@ -943,9 +972,8 @@ class _FrontValidator {
             n.protocol != ProxyProtocol.wireguard ||
             (!laterHop && pool.frontChainAllNone))
         .toList();
-    final bool directPath = pool.includeDirect &&
-        !laterHop &&
-        !pool.frontChainHasConcrete;
+    final bool directPath =
+        pool.includeDirect && !laterHop && !pool.frontChainHasConcrete;
     if (cloneMembers.isEmpty && !directPath) return false;
     // Member own fronts apply only when the pool has no front
     // chain of its own to replace them (a tail inherit is
@@ -1030,15 +1058,15 @@ bool _poolNotCompiled(
   Set<String> visiting = const <String>{},
 ]) {
   if (!profile.isPoolNotCompiled(pool)) return false;
-  if (chainHopsByNodeId.values
-      .any((List<ChainHop> hops) => hops.any((ChainHop h) => h.poolId == pool.id))) {
+  if (chainHopsByNodeId.values.any(
+      (List<ChainHop> hops) => hops.any((ChainHop h) => h.poolId == pool.id))) {
     return false;
   }
   if (visiting.contains(pool.id)) return true;
   final Set<String> next = <String>{...visiting, pool.id};
   return !profile.pools.any((ExitPool other) =>
       other.id != pool.id &&
-      other.frontHopPoolIds.contains(pool.id) &&
+      other.referencedHopPoolIds.contains(pool.id) &&
       !_poolNotCompiled(profile, other, chainHopsByNodeId, next));
 }
 
@@ -1401,9 +1429,6 @@ String effectiveDnsStrategy(String strategy, String ipv6Mode) =>
     nodes.where((ProxyNode n) => n.isUsableExit).toList(),
     const <String, String>{},
   ).kept;
-  final Map<String, ProxyNode> byId = <String, ProxyNode>{
-    for (final ProxyNode n in usable) n.id: n,
-  };
   final ExitPool? finalPool = profile.finalDirect
       ? null
       : profile.poolById(profile.finalPoolId) ??
@@ -1424,15 +1449,7 @@ String effectiveDnsStrategy(String strategy, String ipv6Mode) =>
     // A broken front chain fails the pool closed for DNS too:
     // foreign names are refused, never resolved around it.
     if (!validator.poolFrontValid(pool)) return false;
-    if (pool.isChain) {
-      final Set<String> seen = <String>{};
-      return pool.chainNodeIds.every((String id) {
-        final ProxyNode? n = byId[id];
-        return seen.add(id) &&
-            n != null &&
-            n.protocol != ProxyProtocol.wireguard;
-      });
-    }
+    if (pool.isChain) return validator.chainPoolValid(pool);
     return validator.frontCloneMembers(pool).isNotEmpty ||
         (pool.includeDirect && !pool.frontChainHasConcrete);
   }
@@ -1733,15 +1750,7 @@ List<CompileIssue> validateCompileInputs(
         pool.frontChainHasConcrete) {
       return false;
     }
-    if (pool.isChain) {
-      final Set<String> seen = <String>{};
-      return pool.chainNodeIds.every((String id) {
-        final ProxyNode? hop = byId[id];
-        return seen.add(id) &&
-            hop != null &&
-            hop.protocol != ProxyProtocol.wireguard;
-      });
-    }
+    if (pool.isChain) return frontValidator.chainPoolValid(pool);
     return frontValidator.frontCloneMembers(pool).isNotEmpty ||
         (pool.includeDirect && !pool.frontChainHasConcrete);
   }
@@ -1792,7 +1801,8 @@ List<CompileIssue> validateCompileInputs(
             '代理链「${pool.name}」的跳板为 WireGuard，无法串联，整条链不可用（不会跳过该跳）', pool.id);
       }
     }
-    if (pool.chainNodeIds.toSet().length != pool.chainNodeIds.length) {
+    if (pool.chainHops.map((ChainHop h) => h.encode).toSet().length !=
+        pool.chainHops.length) {
       warn('chain_hop_duplicate', '代理链「${pool.name}」有重复跳板，整条链不可用（不会自动去重退化）',
           pool.id);
     }
@@ -2050,8 +2060,7 @@ List<CompileIssue> validateCompileInputs(
         } else if (!frontValidator
             .poolFrontValid(profile.poolById(hop.poolId)!)) {
           warn('node_chain_pool_front_invalid',
-              '节点上游链第 ${i + 1} 跳的前置池链式前置失效，该节点将被隔离（不会绕过前置直连）',
-              entry.key);
+              '节点上游链第 ${i + 1} 跳的前置池链式前置失效，该节点将被隔离（不会绕过前置直连）', entry.key);
           hopPools.add(hop.poolId!);
         } else if (!hopPools.add(hop.poolId!)) {
           warn('node_chain_hop_duplicate',
@@ -2541,7 +2550,7 @@ class _Compiler {
     // An invalid front hop fails the whole pool closed: no
     // member dials bare around the configured front.
     if (!_poolFrontValid(pool) || _frontPinBypass(pool)) return false;
-    if (pool.isChain) return _chainHops(pool).isNotEmpty;
+    if (pool.isChain) return _frontValidator.chainPoolValid(pool);
     // A manual DIRECT pin whose DIRECT member was removed must
     // not degrade to the first proxy member.
     if (pool.selectorType == SelectorType.manual &&
@@ -2583,6 +2592,29 @@ class _Compiler {
           (!_poolFrontValid(pool) || _frontPinBypass(pool))) {
         return;
       }
+      // Proxy chain with a pool hop: front stages + chain hops
+      // build as one concatenated stage list and the pool is a
+      // selector pinned to the last stage (the exit). Any
+      // invalid hop fails the whole chain closed.
+      if (pool.isChain && pool.chainHopPoolIds.isNotEmpty) {
+        if (!_frontValidator.chainPoolValid(pool)) return;
+        final ({String? tag, int inheritLayers})? stages = _buildChainStages(
+          <ChainHop>[...pool.frontChainHops, ...pool.chainHops],
+          tagPrefix: '${pool.name}链路',
+          baseTag: null,
+          visitedPoolIds: <String>{pool.id},
+          strict: true,
+        );
+        if (stages == null || stages.tag == null) return;
+        yield <String, dynamic>{
+          'type': 'selector',
+          'tag': _poolTags[pool.id]!,
+          'outbounds': <String>[stages.tag!],
+          'default': stages.tag!,
+          'interrupt_exist_connections': options.interruptExistConnections,
+        };
+        return;
+      }
       // Proxy chain: the pool is a selector pinned to the last
       // hop's clone (the exit); earlier hops exist only as the
       // detour path of that clone (see _chainOutbounds). The
@@ -2611,10 +2643,8 @@ class _Compiler {
       final List<String> memberTags;
       String? pinnedCloneTag;
       if (pool.frontChainEnabled && !_poolRejects(pool)) {
-        final List<ProxyNode> members =
-            _frontValidator.frontCloneMembers(pool);
-        final ({String? tag, int inheritLayers})? stages =
-            _buildChainStages(
+        final List<ProxyNode> members = _frontValidator.frontCloneMembers(pool);
+        final ({String? tag, int inheritLayers})? stages = _buildChainStages(
           pool.frontChainHops,
           tagPrefix: '${pool.name}前置',
           baseTag: null,
@@ -2665,8 +2695,7 @@ class _Compiler {
                   memberTags.contains(kDirectTag)
               ? kDirectTag
               : pinnedCloneTag ??
-                  ((selected != null &&
-                          memberTags.contains(_tagOfId(selected)))
+                  ((selected != null && memberTags.contains(_tagOfId(selected)))
                       ? _tagOfId(selected)!
                       : memberTags.first);
           yield <String, dynamic>{
@@ -2850,6 +2879,8 @@ class _Compiler {
     final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
     for (final ExitPool pool in profile.pools) {
       if (_poolNotCompiled(profile, pool, chainHopsByNodeId)) continue;
+      // Pool-hop chains build their stages in _poolOutbounds.
+      if (pool.chainHopPoolIds.isNotEmpty) continue;
       // A broken front chain closes the whole pool: no hop
       // clones at all, so nothing can dial the chain bare.
       if (!_poolFrontValid(pool)) continue;
@@ -2862,8 +2893,7 @@ class _Compiler {
       // later hops keep detouring through the previous clone.
       String? firstFrontTag;
       if (pool.frontChainEnabled) {
-        final ({String? tag, int inheritLayers})? stages =
-            _buildChainStages(
+        final ({String? tag, int inheritLayers})? stages = _buildChainStages(
           pool.frontChainHops,
           tagPrefix: '${pool.name}前置',
           baseTag: null,
@@ -2922,8 +2952,7 @@ class _Compiler {
     final List<ProxyNode> hops = _chainHops(pool);
     if (hops.isNotEmpty) return hops;
     if (pool.isChain) return const <ProxyNode>[];
-    final List<ProxyNode> members =
-        _frontValidator.frontCloneMembers(pool);
+    final List<ProxyNode> members = _frontValidator.frontCloneMembers(pool);
     if (policy.chainAllNone) return members;
     return members.where((n) => n.protocol != ProxyProtocol.wireguard).toList();
   }
@@ -3136,10 +3165,39 @@ class _Compiler {
             );
             if (frontStages == null) {
               if (strict) return null;
-              _warn(
-                  'chain_hop_invalid',
-                  '链式第 ${i + 1} 跳的前置池链式前置失效，该节点已隔离（不会跳过该跳直连）',
-                  hop.poolId);
+              _warn('chain_hop_invalid',
+                  '链式第 ${i + 1} 跳的前置池链式前置失效，该节点已隔离（不会跳过该跳直连）', hop.poolId);
+              continue;
+            }
+            if (chain.isChain && chain.chainHopPoolIds.isNotEmpty) {
+              // The hop pool is itself a proxy chain with pool
+              // hops: its hops build as stages on the previous
+              // stage, pinned as this hop's group.
+              final ({String? tag, int inheritLayers})? subStages =
+                  _buildChainStages(
+                chain.chainHops,
+                tagPrefix: groupTag,
+                baseTag: frontStages.tag,
+                initialInheritLayers: frontStages.inheritLayers,
+                visited: <String>{...visited, ...usedNodes},
+                visitedPoolIds: <String>{...pathPools, chain.id},
+                strict: strict,
+              );
+              if (subStages == null || subStages.tag == null) {
+                if (strict) return null;
+                continue;
+              }
+              _extraChainOutbounds.add(<String, dynamic>{
+                'type': 'selector',
+                'tag': groupTag,
+                'outbounds': <String>[subStages.tag!],
+                'default': subStages.tag!,
+                'interrupt_exist_connections':
+                    options.interruptExistConnections,
+              });
+              prevTag = groupTag;
+              inheritLayers = 0;
+              firstConcrete = false;
               continue;
             }
             final List<ProxyNode> chainHops = _chainHops(chain);
@@ -3227,6 +3285,19 @@ class _Compiler {
   /// nor the rule chain by the pool front.
   bool _policyChainValid(FlowPolicy policy, ExitPool pool) {
     if (_frontPinBypass(pool)) return false;
+    if (pool.isChain && pool.chainHopPoolIds.isNotEmpty) {
+      // Rule hops + pool front + the chain's own hops compile
+      // as one concatenated stage list.
+      return _frontValidator.hopsValid(
+            <ChainHop>[
+              ...policy.chainHops,
+              ...pool.frontChainHops,
+              ...pool.chainHops,
+            ],
+            visitingPools: <String>{pool.id},
+          ) !=
+          null;
+    }
     final int? layers = _frontValidator.hopsValid(
       <ChainHop>[...policy.chainHops, ...pool.frontChainHops],
       visitingPools: <String>{pool.id},
@@ -3258,6 +3329,28 @@ class _Compiler {
       // Rule hops and the exit pool's front hops build as one
       // concatenated chain, so the fronts stack in dial order
       // and a hop repeated across the two lists is a cycle.
+      if (pool.isChain && pool.chainHopPoolIds.isNotEmpty) {
+        final ({String? tag, int inheritLayers}) chainStages =
+            _buildChainStages(
+          <ChainHop>[
+            ...policy.chainHops,
+            ...pool.frontChainHops,
+            ...pool.chainHops,
+          ],
+          tagPrefix: policy.name,
+          baseTag: null,
+          exitPoolId: pool.id,
+          strict: true,
+        )!;
+        outbounds.add(<String, dynamic>{
+          'type': 'selector',
+          'tag': tag,
+          'outbounds': <String>[chainStages.tag!],
+          'default': chainStages.tag!,
+          'interrupt_exist_connections': options.interruptExistConnections,
+        });
+        continue;
+      }
       final ({String? tag, int inheritLayers}) stages = _buildChainStages(
         <ChainHop>[...policy.chainHops, ...pool.frontChainHops],
         tagPrefix: policy.name,

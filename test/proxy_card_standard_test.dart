@@ -2,7 +2,7 @@
 // 全部节点）标题左+属性紧接标题左对齐+调色板/展开右，
 // 摘要 ≤4 事实、状态只说一次，中区滚动屏整宽，
 // 下区历史/开关/更多同一行、更多最右下；
-// 展开信息/内容/操作三段整宽；
+// 展开外壳骨架：信息全部保留、短内容删段标题、操作一排；
 // 存量外观旧 slot 与旧折叠键迁移不丢失且幂等。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -294,7 +294,10 @@ void main() {
     await tester.tap(foldBtn);
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
+    // 展开外壳骨架：订阅短内容删段标题，信息全部保留。
+    expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
+    expect(_section('proxy-section-subscription-sub1', '内容'), findsNothing);
+    expect(_section('proxy-section-subscription-sub1', '操作'), findsNothing);
     // 展开同规则：下区沉到展开内容下方同一行；
     // 主操作/开关/更多各只出现一次，操作段不重复。
     expect(updateBtn, findsOneWidget);
@@ -390,20 +393,26 @@ void main() {
     expect(
         find.byKey(const ValueKey<String>('card-style-entry-proxy.allNodes')),
         findsOneWidget);
-    _expectSectionsInOrder(tester, 'proxy-section-allNodes', opsFirst: true);
+    // 展开外壳骨架：全部节点删段标题，信息全部保留，
+    // 操作一排（测速/批量管理/已删除/改测速链接）。
+    expect(_section('proxy-section-allNodes', '信息'), findsNothing);
+    expect(_section('proxy-section-allNodes', '内容'), findsNothing);
+    expect(_section('proxy-section-allNodes', '操作'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('all-nodes-speed-test')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('all-nodes-batch-delete')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('all-nodes-deleted')),
+        findsOneWidget);
     // 节点卡同套模板：标准 NodePickerRow，星标在槽位。
     expect(find.byType(NodePickerRow), findsNWidgets(2));
     expect(find.text('香港 01'), findsWidgets);
-    // 展开信息行全显节点/当前两行，信息段不重复；
-    // 筛选/排序归 NodeTemplate 筛选条（已选 ×
-    // 标签收纳），卡头不再有筛选主操作，测速在模板探针行。
-    // 注：全部节点信息段摘要字段由调用方 sliver
-    // 拼入（subscriptions_page），与信息行去重需
-    // 整合时调用方处理；此处只验信息行在。
+    // 信息全部保留：滚动屏与信息行都说节点/当前；
+    // 测速在外壳操作排，模板不传 onProbe 无探针行。
     expect(
         find.byKey(const ValueKey<String>('scroll-info-screen')), findsWidgets);
     expect(find.byKey(const ValueKey<String>('node-template-probe')),
-        findsOneWidget);
+        findsNothing);
     expect(find.text('测速'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('all-nodes-probe-url')),
         findsOneWidget);
@@ -428,6 +437,6 @@ void main() {
         find.byKey(const ValueKey<String>('sky-card-expand-capsule')).first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(NodePickerRow), findsNWidgets(2));
-    _expectSectionsInOrder(tester, 'proxy-section-allNodes', opsFirst: true);
+    expect(_section('proxy-section-allNodes', '信息'), findsNothing);
   });
 }

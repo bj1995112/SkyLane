@@ -135,8 +135,10 @@ void main() {
     expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
 
     // Pick JP 01 through 编辑出口池 (NodeTemplate edit):
-    // manual mode, tap the checked JP 01 row to make it the
-    // current selection, save the editor.
+    // manual mode, then the explicit 「设为当前」 button on
+    // the checked JP 01 row makes it the current selection
+    // （点击统一今晚定版：点卡只切换勾选，不再点行定当前）,
+    // save the editor.
     await tester.ensureVisible(find.text('编辑').last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('编辑').last);
@@ -144,11 +146,17 @@ void main() {
     await tester.ensureVisible(find.text('手动').last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('手动').last);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.ensureVisible(find.text('JP 01').last);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('JP 01').last);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    final Finder setCurrentJp =
+        find.byKey(const ValueKey<String>('node-template-set-current-jp1'));
+    await tester.ensureVisible(setCurrentJp);
+    await tester.pumpAndSettle();
+    // 右下悬浮胶囊盖住按钮右半（同 home_exit_card 口径），
+    // 点按钮左边缘。
+    final Rect setCurrentRect = tester.getRect(setCurrentJp);
+    await tester
+        .tapAt(Offset(setCurrentRect.left + 4, setCurrentRect.center.dy));
+    await tester.pumpAndSettle();
     expect(find.textContaining('当前选中：JP 01'), findsOneWidget);
     await tester.tap(find.text('保存').last);
     await tester.pumpAndSettle();

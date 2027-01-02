@@ -135,9 +135,11 @@ void main() {
     engine.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[]));
   }
 
-  KernelGroup groupReport(String tag, String selected) => KernelGroup(
+  KernelGroup groupReport(String tag, String selected,
+          {String type = 'selector'}) =>
+      KernelGroup(
         tag: tag,
-        type: 'selector',
+        type: type,
         selected: selected,
         items: <KernelGroupItem>[
           for (final String id in const <String>['hk', 'jp', 'us'])
@@ -556,6 +558,33 @@ void main() {
       ]));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(selectCalls, isEmpty, reason: 'pending 一次性防循环');
+    });
+
+    test('reload restore skips urltest groups, selector still restores',
+        () async {
+      final (_, EngineController engine) =
+          await connectedEngine(_manualProfile());
+      // Pre-reload picks: selector pool on hk, urltest group on hk.
+      engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+        groupReport('Proxy', 'hk'),
+        groupReport('Auto', 'hk', type: 'urltest'),
+      ]));
+      final int startsBefore = startCalls;
+      engine.applyProfile(engine.profile.copyWith(name: '改名场景'));
+      await waitFor(() => startCalls > startsBefore, 'reload dispatched');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      selectCalls.clear();
+      // Reload reset both groups to jp; only the selector group
+      // may be restored — urltest rejects selectOutbound natively,
+      // so issuing it would just spam a failure log every reload.
+      engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+        groupReport('Proxy', 'jp'),
+        groupReport('Auto', 'jp', type: 'urltest'),
+      ]));
+      await waitFor(() => selectCalls.isNotEmpty, 'selection restore');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(selectCalls, <(String, String)>[('Proxy', 'hk')],
+          reason: 'urltest 组不发恢复请求，selector 正常恢复');
     });
 
     test('reload restore never overwrites a new manual pick', () async {

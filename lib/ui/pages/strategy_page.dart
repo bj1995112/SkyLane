@@ -185,10 +185,12 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
   }
   final Set<String> excluded = pool.excludedNodeIds.toSet();
   final bool hasMember = pool.isChain
-      ? pool.chainNodeIds.every(
-          (String id) => nodes.any(
-            (ProxyNode n) => n.id == id && n.isUsableExit,
-          ),
+      ? pool.chainHops.every(
+          (ChainHop hop) => hop.mode == ChainFrontMode.pool
+              ? profile.poolById(hop.poolId) != null
+              : nodes.any(
+                  (ProxyNode n) => n.id == hop.nodeId && n.isUsableExit,
+                ),
         )
       : nodes.any(
           (ProxyNode n) =>
@@ -294,7 +296,7 @@ ExitPool exitPoolWithNewIdentity(
     nodeIds: List<String>.of(source.nodeIds),
     regionFilter: List<String>.of(source.regionFilter),
     excludedNodeIds: List<String>.of(source.excludedNodeIds),
-    chainNodeIds: List<String>.of(source.chainNodeIds),
+    chainHops: List<ChainHop>.of(source.chainHops),
     sourceSubscriptionIds: List<String>.of(source.sourceSubscriptionIds),
     protocolFilter: List<String>.of(source.protocolFilter),
     nameKeywords: List<String>.of(source.nameKeywords),
@@ -1691,8 +1693,10 @@ class _StrategyPageState extends State<StrategyPage> {
     required String summary,
     required List<Widget> children,
   }) {
+    // 内容区 own slot: sharing 'strategy.flow' with the
+    // traffic-flow card made the two cards' themes sync.
     final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.strategy, 'strategy.flow');
+        _cardStyle(CardStyleScope.strategy, 'strategy.content');
     final Widget template = SkyCardTemplate(
       hideSummaryWhenExpanded: true,
       title: title,
@@ -1701,7 +1705,7 @@ class _StrategyPageState extends State<StrategyPage> {
       palette: style == null
           ? null
           : CardStyleEntryButton(
-              slotId: 'strategy.flow',
+              slotId: 'strategy.content',
               slotLabel: context.pick('策略内容区卡', 'Strategy Content Card'),
               scope: CardStyleScope.strategy,
               compact: true,
@@ -2144,7 +2148,7 @@ class _StrategyPageState extends State<StrategyPage> {
     );
     // 属性行：已修改芯片（未修改不占位）；摘要：场景名 /
     // 启用条数 / 兜底，名称不截断，属性不重复。
-    // 属性行不自带缩进/对齐：左边缘对齐标题文字左
+    // 属性行不自带缩进/对齐：左边缘对齐卡内容左
     // 边缘、换行仍左对齐，统一交模板。
     final Widget? attributeRow = !modified
         ? null
@@ -2976,13 +2980,16 @@ class _StrategyPageState extends State<StrategyPage> {
           // at any width.
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              final bool narrow = constraints.maxWidth < 320;
               return SkyCardTemplate(
                 title: policy.name,
                 foldKey: ValueKey<String>('policy-fold-${policy.id}'),
                 leading: Container(
                   width: 4,
-                  height: 40,
+                  // 色条只到标题首行高度（标题 15 号、
+                  // 行高 1.45，随系统字号缩放），不撑高
+                  // 标题区、不把属性行往下推。
+                  height: MediaQuery.textScalerOf(context)
+                      .scale(AppType.title * 1.45),
                   decoration: BoxDecoration(
                     color: policy.enabled
                         ? behaviourColor
@@ -3089,30 +3096,24 @@ class _StrategyPageState extends State<StrategyPage> {
                 // 无笔图标，参与下区横排不藏更多。
                 mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
-                  // Same width as the drag handle slot.
-                  child: SizedBox(
-                    width: 36,
-                    child: Center(
-                      child: skyIosSwitch(
-                        context,
-                        compact: narrow,
-                        value: policy.enabled,
-                        onChanged: (bool v) {
-                          final bool moved =
-                              _engine.setPolicyEnabled(policy.id, v);
-                          if (v && moved) {
-                            showSkySnackBar(
-                              context,
-                              context.pick(
-                                '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
-                                'Enabled and moved ahead of the broad '
-                                    'category rules so it is not shadowed',
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                    ),
+                  // 主开关全卡 shrinkWrap，不被模板封顶缩放。
+                  child: skyIosSwitch(
+                    context,
+                    compact: true,
+                    value: policy.enabled,
+                    onChanged: (bool v) {
+                      final bool moved = _engine.setPolicyEnabled(policy.id, v);
+                      if (v && moved) {
+                        showSkySnackBar(
+                          context,
+                          context.pick(
+                            '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
+                            'Enabled and moved ahead of the broad '
+                                'category rules so it is not shadowed',
+                          ),
+                        );
+                      }
+                    },
                   ),
                 ),
                 // Drag handle (icon control) in the bottom
@@ -3124,11 +3125,11 @@ class _StrategyPageState extends State<StrategyPage> {
                   key: ValueKey<String>('policy-drag-${policy.id}'),
                   child: catchAll
                       ? SizedBox(
-                          width: 36,
-                          height: 36,
+                          width: 32,
+                          height: 32,
                           child: Icon(
                             Icons.lock_outline,
-                            size: 18,
+                            size: 20,
                             color: context.palette.textMuted,
                           ),
                         )
@@ -3137,7 +3138,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               tooltip: context.pick(
                                   '搜索时不可拖拽', 'Dragging is off while searching'),
                               constraints: const BoxConstraints(
-                                  minWidth: 36, minHeight: 36),
+                                  minWidth: 32, minHeight: 32),
                               onPressed: () => showSkySnackBar(
                                 context,
                                 context.pick('搜索时不可拖拽，清空搜索后恢复调序',
@@ -3145,7 +3146,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               ),
                               icon: Icon(
                                 Icons.drag_indicator,
-                                size: 22,
+                                size: 20,
                                 color: context.palette.textMuted
                                     .withValues(alpha: 0.35),
                               ),
@@ -3153,11 +3154,11 @@ class _StrategyPageState extends State<StrategyPage> {
                           : ReorderableDragStartListener(
                               index: index,
                               child: SizedBox(
-                                width: 36,
-                                height: 36,
+                                width: 32,
+                                height: 32,
                                 child: Icon(
                                   Icons.drag_indicator,
-                                  size: 22,
+                                  size: 20,
                                   color: context.palette.textMuted,
                                 ),
                               ),
@@ -3182,10 +3183,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   key: ValueKey<String>('policy-fields-${policy.id}'),
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Text(context.tr('信息'),
-                        style: AppText.of(context)
-                            .caption()
-                            .copyWith(fontWeight: FontWeight.w700)),
+                    // 展开外壳骨架：短内容删段标题，信息全部保留。
                     Opacity(
                       opacity: policy.enabled ? 1 : 0.45,
                       child: style == null
@@ -5356,8 +5354,10 @@ class _StrategyPageState extends State<StrategyPage> {
         historyCurrentLabel: model == null
             ? null
             : model.isChain
-                ? model.chainNodeIds
-                    .map((String id) => _nodeById(id)?.name ?? '失效跳')
+                ? model.chainHops
+                    .map((ChainHop hop) => hop.mode == ChainFrontMode.pool
+                        ? _engine.profile.poolById(hop.poolId)?.name ?? '失效跳'
+                        : _nodeById(hop.nodeId ?? '')?.name ?? '失效跳')
                     .join(' → ')
                 : switch (current?.basis) {
                     CurrentExitBasis.direct => '直连',
@@ -5367,9 +5367,14 @@ class _StrategyPageState extends State<StrategyPage> {
                       members.isEmpty ? '暂无节点' : '未选',
                     _ => current!.node!.name,
                   },
-        historyChainIds: model?.chainNodeIds ?? const <String>[],
-        historyChainLabel: (model?.chainNodeIds ?? const <String>[])
-            .map((String id) => _nodeById(id)?.name ?? '失效跳')
+        historyChainIds: <String>[
+          for (final ChainHop hop in model?.chainHops ?? const <ChainHop>[])
+            hop.encode,
+        ],
+        historyChainLabel: (model?.chainHops ?? const <ChainHop>[])
+            .map((ChainHop hop) => hop.mode == ChainFrontMode.pool
+                ? _engine.profile.poolById(hop.poolId)?.name ?? '失效跳'
+                : _nodeById(hop.nodeId ?? '')?.name ?? '失效跳')
             .join(' → '),
         historyProbeStamp: probeTiming?.lastAttemptAt != null &&
                 (probeTiming!.lastProbeAt == null ||
@@ -5397,7 +5402,10 @@ class _StrategyPageState extends State<StrategyPage> {
   /// 模式明说不能直接撤销。
   void _undoPoolHistory(ExitPool pool, ScrollHistoryAction action) {
     if (action.category == '链变化' && action.previousChainIds != null) {
-      _engine.upsertPool(pool.copyWith(chainNodeIds: action.previousChainIds));
+      _engine.upsertPool(pool.copyWith(chainHops: <ChainHop>[
+        for (final String e in action.previousChainIds!)
+          if (ChainHop.decode(e) case final ChainHop hop) hop
+      ]));
       showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
       return;
     }

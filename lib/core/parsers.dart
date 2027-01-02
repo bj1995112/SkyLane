@@ -3773,8 +3773,8 @@ class _PolicyMapper {
         // explicit-list group refreshing a manual pool takes
         // the provider's member list. Chain hops always
         // follow the provider, nodeIds mirroring them.
-        final bool keepLocalNodeIds = pool.chainNodeIds.isEmpty &&
-            (old.hasDynamicMembership || pool.includeAll);
+        final bool keepLocalNodeIds =
+            !pool.isChain && (old.hasDynamicMembership || pool.includeAll);
         profile.pools[replaceAt] = ExitPool(
           // Keep the existing pool id (and display name, which
           // may carry a clash suffix) so policies bound to it
@@ -3785,7 +3785,7 @@ class _PolicyMapper {
               List<String>.of(keepLocalNodeIds ? old.nodeIds : pool.nodeIds),
           regionFilter: List<String>.of(old.regionFilter),
           excludedNodeIds: List<String>.of(old.excludedNodeIds),
-          chainNodeIds: List<String>.of(pool.chainNodeIds),
+          chainHops: List<ChainHop>.of(pool.chainHops),
           // Local dynamic conditions are user edits on this
           // pool; an update must not wipe them. includeAll is
           // one of those conditions (the switch's 全部 form),
@@ -3836,7 +3836,7 @@ class _PolicyMapper {
           nodeIds: List<String>.of(pool.nodeIds),
           regionFilter: List<String>.of(pool.regionFilter),
           excludedNodeIds: List<String>.of(pool.excludedNodeIds),
-          chainNodeIds: List<String>.of(pool.chainNodeIds),
+          chainHops: List<ChainHop>.of(pool.chainHops),
           sourceSubscriptionIds: List<String>.of(pool.sourceSubscriptionIds),
           protocolFilter: List<String>.of(pool.protocolFilter),
           nameKeywords: List<String>.of(pool.nameKeywords),

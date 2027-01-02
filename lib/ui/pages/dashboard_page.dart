@@ -932,7 +932,7 @@ class _DashboardPageState extends State<DashboardPage>
           Object.hashAll(pool.nodeIds),
           Object.hashAll(pool.regionFilter),
           Object.hashAll(pool.excludedNodeIds),
-          Object.hashAll(pool.chainNodeIds),
+          Object.hashAll(pool.chainHops.map((ChainHop h) => h.encode)),
           pool.includeAll,
           pool.includeDirect,
           pool.includeReject,
@@ -1050,9 +1050,11 @@ class _DashboardPageState extends State<DashboardPage>
       // Filled + accent marks a card whose slot is
       // individually set, same signal as
       // CardStyleEntryButton.
+      // 图标统一：调色板全卡 36×28 容器+图标 20，
+      // 与模板卡 compact 钮同尺寸，不被封顶缩放。
       child: SizedBox(
-        width: 40,
-        height: 40,
+        width: 36,
+        height: 28,
         child: Icon(
           overridden ? Icons.palette : Icons.palette_outlined,
           size: 20,
@@ -1603,10 +1605,10 @@ class _DashboardPageState extends State<DashboardPage>
                           ReorderableDragStartListener(
                             index: i + 1,
                             child: SizedBox(
-                              width: 44,
-                              height: 44,
+                              width: 32,
+                              height: 32,
                               child: Icon(
-                                Icons.drag_handle,
+                                Icons.drag_indicator,
                                 size: 20,
                                 color: context.palette.textMuted,
                               ),
@@ -1642,10 +1644,10 @@ class _DashboardPageState extends State<DashboardPage>
                     dragHandle: ReorderableDragStartListener(
                       index: i + 1,
                       child: SizedBox(
-                        width: 44,
-                        height: 44,
+                        width: 32,
+                        height: 32,
                         child: Icon(
-                          Icons.drag_handle,
+                          Icons.drag_indicator,
                           size: 20,
                           color: context.palette.textMuted,
                         ),
@@ -4082,7 +4084,8 @@ class _DashboardPageState extends State<DashboardPage>
       key: const ValueKey<String>('home-other-routes-speed-refresh'),
       onPressed: widget.exits.isEmpty ? null : () => _showSpeedTest(context),
       style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 36),
+        // 下区文字钮高统一 32，与主操作同档。
+        minimumSize: const Size(0, 32),
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
@@ -4310,41 +4313,47 @@ class _DashboardPageState extends State<DashboardPage>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Container(
-                width: AppSpacing.iconTile,
-                height: AppSpacing.iconTile,
-                decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
+          // 上区与模板同一口径：属性与卡内容左边缘
+          // 对齐满宽排，顶边距标题文字底边 6dp 且
+          // 不压身份块（取标题底边与身份块 32 底边
+          // 较低者再加 6）。标题行高取两者较高者，
+          // 属性在其下方 6dp 即同一公式。
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: AppSpacing.iconTile),
+            child: Stack(
+              children: <Widget>[
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  child: Container(
+                    width: AppSpacing.iconTile,
+                    height: AppSpacing.iconTile,
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                    ),
+                    child: Icon(icon, size: 18, color: badgeColor),
+                  ),
                 ),
-                child: Icon(icon, size: 18, color: badgeColor),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Text(
-                  title,
-                  softWrap: true,
-                  overflow: TextOverflow.visible,
-                  style: AppText.of(context).sectionTitle().copyWith(
-                        fontSize: AppType.subtitle,
-                        fontWeight: FontWeight.w700,
-                      ),
+                Padding(
+                  padding: const EdgeInsets.only(
+                      left: AppSpacing.iconTile + AppSpacing.md),
+                  child: Text(
+                    title,
+                    softWrap: true,
+                    overflow: TextOverflow.visible,
+                    style: AppText.of(context).sectionTitle().copyWith(
+                          fontSize: AppType.subtitle,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          // 属性左边缘对齐标题文字左边缘（标题在身份块
-          // 右侧），换行仍左对齐；不自带居中/右对齐。
-          Padding(
-            padding: const EdgeInsets.only(
-                left: AppSpacing.iconTile + AppSpacing.md),
-            child: AttributeBadgeRow(
-              badges: <CardBadge>[CardBadge(badge, badgeColor)],
+              ],
             ),
+          ),
+          const SizedBox(height: AppSpacing.s6),
+          AttributeBadgeRow(
+            badges: <CardBadge>[CardBadge(badge, badgeColor)],
           ),
           const SizedBox(height: AppSpacing.xs),
           // 摘要左到右满排：一字段一事（节点 / 延迟），
@@ -4387,7 +4396,7 @@ class _DashboardPageState extends State<DashboardPage>
               child: OutlinedButton(
                 onPressed: onTap,
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 36),
+                  minimumSize: const Size(0, 32), // 下区文字钮高统一 32。
                   padding:
                       const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -4687,7 +4696,10 @@ class _DashboardPageState extends State<DashboardPage>
     ScrollHistoryAction action,
   ) {
     if (action.category == '链变化' && action.previousChainIds != null) {
-      engine.upsertPool(pool.copyWith(chainNodeIds: action.previousChainIds));
+      engine.upsertPool(pool.copyWith(chainHops: <ChainHop>[
+        for (final String e in action.previousChainIds!)
+          if (ChainHop.decode(e) case final ChainHop hop) hop
+      ]));
       showSkySnackBar(context, '已撤销链变化，代理链恢复上一组跳');
       return;
     }
@@ -4747,8 +4759,10 @@ class _DashboardPageState extends State<DashboardPage>
       currentName: pool.isChain
           ? (node == null
               ? '代理链不可用（有失效跳）'
-              : pool.chainNodeIds
-                  .map((String id) => exitById[id]?.name ?? '失效跳')
+              : pool.chainHops
+                  .map((ChainHop hop) => hop.mode == ChainFrontMode.pool
+                      ? engine.profile.poolById(hop.poolId)?.name ?? '失效跳'
+                      : exitById[hop.nodeId]?.name ?? '失效跳')
                   .join(' → '))
           : node?.name ??
               switch (current.basis) {
@@ -4848,8 +4862,10 @@ class _DashboardPageState extends State<DashboardPage>
       // 链池历史标签三页同一口径（整链 join，失效跳也
       // 照写），跨页观察不误记当前切换。
       historyCurrentLabel: pool.isChain
-          ? pool.chainNodeIds
-              .map((String id) => exitById[id]?.name ?? '失效跳')
+          ? pool.chainHops
+              .map((ChainHop hop) => hop.mode == ChainFrontMode.pool
+                  ? engine.profile.poolById(hop.poolId)?.name ?? '失效跳'
+                  : exitById[hop.nodeId]?.name ?? '失效跳')
               .join(' → ')
           : node?.name ??
               switch (current.basis) {
@@ -4857,9 +4873,13 @@ class _DashboardPageState extends State<DashboardPage>
                 CurrentExitBasis.reject => '拦截',
                 _ => '无',
               },
-      historyChainIds: pool.chainNodeIds,
-      historyChainLabel: pool.chainNodeIds
-          .map((String id) => exitById[id]?.name ?? '失效跳')
+      historyChainIds: <String>[
+        for (final ChainHop hop in pool.chainHops) hop.encode,
+      ],
+      historyChainLabel: pool.chainHops
+          .map((ChainHop hop) => hop.mode == ChainFrontMode.pool
+              ? engine.profile.poolById(hop.poolId)?.name ?? '失效跳'
+              : exitById[hop.nodeId]?.name ?? '失效跳')
           .join(' → '),
       historyProbeStamp: probeStamp,
       historyProbeAllFailed: timing.lastAttemptAllFailed,

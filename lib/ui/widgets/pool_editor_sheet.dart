@@ -1,7 +1,7 @@
 /// Unified exit-pool editor shared by 代理 → 分组 and 策略 → 出口池.
 ///
 /// One sheet, one data model ([ExitPool]) for both entry points:
-/// name, selector mode （手动 / 自动 / 智能 / 故障转移 / 负载均衡） and
+/// name, selector mode （自动 / 智能 / 手动 / 故障转移 / 负载均衡） and
 /// membership as one checked set over the full node list, in
 /// the unified [NodeTemplate] edit mode — the same template
 /// as 全部节点 browse, plus checkboxes and conditions.
@@ -339,12 +339,15 @@ bool isBuiltinTemplatePoolRename(ExitPool original, ExitPool edited) =>
   );
 }
 
-/// Selector modes offered by the editor, in display order.
+/// Selector modes offered by the editor, in display order —
+/// the same order as the expanded pool card's shared
+/// [PoolModeSegmentsControl] （自动 / 智能 / 手动 / 故障转移 /
+/// 负载均衡）: same entry, different pages, one control.
 const List<(SelectorType, String, String)> poolSelectorModes =
     <(SelectorType, String, String)>[
-  (SelectorType.manual, '手动', '固定用当前选中节点，不测速切换；开全局手动故障切换时，确认故障才换同池可用节点'),
   (SelectorType.auto, '自动', '定期测速，自动选延迟最低的，容差内不频繁切换'),
   (SelectorType.smart, '智能', '测速选延迟最低，容差内不频繁切换；内核不做评分，评分只供界面预计'),
+  (SelectorType.manual, '手动', '手动固定，不定期测速；故障切换开启时，确认故障才换同池可用节点'),
   // sing-box has no ordered-failover or load-balancing outbound:
   // both compile to urltest (frequent probing). Say so plainly
   // instead of promising first-healthy ordering / connection
@@ -362,7 +365,7 @@ const List<(SelectorType, String, String)> poolSelectorModes =
 ];
 
 String poolSelectorLabel(SelectorType type) => poolSelectorModes
-    .firstWhere((m) => m.$1 == type, orElse: () => poolSelectorModes[1])
+    .firstWhere((m) => m.$1 == type, orElse: () => poolSelectorModes[0])
     .$2;
 
 /// Real-request probe-URL check run before saving a pool with
@@ -932,8 +935,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           excludedNodeIds: preserve
               ? List<String>.of(old!.excludedNodeIds)
               : const <String>[],
-          chainNodeIds:
-              _isChain ? List<String>.of(old!.chainNodeIds) : const <String>[],
+          chainHops:
+              _isChain ? List<ChainHop>.of(old!.chainHops) : const <ChainHop>[],
           // The pool's front chain is edited from the pool
           // panel, not here: rebuilding the pool for a member
           // edit / rename must carry it over verbatim instead
@@ -1119,14 +1122,20 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                         nodes: _exitNodes,
                         mode: NodeTemplateMode.edit,
                         currentNodeId: _currentNodeId,
-                        currentLabel: '当前选中',
+                        // 非手动时只是落位，芯片文案与横幅
+                        // 一致，不写「当前选中」误导。
+                        currentLabel:
+                            _selector == SelectorType.manual ? '当前选中' : '手动落位',
+                        setCurrentLabel:
+                            _selector == SelectorType.manual ? '设为当前' : '设为落位',
                         initialConditions: _initialConditions,
                         initialCheckedIds: _initialMembership.checkedIds,
                         initialAutoJoin: _initialMembership.autoJoin,
                         onMembershipChanged: _onMembershipChanged,
-                        // 点已勾选节点改当前选中（手动固定 /
-                        // 切回手动落位），不改成员；勾选框
-                        // 才是增减成员。
+                        // 已勾选非当前行下区「设为当前/落位」
+                        // 按钮改当前/落位（编辑本地状态，
+                        // 保存才落盘）；点卡/国旗/标题只
+                        // 切换勾选增减成员。
                         onCurrentChanged: (String id) =>
                             setState(() => _currentNodeId = id),
                         onConditionsChanged: _onConditionsChanged,
@@ -1198,13 +1207,15 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   /// 池（共用/专属）由上面的 [_scopeNote] 说，这里不重复。
   String get _flowNote {
     if (_isChain) {
-      final String lastHopId = widget.existing!.chainNodeIds.last;
-      for (final PoolEditorNode node in widget.nodes) {
-        if (node.id == lastHopId) {
-          return '走向：本机 → 本链逐跳中转（最后一跳 ${node.name}）→ 目标';
+      final List<ChainHop> hops = widget.existing!.chainHops;
+      if (hops.isNotEmpty && hops.last.mode == ChainFrontMode.node) {
+        for (final PoolEditorNode node in widget.nodes) {
+          if (node.id == hops.last.nodeId) {
+            return '走向：本机 → 本链逐跳中转（最后一跳 ${node.name}）→ 目标';
+          }
         }
       }
-      return '走向：本机 → 本链逐跳中转 → 目标';
+      return '走向：本机 → 本链逐跳中转（最后一跳为出口）→ 目标';
     }
     if (_currentNodeId == null) return '走向：本机 → 本池（还没定当前选中）→ 目标';
     if (_selector != SelectorType.manual) {
@@ -1326,9 +1337,9 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     final String note = _currentNodeId == null
         ? '先勾选节点，第一个勾选的会自动成为当前选中。'
         : _selector == SelectorType.manual
-            ? '手动模式固定用它。点已勾选节点可改当前选中；移出它会自动落到第一个勾选的。'
+            ? '手动模式固定用它。点已勾选节点下区的「设为当前」可改当前选中，点卡只切换勾选；移出它会自动落到第一个勾选的。'
             : '现在按测速自动选，实际出口以测速结果为准；'
-                '点已勾选节点可改落位，切到手动时固定用它。';
+                '点已勾选节点下区的「设为落位」可改落位，点卡只切换勾选；切到手动时固定用它。';
     // 非手动模式下这个名字只是切回手动时的落位，不是此刻
     // 在走的出口，标题不能叫「当前选中」误导。
     final String title = _selector == SelectorType.manual
@@ -1375,8 +1386,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
       children: <Widget>[
         Text('选择模式', style: AppText.of(context).caption()),
         const SizedBox(height: AppSpacing.sm),
-        ChoiceChips(
-          options: poolSelectorModes.map((m) => m.$2).toList(),
+        PoolModeSegmentsControl(
           selected: poolSelectorLabel(_selector),
           onSelected: (String label) => setState(() {
             _selector = poolSelectorModes.firstWhere((m) => m.$2 == label).$1;
@@ -1406,8 +1416,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                     .copyWith(fontWeight: FontWeight.w600),
               ),
               Text(
-                '开：在首页其他路线里显示这个池。关：首页不重复显示，'
-                '池和规则都不受影响；默认出口卡不受此开关影响。',
+                '仅控制首页其他路线显示，不影响默认卡。',
                 style: AppText.of(context).caption(),
               ),
             ],

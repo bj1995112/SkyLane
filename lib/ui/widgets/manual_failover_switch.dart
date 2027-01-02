@@ -121,25 +121,21 @@ class ManualFailoverSwitchRow extends StatelessWidget {
   }
 }
 
-/// Unified manual-mode note shared by the mode descriptions
-/// （首页出口卡 / 代理池展开面板 / 池编辑器）: manual = pinned, no
-/// periodic probing, no latency switching; a confirmed fault
-/// switches only while the global switch is on.
+/// Unified manual-mode note for the pool expansion panel:
+/// one sentence carrying both the manual behaviour and the
+/// global fault-switching state, so the panel needs no
+/// separate status line under it.
 String manualModeNote(BuildContext context, {required bool failoverEnabled}) {
   return failoverEnabled
       ? context.pick(
-          '手动：固定所选节点，不定期测速、不因延迟切换；确认故障后'
-              '在同池候选中验证并切到可用较快节点（无可用则保持），仍为手动。',
-          'Manual: pinned to the chosen node, no periodic probing '
-              'and no latency switching; a confirmed fault verifies '
-              'same-pool candidates and switches to a faster available '
-              'one (staying put if none), still manual.',
+          '手动固定，不定期测速；确认故障才换同池可用节点（故障切换已开启）。',
+          'Manual pin, no periodic probing; switches to an available '
+              'same-pool node only on a confirmed fault '
+              '(fault switching on).',
         )
       : context.pick(
-          '手动：固定所选节点，不定期测速、不因延迟切换；手动故障切换'
-              '已关，确认故障也不自动切换。',
-          'Manual: pinned to the chosen node, no periodic probing '
-              'and no latency switching; manual fault switching is '
-              'off, so a confirmed fault does not switch either.',
+          '手动固定，不定期测速；确认故障也不自动切换（故障切换已关闭）。',
+          'Manual pin, no periodic probing; a confirmed fault does '
+              'not switch either (fault switching off).',
         );
 }

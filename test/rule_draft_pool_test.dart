@@ -105,12 +105,15 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 
 /// Pick a node through 编辑出口池 (the panel lists no
 /// members): manual mode in the editor, tap the checked
-/// row to make it 当前选中， save the editor back to the
-/// rule draft.
-Future<void> _pinViaEditor(WidgetTester tester, String name) async {
+/// row's explicit 「设为当前」 button to make it 当前选中
+/// (click口径统一后点卡只切换勾选，点行会把节点取消勾选、
+/// 变成成员编辑，保存时按成员草稿克隆专属池）, save the
+/// editor back to the rule draft.
+Future<void> _pinViaEditor(WidgetTester tester, String nodeId) async {
   await _tapVisible(tester, find.text('编辑').last);
   await _tapVisible(tester, find.text('手动').last);
-  await _tapVisible(tester, find.text(name).last);
+  await _tapVisible(tester,
+      find.byKey(ValueKey<String>('node-template-set-current-$nodeId')));
   await _tapVisible(tester, find.text('保存').last);
 }
 
@@ -400,7 +403,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
     await _openPoolPanel(tester);
-    await _pinViaEditor(tester, 'JP 01');
+    await _pinViaEditor(tester, 'jp1');
     await _saveRule(tester);
 
     expect(engine.profile.pools.length, poolCount);
@@ -536,7 +539,7 @@ void main() {
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
     await _openPoolPanel(tester);
-    await _pinViaEditor(tester, 'JP 01');
+    await _pinViaEditor(tester, 'jp1');
     await _saveRule(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(engine.profile.pools.length, poolCount);
@@ -575,7 +578,7 @@ void main() {
 
     await _openExistingRule(tester, '我的规则');
     await _openPoolPanel(tester);
-    await _pinViaEditor(tester, 'JP 01');
+    await _pinViaEditor(tester, 'jp1');
     await _saveRule(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(engine.profile.pools.length, poolCount);

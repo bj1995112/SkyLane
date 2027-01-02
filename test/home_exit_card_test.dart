@@ -13,6 +13,7 @@ import 'package:skylane/data/node_view.dart';
 import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
 
 ProxyNode _node(String id, String name, String region) => ProxyNode(
       id: id,
@@ -200,8 +201,7 @@ void main() {
         findsOneWidget);
     expect(
         find.descendant(
-            of: defaultCard,
-            matching: find.textContaining('实际走向：本机 →')),
+            of: defaultCard, matching: find.textContaining('实际走向：本机 →')),
         findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsWidgets);
     expect(find.text('最快节点'), findsNothing);
@@ -221,8 +221,8 @@ void main() {
     expect(pool().selectedNodeId, '2');
 
     // No member rows in the expanded card; pinning 美国 01
-    // goes through 编辑出口池 (tap its checked row there to
-    // make it the current selection, then save).
+    // goes through 编辑出口池 (tap 设为当前 on its checked
+    // row there, then save).
     expect(find.descendant(of: defaultCard, matching: find.text('美国 01')),
         findsNothing);
     expect(
@@ -237,7 +237,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.ensureVisible(find.text('美国 01').last);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('美国 01').last);
+    // 点击统一口径：点卡只切换勾选，设当前点下区按钮。
+    final Finder setCurrent =
+        find.byKey(const ValueKey<String>('node-template-set-current-3'));
+    await tester.ensureVisible(setCurrent);
+    await tester.pumpAndSettle();
+    // 右下悬浮胶囊盖住按钮右半，点按钮左边缘。
+    final Rect setCurrentRect = tester.getRect(setCurrent);
+    await tester
+        .tapAt(Offset(setCurrentRect.left + 4, setCurrentRect.center.dy));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('当前选中：美国 01'), findsOneWidget);
     await tester.ensureVisible(find.text('保存').last);
@@ -551,6 +559,17 @@ void main() {
     expect(
         inRow('exit-route-rule-rule-1', find.text('我的自定义规则')), findsOneWidget);
     expect(inRow('exit-route-rule-rule-1', find.text('规则指定')), findsOneWidget);
+    // 首页直连/规则指定自绘行与模板同口径：属性
+    // 芯片左边缘对齐卡内容左边缘（标题左移 44），
+    // 一行标题时顶边在身份块 32 下方 6dp。
+    final Rect ruleTitle =
+        tester.getRect(inRow('exit-route-rule-rule-1', find.text('我的自定义规则')));
+    final Rect ruleBadge = tester.getRect(find.ancestor(
+      of: inRow('exit-route-rule-rule-1', find.text('规则指定')),
+      matching: find.byType(TagChip),
+    ));
+    expect(ruleBadge.left, closeTo(ruleTitle.left - 44, 1));
+    expect(ruleBadge.top - ruleTitle.top, closeTo(32 + 6, 1));
     final Finder pinnedName =
         inRow('exit-route-rule-rule-1', find.text(longNode));
     expect(pinnedName, findsOneWidget);
@@ -690,7 +709,7 @@ void main() {
     expect(find.text('编辑'), findsWidgets);
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('搜索池内节点'), findsNothing);
-    
+
     // Re-pick 香港 01 through 编辑出口池: manual current
     // pick there is the direct pin for this rule.
     await tester.ensureVisible(find.text('编辑').last);
@@ -699,7 +718,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.ensureVisible(find.text('香港 01').last);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('香港 01').last);
+    // 点击统一口径：点卡只切换勾选，设当前点下区按钮。
+    final Finder setCurrent =
+        find.byKey(const ValueKey<String>('node-template-set-current-1'));
+    await tester.ensureVisible(setCurrent);
+    await tester.pumpAndSettle();
+    await tester.tap(setCurrent);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('当前选中：香港 01'), findsOneWidget);
     await tester.ensureVisible(find.text('保存').last);

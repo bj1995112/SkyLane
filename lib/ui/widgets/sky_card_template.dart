@@ -17,10 +17,13 @@ import 'scroll_card.dart';
 /// 上区：标题靠左，调色板图标+展开靠右上，
 /// 第一行等高（标题单行矮于锚点时在锚点高内
 /// 居中；长标题换行不截断，锚点先收缩保标题
-/// 最小宽，头部永不重叠）。属性紧跟标题、与
-/// 标题文字左对齐（有 leading 时对齐标题文字
-/// 左边缘），满屏排满才换行，换行后仍左对齐；
-/// 没有属性不渲染不占位。
+/// 最小宽，头部永不重叠）。属性行与卡内容左
+/// 边缘对齐（与滚动屏同左线）满宽排，排满才
+/// 换行、换行后仍左对齐；顶边距标题文字底边
+/// 6dp（长标题按最后一行量）且不压 leading，
+/// 取标题底边与 leading 底边较低者再加 6；
+/// 属性与右上锚点同高区间时靠宽度避开锚点
+/// 不重叠。没有属性不渲染不占位。
 ///
 /// 中区：滚动屏整宽，不被任何开关挤窄。
 /// [infoLines] 优先；没给时 [summary] 字段逐个
@@ -186,10 +189,11 @@ class SkyCardTemplate extends StatefulWidget {
   /// [title] 仍作语义名。
   final String title;
 
-  /// 属性行：紧接标题下的徽标/芯片行，左边缘与
-  /// 标题文字左边缘对齐（有 leading 时亦然），
-  /// 左到右满排换行、换行后仍左对齐；
-  /// 没有属性传 null，不占位。
+  /// 属性行：与卡内容左边缘对齐满宽排的徽标/
+  /// 芯片行，顶边距标题文字底边 6dp 且不压
+  /// leading（取两者较低者再加 6），左到右满排
+  /// 换行、换行后仍左对齐；没有属性传 null，
+  /// 不占位。
   final Widget? attributeRow;
 
   /// 摘要字段，最多四个、去重，状态只说一次；
@@ -670,51 +674,54 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
           ),
         );
 
+    // 标题字号/颜色读卡样式（SkyCard 下传的有效值）；
+    // 无 SkyCard 祖先（plain 壳/隔离测试）用默认标题档。
+    final CardTextStyleScope? textScope = CardTextStyleScope.of(context);
     final Widget titleRow = widget.titleWidget ??
         Text(
           widget.title,
           softWrap: true,
-          style: AppText.of(context)
-              .sectionTitle()
-              .copyWith(fontWeight: FontWeight.w700),
+          style: AppText.of(context).sectionTitle().copyWith(
+                fontWeight: FontWeight.w700,
+                fontSize: textScope?.titleFontSize,
+                color: textScope?.titleColor,
+              ),
         );
-    // 调色板/展开都可收缩：窄卡锚点封顶保标题
-    // 最小宽时两者等比让位，头部永不重叠、不溢出。
+    // 调色板/展开整组自然尺寸：旧排法两者各套
+    // Flexible 等分锚点封顶宽，展开胶囊（自然宽
+    // 约 64）被分到的半份挤小缩放，leading 越宽
+    // （编辑态勾选列）封顶越小、胶囊越小，与浏览
+    // 态同模板却大小不一致。整组 FittedBox 后封顶
+    // 够自然宽就是自然尺寸，极窄卡才整组等比
+    // 让位保标题，不溢出。
     final List<Widget> anchorParts = <Widget>[
-      if (widget.palette != null && !paletteHidden)
-        Flexible(child: capSlot(widget.palette!)),
+      if (widget.palette != null && !paletteHidden) capSlot(widget.palette!),
       if (widget.expanded != null && !expandHidden)
-        Flexible(
-          child: capSlot(_ExpandCapsule(
-            key: widget.foldKey,
-            expanded: isExpanded,
-            onTap: widget.onExpansionChanged == null
-                ? null
-                : () => widget.onExpansionChanged!(!isExpanded),
-          )),
-        ),
+        capSlot(_ExpandCapsule(
+          key: widget.foldKey,
+          expanded: isExpanded,
+          onTap: widget.onExpansionChanged == null
+              ? null
+              : () => widget.onExpansionChanged!(!isExpanded),
+        )),
     ];
     final Widget? anchors = anchorParts.isEmpty
         ? null
-        : LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final double spacing =
-                  constraints.maxWidth < SkyCardTemplate.railSpacing * 3
-                      ? 0
-                      : SkyCardTemplate.railSpacing;
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                // 调色板与展开胶囊高度不同，居中对齐使
-                // 两者中心同高（第一行等高）。
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  for (int i = 0; i < anchorParts.length; i++) ...<Widget>[
-                    if (i > 0) SizedBox(width: spacing),
-                    anchorParts[i],
-                  ],
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              // 调色板与展开胶囊高度不同，居中对齐使
+              // 两者中心同高（第一行等高）。
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                for (int i = 0; i < anchorParts.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: SkyCardTemplate.railSpacing),
+                  anchorParts[i],
                 ],
-              );
-            },
+              ],
+            ),
           );
 
     // ---- 中区滚动屏 ----
@@ -773,15 +780,36 @@ class _SkyCardTemplateState extends State<SkyCardTemplate> {
           ? const ValueKey<String>('sky-card-action-bar')
           : null,
       titleMinWidth: SkyCardTemplate.titleMinWidth * textScale,
-      titleCharGap: charGap(
-          widget.titleWidget != null ? AppType.subtitle : AppType.title),
+      titleCharGap: charGap(widget.titleWidget != null
+          ? AppType.subtitle
+          : textScope?.titleFontSize ?? AppType.title),
       title: titleRow,
       leading: widget.leading,
       attribute: widget.attributeRow == null
           ? null
           : KeyedSubtree(
               key: const ValueKey<String>('sky-card-attribute-row'),
-              child: widget.attributeRow!,
+              // 属性字号：属性行是调用方自绘芯片，显式字号
+              // 改不了，整行按 属性字号/默认副字号 等比缩放
+              // 文字（整体字号已在卡内 scaler 里，不重复）。
+              child: textScope == null ||
+                      textScope.subtitleFontSize == AppType.bodySmall
+                  ? widget.attributeRow!
+                  : Builder(
+                      builder: (BuildContext context) {
+                        final MediaQueryData media = MediaQuery.of(context);
+                        return MediaQuery(
+                          data: media.copyWith(
+                            textScaler: TextScaler.linear(
+                              media.textScaler.scale(1) *
+                                  textScope.subtitleFontSize /
+                                  AppType.bodySmall,
+                            ),
+                          ),
+                          child: widget.attributeRow!,
+                        );
+                      },
+                    ),
             ),
       middle: middle,
       expandedChild: widget.child != null && isExpanded ? widget.child : null,
@@ -1292,8 +1320,9 @@ class _RenderMeasureSize extends RenderProxyBox {
 /// 锚点、控件序列。算法：
 /// 1. 标题左、锚点右上（宽度封顶保标题最小宽，
 ///    头部不重叠），第一行等高。
-/// 2. 属性紧跟标题、与标题文字左对齐，满屏
-///    排满才换行。
+/// 2. 属性与卡内容左边缘对齐满宽排，顶边取
+///    标题底边与 leading 底边较低者再加 6dp；
+///    与锚点同高区间时靠宽度避让。
 /// 3. 滚动屏与展开内容整宽，不被开关挤窄。
 /// 4. 下区：历史贴左、更多贴右，开关按序列
 ///    从右往左填同一行（序列第一个紧挨更多）；
@@ -1551,28 +1580,56 @@ class _RenderScrollCardLayout extends RenderBox
     // 第一行等高：标题单行矮于锚点时在锚点高内
     // 居中；有 leading 时标题与 leading 顶对齐
     // （色条/图标与标题第一行同起）。
-    final double headerHeight = math.max(
-      math.max(titleSize.height, anchorsSize.height),
-      _hasLeading ? leadingSize.height : 0,
-    );
     final double titleTop = _hasLeading
         ? 0
         : math.max(0, (anchorsSize.height - titleSize.height) / 2);
+    final double titleBottom = titleTop + titleSize.height;
+    // 无属性时上区底边仍取标题/锚点/leading 三者
+    // 最低处，中区不与任何一件重叠。
+    final double headerHeight = math.max(
+      math.max(titleBottom, anchorsSize.height),
+      _hasLeading ? leadingSize.height : 0,
+    );
     offsets[0] = Offset(inset, titleTop);
     offsets[1] = Offset.zero;
     offsets[7] = Offset(width - anchorsSize.width, 0);
     double y = headerHeight;
 
-    // 属性紧跟标题、与标题文字左对齐，满屏排满
-    // 才换行（右侧不再有开关列避让）。
+    // 属性与卡内容左边缘对齐（与滚动屏同左线）
+    // 满宽排，排满才换行；顶边距标题文字底边
+    // 6dp（长标题按最后一行量）且不压 leading
+    // 图标/色条/状态点，取标题底边与 leading
+    // 底边较低者再加 6（32 图标一行标题时顶边
+    // 38，勾选框叠角溢出到 36 也不被盖；两行
+    // 标题/色条/状态点不增高）。属性与右上锚点
+    // 同高区间时宽度先避开锚点不重叠。
     if (_hasAttribute) {
-      y += AppSpacing.s6;
+      final double attributeTop = math.max(
+            titleBottom,
+            _hasLeading ? leadingSize.height : 0,
+          ) +
+          AppSpacing.s6;
+      double attributeWidth = width;
+      if (anchorsSize.width > 0 && attributeTop < anchorsSize.height) {
+        attributeWidth = math.max(
+          0,
+          width - anchorsSize.width - SkyCardTemplate.controlSpacing,
+        );
+      }
       final Size attributeSize = layoutChild(
         attribute,
-        BoxConstraints.tightFor(width: math.max(0, width - inset)),
+        BoxConstraints.tightFor(width: attributeWidth),
       );
-      offsets[2] = Offset(inset, y);
-      y += attributeSize.height;
+      offsets[2] = Offset(0, attributeTop);
+      // 中区整宽：底边取属性/锚点/leading 最低处，
+      // 属性上提后中区不与锚点或 leading 重叠。
+      y = math.max(
+        attributeTop + attributeSize.height,
+        math.max(
+          anchorsSize.height,
+          _hasLeading ? leadingSize.height : 0,
+        ),
+      );
     } else {
       layoutChild(attribute, const BoxConstraints());
     }

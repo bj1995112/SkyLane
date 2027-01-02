@@ -97,7 +97,8 @@ void main() {
     expect(_key('card-custom-group-scrollScreen'), findsOneWidget);
     expect(_key('card-custom-group-scrollControls'), findsNothing);
     expect(_key('card-scroll-preview'), findsOneWidget);
-    expect(find.textContaining('屏外自动停'), findsWidgets, reason: '屏外自动停只写说明，不加开关');
+    expect(find.textContaining('屏外自动停'), findsWidgets,
+        reason: '屏外自动停只写说明，不加开关');
 
     await _openGroup(tester, 'scroll');
     // 全局范围停滚文案写清停全部卡。
@@ -213,7 +214,7 @@ void main() {
     await tester.pump();
     // 长按拖拽把手把主操作往下拖两行。
     final Offset start = tester.getCenter(
-      find.descendant(of: first, matching: find.byIcon(Icons.drag_handle)),
+      find.descendant(of: first, matching: find.byIcon(Icons.drag_indicator)),
     );
     final TestGesture gesture = await tester.startGesture(start);
     await _pumpFrames(tester, 700);
@@ -242,7 +243,7 @@ void main() {
     await _openGroup(tester, 'scrollControls');
     expect(find.byType(IconButton), findsNothing);
     expect(find.text('拖动'), findsNothing);
-    expect(find.byIcon(Icons.drag_handle), findsWidgets);
+    expect(find.byIcon(Icons.drag_indicator), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -297,6 +298,19 @@ void main() {
     await tester.pump(const Duration(seconds: 7));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('标题/属性字号在预览立刻可见', (WidgetTester tester) async {
+    final CardStyleConfig config = CardStyleConfig.factory.withPatch(
+      const CardStylePatch(
+        custom: CardCustomStyle(titleFontSize: 24, subtitleFontSize: 18),
+      ),
+    );
+    await _pumpPicker(tester, onChanged: (_) {}, config: config);
+    final Text name = tester.widget<Text>(find.text('香港池 · 示例'));
+    expect(name.style!.fontSize, 24, reason: '预览标题读草稿标题字号');
+    final Text sub = tester.widget<Text>(find.text('当前 东京 01'));
+    expect(sub.style!.fontSize, 18, reason: '预览副文字读草稿属性字号');
   });
 
   testWidgets('单卡样式真机高度：预览卡整张可见不裁切，状态标签不竖排', (WidgetTester tester) async {

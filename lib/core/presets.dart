@@ -150,7 +150,7 @@ bool isCustomizedBuiltinPool(ExitPool pool) {
       pool.nodeIds.isNotEmpty ||
       pool.regionFilter.isNotEmpty ||
       pool.excludedNodeIds.isNotEmpty ||
-      pool.chainNodeIds.isNotEmpty ||
+      pool.isChain ||
       pool.includeAll != fresh.includeAll ||
       pool.includeDirect != fresh.includeDirect ||
       pool.includeReject != fresh.includeReject ||
@@ -182,7 +182,7 @@ ExitPool inheritPoolMembership(
       nodeIds: List<String>.of(source.nodeIds),
       regionFilter: List<String>.of(source.regionFilter),
       excludedNodeIds: List<String>.of(source.excludedNodeIds),
-      chainNodeIds: List<String>.of(source.chainNodeIds),
+      chainHops: List<ChainHop>.of(source.chainHops),
       sourceSubscriptionIds: List<String>.of(source.sourceSubscriptionIds),
       protocolFilter: List<String>.of(source.protocolFilter),
       nameKeywords: List<String>.of(source.nameKeywords),

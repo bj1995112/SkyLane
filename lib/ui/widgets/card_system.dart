@@ -2050,21 +2050,27 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
     // card scrolls by default, a scope layer retunes a card
     // type, and a slot layer can stop one single card
     // (scrollEnabled false) without touching the rest.
-    content = ScrollCardScope(
-      settings: widget.style.scrollSettings,
-      child: Theme(
-        data: spec.cardTheme(Theme.of(context)),
-        child: DefaultTextStyle.merge(
-          style: TextStyle(
-            fontFamily: AppFonts.ui,
-            fontFamilyFallback: AppFonts.uiFallback,
-            fontSize: AppType.body * spec.fontScale,
-            height: spec.lineSpacing,
-            color: spec.bodyColor,
-          ),
-          child: IconTheme.merge(
-            data: IconThemeData(color: spec.subtitleColor),
-            child: content,
+    content = CardTextStyleScope(
+      titleFontSize: spec.titleFontSize / spec.fontScale,
+      subtitleFontSize: spec.subtitleFontSize / spec.fontScale,
+      titleColor: spec.titleColor,
+      subtitleColor: spec.subtitleColor,
+      child: ScrollCardScope(
+        settings: widget.style.scrollSettings,
+        child: Theme(
+          data: spec.cardTheme(Theme.of(context)),
+          child: DefaultTextStyle.merge(
+            style: TextStyle(
+              fontFamily: AppFonts.ui,
+              fontFamilyFallback: AppFonts.uiFallback,
+              fontSize: AppType.body * spec.fontScale,
+              height: spec.lineSpacing,
+              color: spec.bodyColor,
+            ),
+            child: IconTheme.merge(
+              data: IconThemeData(color: spec.subtitleColor),
+              child: content,
+            ),
           ),
         ),
       ),

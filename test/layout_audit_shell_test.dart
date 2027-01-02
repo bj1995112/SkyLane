@@ -188,11 +188,11 @@ void main() {
     final Finder handle = find.byType(ReorderableDragStartListener);
     expect(handle, findsWidgets);
     final Size handleSize = tester.getSize(handle.first);
-    // F template: the handle keeps its natural 44 size and
-    // is scaled (not squeezed) into the 32px slot, so its
-    // layout size stays 44 while painting at slot height.
-    expect(handleSize.width, greaterThanOrEqualTo(44));
-    expect(handleSize.height, 44);
+    // 图标统一（今晚定版）：拖拽盒全卡统一 32×32、图标 20，
+    // 与策略/代理/链编辑器/样式选择器同一尺寸，不再是旧
+    // F 模板的 44 自然尺寸缩放进 32 槽位。
+    expect(handleSize.width, 32);
+    expect(handleSize.height, 32);
     expect(tester.takeException(), isNull);
   });
 

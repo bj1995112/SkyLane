@@ -531,13 +531,17 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 400));
       // 首页直接复制代理出口池卡，连操作内容共用：
-      // 全局故障切换开关只留设置页，池卡只显示状态；故障说明仍展示。
+      // 全局故障切换开关只留设置页；手动说明与故障切换
+      // 状态合并一句，不再单列状态行。
       expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
           findsNothing);
-      expect(find.textContaining('手动故障切换：已开启'), findsOneWidget);
+      expect(find.textContaining('手动故障切换：'), findsNothing);
       expect(
           find.textContaining('因故障已切换：原香港 01超时→现日本 01，仍为手动'), findsOneWidget);
-      expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
+      expect(
+        find.text('手动固定，不定期测速；确认故障才换同池可用节点（故障切换已开启）。'),
+        findsOneWidget,
+      );
       // Golden PNG is a local visual check only (not pushed);
       // compare only where the local file exists, so CI and a
       // fresh checkout without the golden do not fail on a

@@ -288,11 +288,12 @@ List<CardBadge> subscriptionAttributeBadges({
           fact: 'mode'),
     ]);
 
-/// Attribute row紧接标题：no own left indent, centering
-/// or right alignment — left edge aligns with the title
-/// text left edge, wrapped rows stay left-aligned, and
-/// placement is the template's （滚动卡定版）. Wraps on
-/// narrow screens instead of squeezing the name.
+/// Attribute row: no own left indent, centering or
+/// right alignment — left edge aligns with the card
+/// content edge (same line as the scroll screen),
+/// wrapped rows stay left-aligned, and placement is
+/// the template's （滚动卡定版）. Wraps on narrow
+/// screens instead of squeezing the name.
 class AttributeBadgeRow extends StatelessWidget {
   const AttributeBadgeRow({super.key, required this.badges});
   final List<CardBadge> badges;
@@ -1093,7 +1094,9 @@ class ScrollCardHistoryTracker {
             '${next.chainLabel.isEmpty ? '无（已取消代理链）' : next.chainLabel}',
         ScrollHistoryAction(
           category: '链变化',
-          nodeId: next.chainIds.isEmpty ? null : next.chainIds.last,
+          nodeId: next.chainIds.isEmpty
+              ? null
+              : core.ChainHop.decode(next.chainIds.last)?.nodeId,
           previousChainIds: prev.chainIds,
         ),
         now: now,
@@ -1554,6 +1557,8 @@ class PoolStandardCard extends StatelessWidget {
       sectionTitles: isPool
           ? ProxyCardStandard.poolSectionTitles
           : ProxyCardStandard.sectionTitles,
+      // 展开外壳骨架：池长内容保留段标题，单一短内容删。
+      showSectionTitles: isPool,
       summaryFieldKeyPrefix: summaryFieldKeyPrefix ?? 'pool-card-summary-$id',
       attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
       summaryFields: poolSummaryFields(context, fields, isPool: isPool),

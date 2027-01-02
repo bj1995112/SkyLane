@@ -28,7 +28,7 @@ import 'scroll_card.dart';
 ///
 /// 滚动卡三区排版固定、不再是设置：上区标题+属性、中区
 /// 滚动屏整宽、下区历史/开关/更多同一行，按钮只文字（调色板/展开
-/// 图标锚点），展开同规则，属性与标题左对齐满排换行，标题
+/// 图标锚点），展开同规则，属性与卡左边缘对齐满宽排，标题
 /// 左、调色板/展开右，摘要四事实，「更多」最右下。旧的
 /// 左右间距滑杆、自适应/固定高度、信息样式四档、徽标形、
 /// 密度入口已删，旧存档值解析时停用。
@@ -552,7 +552,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
             const SizedBox(height: AppSpacing.sm),
             for (final (String slot, String label) in const <(String, String)>[
               ('strategy.scene', '场景条'),
-              ('strategy.flow', '流量走向与入口'),
+              ('strategy.flow', '流量走向'),
+              ('strategy.content', '内容区'),
             ])
               Material(
                 color: Colors.transparent,
@@ -1178,9 +1179,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
             if (dragIndex != null)
               ReorderableDragStartListener(
                 index: dragIndex,
-                child: Padding(
-                  padding: const EdgeInsets.all(AppSpacing.xs),
-                  child: Icon(Icons.drag_handle,
+                child: SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: Icon(Icons.drag_indicator,
                       size: 20, color: palette.textSecondary),
                 ),
               )
@@ -1602,6 +1604,14 @@ class _CardStylePickerState extends State<CardStylePicker> {
       BuildContext context, ResolvedCardStyle style, CardKind kind) {
     bool shows(CardInfoField field) => style.fields.contains(field);
     final SkyPalette outerPalette = context.palette;
+    // 预览标题/属性字号读草稿有效值（base 尺寸，整体字号
+    // 由卡内 scaler 叠加），改滑杆立刻可见——此前预览
+    // 手写固定 AppType 字号，改了看不到变化。
+    final CardVisualSpec previewSpec = style.visual(outerPalette);
+    final double previewTitleSize =
+        previewSpec.titleFontSize / previewSpec.fontScale;
+    final double previewSubtitleSize =
+        previewSpec.subtitleFontSize / previewSpec.fontScale;
     final Widget child = Builder(
       builder: (BuildContext context) {
         final SkyPalette palette = context.palette;
@@ -1612,7 +1622,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 color: palette.surfaceMuted,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
               ),
-              child: Text(label, style: AppText.of(context).caption()),
+              child: Text(label,
+                  style: AppText.of(context)
+                      .caption()
+                      .copyWith(fontSize: previewSubtitleSize)),
             );
         Widget nameRow(String name, List<Widget> chips, {Widget? trailing}) =>
             Row(
@@ -1625,9 +1638,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       Text(name,
-                          style: AppText.of(context)
-                              .body()
-                              .copyWith(fontWeight: FontWeight.w700)),
+                          style: AppText.of(context).body().copyWith(
+                                fontWeight: FontWeight.w700,
+                                fontSize: previewTitleSize,
+                                color: previewSpec.titleColor,
+                              )),
                       ...chips,
                     ],
                   ),
@@ -1661,7 +1676,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                               <Widget>[chip(context.pick('自动', 'Auto'))]),
                           if (shows(CardInfoField.route))
                             Text(context.pick('当前 东京 01', 'Current Tokyo 01'),
-                                style: AppText.of(context).bodySmall()),
+                                style: AppText.of(context).bodySmall().copyWith(
+                                    fontSize: previewSubtitleSize,
+                                    color: previewSpec.subtitleColor)),
                         ],
                       ),
                     ),
@@ -1730,7 +1747,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
                           children: <Widget>[
                             if (shows(CardInfoField.protocol))
                               Text('VLESS',
-                                  style: AppText.of(context).bodySmall()),
+                                  style: AppText.of(context)
+                                      .bodySmall()
+                                      .copyWith(
+                                          fontSize: previewSubtitleSize,
+                                          color: previewSpec.subtitleColor)),
                             if (shows(CardInfoField.latency)) chip('42 ms'),
                           ],
                         ),
@@ -1752,7 +1773,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 // 旧信息四档不再改变预览）。
                 if (shows(CardInfoField.node)) ...<Widget>[
                   const SizedBox(height: AppSpacing.s6),
-                  Text('example.com', style: AppText.of(context).bodySmall()),
+                  Text('example.com',
+                      style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: previewSubtitleSize,
+                          color: previewSpec.subtitleColor)),
                 ],
                 if (shows(CardInfoField.traffic)) ...<Widget>[
                   const SizedBox(height: AppSpacing.md),
@@ -1778,7 +1802,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 if (shows(CardInfoField.updatedAt)) ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
                   Text(context.pick('上次更新 12:30', 'Updated 12:30'),
-                      style: AppText.of(context).bodySmall()),
+                      style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: previewSubtitleSize,
+                          color: previewSpec.subtitleColor)),
                 ],
               ],
             ),
@@ -1790,6 +1816,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
           CardKind.home ||
           CardKind.strategyScene ||
           CardKind.strategyFlow ||
+          CardKind.strategyContent ||
           CardKind.strategy ||
           CardKind.insightsNow ||
           CardKind.insights ||
@@ -1810,6 +1837,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
                       context.pick('网络出口 · 示例', 'Network Exit · Sample'),
                     CardKind.strategyScene =>
                       context.pick('当前场景 · 示例', 'Current Scene · Sample'),
+                    CardKind.strategyContent =>
+                      context.pick('内容区 · 示例', 'Content · Sample'),
                     CardKind.strategyFlow ||
                     CardKind.strategy =>
                       context.pick('流量走向 · 示例', 'Traffic Flow · Sample'),
@@ -1838,6 +1867,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     CardKind.strategyScene => context.pick(
                         '日常 · 启用 15/17 · 兜底直连',
                         'Daily · 15/17 enabled · Fallback direct'),
+                    CardKind.strategyContent => context.pick(
+                        '规则表 · 出口池 · 规则集 · 诊断',
+                        'Rules · Pools · Rule sets · Diagnostics'),
                     CardKind.strategyFlow || CardKind.strategy => context.pick(
                         '流量入口 → 规则表 → 出口池', 'Entry → Rules → Exit pools'),
                     CardKind.insightsNow || CardKind.insights => context.pick(
@@ -1849,7 +1881,9 @@ class _CardStylePickerState extends State<CardStylePicker> {
                     _ => context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
                         'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
                   },
-                  style: AppText.of(context).bodySmall(),
+                  style: AppText.of(context).bodySmall().copyWith(
+                      fontSize: previewSubtitleSize,
+                      color: previewSpec.subtitleColor),
                 ),
               ],
             ),
@@ -1904,6 +1938,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
       CardKind.home ||
       CardKind.strategyScene ||
       CardKind.strategyFlow ||
+      CardKind.strategyContent ||
       CardKind.strategy ||
       CardKind.insightsNow ||
       CardKind.insights ||
@@ -3207,9 +3242,10 @@ class CardStyleEntryButton extends StatelessWidget {
       key: ValueKey<String>('card-style-entry-$slotId'),
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 8),
-        minimumSize:
-            Size(0, compact ? SkyCardTemplate.expandCapsuleHeight : 44),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        // 图标统一：compact 调色板全卡 36×28+图标 20。
+        minimumSize: Size(compact ? 36 : 0,
+            compact ? SkyCardTemplate.expandCapsuleHeight : 44),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         foregroundColor: overridden
             ? context.palette.primarySolid

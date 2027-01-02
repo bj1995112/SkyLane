@@ -65,6 +65,7 @@ ExitGroup exitGroupForPool({
         .toList(),
     policiesEnabled: policiesEnabled,
     chainIds: pool.chainNodeIds,
+    chainHopCount: pool.chainHops.length,
   );
 }
 
@@ -524,14 +525,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   // Mode switching (one behaviour on both pages)
   // ------------------------------------------------------------------
 
-  static const List<String> _modeSegments = <String>[
-    '自动',
-    '智能',
-    '手动',
-    '故障转移',
-    '负载均衡',
-  ];
-
   static String _segmentOfMode(String mode) => switch (mode) {
         '自动最优' => '自动',
         '智能选择' => '智能',
@@ -892,7 +885,10 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     // note (it used to read twice in one expanded panel, and
     // a third time on the strategy page).
     if (type == core.SelectorType.manual) {
-      return '$note可点「$_restoreLabel」回到之前的自动模式。';
+      // One sentence only: the note already carries the
+      // fault-switching state, and the 恢复 button below
+      // speaks for itself.
+      return note;
     }
     return '$note'
         '${widget.connected && !_isDraftMode ? '连接中切换将热重载，沿用最近测速结果。' : ''}';
@@ -905,65 +901,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       widget.engine?.manualFailoverEnabled ??
       true;
 
-  /// Five mode segments in one row （一行五档，定版）:
-  /// 自动 / 智能 / 手动 / 故障转移 / 负载均衡排一行，段宽按
-  /// 标签量测宽度分配（两字档窄、四字档宽）、段内边距收紧
-  /// 到 xxs，手机卡内宽下每个标签都整行放得下。Only when
-  /// the measured labels truly cannot all stay whole in one
-  /// row — narrow screen, large text scale, or long English
-  /// labels — does it fall back to 3 + 2 rows instead of
-  /// wrapping or ellipsizing a label.
+  /// Five mode segments in one row （一行五档，定版）— the
+  /// shared [PoolModeSegmentsControl], same control and order
+  /// as the pool editor sheet.
   Widget _modeSegmentsControl() {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final String selected = _segmentOfMode(_group.mode);
-        final TextStyle labelStyle = AppText.of(context).body().copyWith(
-              fontSize: AppType.bodyCompact,
-              fontWeight: FontWeight.w600,
-            );
-        final List<double> labelWidths = <double>[];
-        for (final String option in _modeSegments) {
-          final TextPainter painter = TextPainter(
-            text: TextSpan(text: context.tr(option), style: labelStyle),
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout();
-          labelWidths.add(painter.width);
-          painter.dispose();
-        }
-        // Track padding (xs both sides) + every label whole
-        // plus its xxs segment padding.
-        final double oneRowWidth = AppSpacing.xs * 2 +
-            labelWidths.fold<double>(
-                0, (double sum, double w) => sum + w + AppSpacing.xxs * 2);
-        if (constraints.maxWidth >= oneRowWidth) {
-          return SegmentedCapsule(
-            options: _modeSegments,
-            selected: selected,
-            onSelected: _switchSegment,
-            segmentHorizontalPadding: AppSpacing.xxs,
-            flexes: <int>[
-              for (final double w in labelWidths) (w + AppSpacing.md).round(),
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SegmentedCapsule(
-              options: _modeSegments.sublist(0, 3),
-              selected: selected,
-              onSelected: _switchSegment,
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            SegmentedCapsule(
-              options: _modeSegments.sublist(3),
-              selected: selected,
-              onSelected: _switchSegment,
-            ),
-          ],
-        );
-      },
+    return PoolModeSegmentsControl(
+      selected: _segmentOfMode(_group.mode),
+      onSelected: _switchSegment,
     );
   }
 
@@ -984,19 +928,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         const SizedBox(height: AppSpacing.sm),
         Text(_modeNote, style: AppText.of(context).caption()),
         if (_group.mode == '手动选择') ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          // 全局开关只留设置页，池卡只显示状态，不在每个
-          // 手动池重复放一个全局开关（规则第 7 节）。
-          Text(
-            context.pick(
-              '手动故障切换：${_manualFailoverEnabled ? '已开启' : '已关闭'}'
-                  '（全局设置，在设置里改）',
-              'Manual fault switching: '
-                  '${_manualFailoverEnabled ? 'on' : 'off'} '
-                  '(global setting, change it in Settings)',
-            ),
-            style: AppText.of(context).caption(),
-          ),
+          // 全局开关只留设置页；故障切换状态已并入上方
+          // 手动模式说明一句，这里不再单列状态行。
           if (widget.isPool &&
               widget.engine?.latestManualFailoverForPool(_group.id) !=
                   null) ...<Widget>[
@@ -1350,8 +1283,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   ),
                   Text(
                     context.pick(
-                      '开后流量先经各跳再到本池，关时本池直连拨号'
-                          '（$_scopePhrase）。',
+                      // 影响范围已在池设置区顶说一次，这里不重复。
+                      '开后流量先经各跳再到本池，关时本池直连拨号。',
                       'When on, traffic reaches this pool through '
                           'the hops first; off dials direct.',
                     ),
@@ -1509,9 +1442,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   String? get _actualFlowLine {
     final ExitGroup group = _group;
     if (group.isChain) {
-      final String hops = group.chainIds.isEmpty
+      final core.ExitPool? chainPool = _pool;
+      final String hops = chainPool == null || chainPool.chainHops.isEmpty
           ? '暂无跳'
-          : group.chainIds.map(_nodeName).join(' → ');
+          : chainPool.chainHops
+              .map((core.ChainHop hop) => switch (hop.mode) {
+                    core.ChainFrontMode.node => _nodeName(hop.nodeId ?? ''),
+                    core.ChainFrontMode.pool =>
+                      widget.engine?.profile.poolById(hop.poolId)?.name ??
+                          '失效池',
+                    _ => '失效跳',
+                  })
+              .join(' → ');
       return context.pick(
         '实际走向：本机 → $hops → 目标（最后一跳为出口）',
         'Actual flow: this device → $hops → target (last hop exits)',
@@ -1539,7 +1481,12 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   String? get _anomalyLine {
     final ExitGroup group = _group;
     if (group.isChain &&
-        group.chainIds.any((String id) => _nodeByIdOrNull(id) == null)) {
+        (_pool?.chainHops.any((core.ChainHop hop) =>
+                (hop.mode == core.ChainFrontMode.node &&
+                    _nodeByIdOrNull(hop.nodeId ?? '') == null) ||
+                (hop.mode == core.ChainFrontMode.pool &&
+                    widget.engine?.profile.poolById(hop.poolId) == null)) ??
+            group.chainIds.any((String id) => _nodeByIdOrNull(id) == null))) {
       return '代理链有失效跳，整条链不可用；点「编辑」换跳。';
     }
     if (!group.isChain && group.candidateIds.isEmpty) {
@@ -1599,11 +1546,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
               ),
               Text(
                 context.pick(
-                  '开：在首页其他路线里显示这个池。关：首页不重复显示，'
-                      '池和规则都不受影响；默认出口卡不受此开关影响。',
-                  'On: shown under other routes on home; off: not '
-                      'repeated on home, pool and rules unaffected; '
-                      'the default-exit card ignores this switch.',
+                  '仅控制首页其他路线显示，不影响默认卡。',
+                  'Other routes only; default card unaffected.',
                 ),
                 style: AppText.of(context).caption(),
               ),

@@ -11,7 +11,7 @@ import 'scroll_card.dart';
 /// The proxy page's segments — 订阅 / 出口池 / 单一 /
 /// 全部节点 — all render through the one
 /// [SkyCardTemplate] 三区排布：标题左、调色板/展开右，
-/// 属性紧接标题与标题左对齐满排换行，中区滚动屏整宽，
+/// 属性与卡左边缘对齐满宽排，中区滚动屏整宽，
 /// 下区历史/开关/更多同一行，摘要最多四事实、状态只说
 /// 一次，「更多」
 /// 最右下（规则见 [SkyCardTemplate]）。按钮只保留
@@ -501,9 +501,11 @@ class ProxyCardSectionTitle extends StatelessWidget {
   }
 }
 
-/// One expanded section: standard title + gap. [section] is
-/// 0 信息 / 1 内容 / 2 操作 (see
-/// [ProxyCardStandard.sectionTitles]).
+/// One expanded section. [section] is 0 信息 / 1 内容 /
+/// 2 操作 (see [ProxyCardStandard.sectionTitles]).
+/// 展开外壳骨架（定版）：信息全部保留，只删段标题和
+/// 废话说明；段标题长内容保留、短内容删
+/// ([showTitle] false 时只剩内容本身）。
 class ProxyCardSection extends StatelessWidget {
   const ProxyCardSection({
     super.key,
@@ -511,15 +513,18 @@ class ProxyCardSection extends StatelessWidget {
     required this.child,
     this.keyPrefix = 'proxy-card-section',
     this.titles = ProxyCardStandard.sectionTitles,
+    this.showTitle = true,
   });
 
   final int section;
   final Widget child;
   final String keyPrefix;
   final List<String> titles;
+  final bool showTitle;
 
   @override
   Widget build(BuildContext context) {
+    if (!showTitle) return child;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -549,6 +554,7 @@ class ProxyCardSections extends StatelessWidget {
     required this.actions,
     this.keyPrefix = 'proxy-card-section',
     this.titles = ProxyCardStandard.sectionTitles,
+    this.showTitles = true,
   });
 
   final Widget info;
@@ -556,6 +562,7 @@ class ProxyCardSections extends StatelessWidget {
   final Widget actions;
   final String keyPrefix;
   final List<String> titles;
+  final bool showTitles;
 
   @override
   Widget build(BuildContext context) {
@@ -578,6 +585,7 @@ class ProxyCardSections extends StatelessWidget {
                 section: section.$1,
                 keyPrefix: keyPrefix,
                 titles: titles,
+                showTitle: showTitles,
                 child: section.$2),
           ],
       ],
@@ -636,6 +644,7 @@ class ProxyStandardCard extends StatelessWidget {
     this.removeAction,
     this.sectionKeyPrefix = 'proxy-card-section',
     this.sectionTitles = ProxyCardStandard.sectionTitles,
+    this.showSectionTitles = true,
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
     @Deprecated('「更多」 恒进模板 moreAction 槽位（最右下）; ignored')
     this.summaryRightColumn = false,
@@ -714,6 +723,9 @@ class ProxyStandardCard extends StatelessWidget {
   final Widget? removeAction;
   final String sectionKeyPrefix;
   final List<String> sectionTitles;
+
+  /// 段标题长内容保留、短内容删（展开外壳骨架）.
+  final bool showSectionTitles;
   final String summaryFieldKeyPrefix;
   final bool summaryRightColumn;
   final int? titleMaxLines;
@@ -775,6 +787,7 @@ class ProxyStandardCard extends StatelessWidget {
         actions: actions,
         keyPrefix: sectionKeyPrefix,
         titles: sectionTitles,
+        showTitles: showSectionTitles,
       ),
     );
     if (style != null) {

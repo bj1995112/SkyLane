@@ -2,9 +2,10 @@
 // 上区：标题靠左，调色板图标+展开靠右上、
 // 第一行等高（标题单行矮于锚点时在锚点高内
 // 居中；长标题换行不截断，锚点先收缩保标题
-// 最小宽）；属性紧跟标题、与标题文字左对齐
-// （有 leading 时对齐标题文字左边缘），满屏
-// 排满才换行，换行后仍左对齐，没有属性不占位。
+// 最小宽）；属性与卡内容左边缘对齐满宽排，
+// 顶边距标题文字底边 6dp 且不压 leading（取
+// 标题底边与 leading 底边较低者再加 6），排满
+// 才换行、换行后仍左对齐，没有属性不占位。
 // 中区：滚动屏整宽（x=0、宽=卡内宽），不被
 // 任何开关挤窄；展开内容整宽在中区下方。
 // 长信息行所有模式换行全文不省略，expandScroll
@@ -146,17 +147,20 @@ void main() {
       expect(find.byIcon(Icons.history), findsNothing);
       expect(tester.getTopLeft(_capsule).dx - _right(tester, 'palette'),
           SkyCardTemplate.controlSpacing);
-      // 属性紧跟标题下、与标题文字左对齐，满屏排满
-      // 才换行：a/b 同行排到右缘，c 换行仍左对齐，
-      // 不被下区开关挤窄（上区没有开关列）。
+      // 属性与卡左边缘对齐，顶边距标题文字底边
+      // 6dp，满宽排满才换行：a/b 同行排到右缘，
+      // c 换行仍左对齐，不被下区开关挤窄（上区没有
+      // 开关列），也不按展开胶囊底边定位。
       final Finder attr =
           find.byKey(const ValueKey<String>('sky-card-attribute-row'));
       expect(attr, findsOneWidget);
       expect(tester.getTopLeft(attr).dx, 0);
       expect(tester.getSize(attr).width, 400);
       expect(_dx(tester, 'attr-a'), 0);
-      expect(_dy(tester, 'attr-a'),
-          tester.getBottomLeft(_capsule).dy + AppSpacing.s6);
+      expect(
+          _dy(tester, 'attr-a'),
+          closeTo(
+              tester.getBottomLeft(find.text('香港池')).dy + AppSpacing.s6, 0.5));
       expect(_dy(tester, 'attr-b'), _dy(tester, 'attr-a'));
       expect(_right(tester, 'attr-b'), 180 + 6 + 180);
       expect(_dy(tester, 'attr-c'), greaterThan(_dy(tester, 'attr-a')));
@@ -271,7 +275,7 @@ void main() {
     });
 
     testWidgets(
-        'attribute left aligns with title text beside leading, '
+        'attribute left aligns with card edge beside leading, '
         'fills full width and wraps left-aligned', (WidgetTester tester) async {
       await _pump(
         tester,
@@ -292,25 +296,147 @@ void main() {
           mainSwitch: _box('main-switch', 24, 20),
         ),
       );
-      // 属性左边缘 = 标题文字左边缘（leading 32+12），
-      // 不对齐卡边；上区满屏排满（宽=卡内宽-左缩进）
-      // 到右缘，第四个换行后仍左对齐同一左边缘，
-      // 下区主开关不挤窄属性。
+      // 属性左边缘 = 卡内容左边缘（与滚动屏同左
+      // 线），满宽排：三个 100 宽芯片同行，第四个
+      // 换行后仍左对齐卡边；一行标题时顶边被
+      // 32 图标底边下推到 38，下区主开关不挤窄。
       final double titleDx = tester.getTopLeft(find.text('东京池')).dx;
       expect(titleDx, 32 + AppSpacing.md);
-      expect(_dx(tester, 'attr-a'), titleDx);
+      expect(_dx(tester, 'attr-a'), 0);
+      expect(_dy(tester, 'attr-a'), AppSpacing.iconTile + AppSpacing.s6);
       expect(_dy(tester, 'attr-b'), _dy(tester, 'attr-a'));
       expect(_dy(tester, 'attr-c'), _dy(tester, 'attr-a'));
-      expect(_right(tester, 'attr-c'), greaterThan(340));
+      expect(_right(tester, 'attr-c'), 100 * 3 + 6 * 2);
       expect(_dy(tester, 'attr-d'), greaterThan(_dy(tester, 'attr-a')));
-      expect(_dx(tester, 'attr-d'), titleDx);
-      expect(_right(tester, 'attr-c'), 400 - 44);
+      expect(_dx(tester, 'attr-d'), 0);
       // 主开关在下区最右一行，中区整宽在属性下方。
       expect(tester.getTopLeft(_screen).dx, 0);
       expect(tester.getSize(_screen).width, 400);
       expect(_right(tester, 'main-switch'), closeTo(400, 0.5));
       expect(_dy(tester, 'main-switch'),
           greaterThan(tester.getBottomLeft(_screen).dy));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'attribute top is max(title, leading) bottom + 6dp, '
+        'left aligned to card edge, anchors avoided',
+        (WidgetTester tester) async {
+      // 同一标题/属性，leading 从无到色条高、图标高、
+      // 超高四种：属性顶边恒为标题底边与 leading
+      // 底边较低者 +6（色条 22 不增高、图标 32
+      // 下推到 38），左边缘恒为卡边 0；属性与展开
+      // 胶囊同高区间时不重叠（宽度避开锚点）。
+      for (final double? leadingHeight in <double?>[null, 22, 32, 64]) {
+        await _pump(
+          tester,
+          SkyCardTemplate(
+            title: '局域网直连',
+            leading: leadingHeight == null
+                ? null
+                : _box('leading', 4, leadingHeight),
+            attributeRow: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: <Widget>[
+                _box('attr-a', 60, 20),
+                _box('attr-b', 300, 20),
+              ],
+            ),
+            summary: const <Widget>[Text('命中 456 次')],
+            palette: _box('palette', 24, 20),
+            expanded: false,
+            onExpansionChanged: (_) {},
+          ),
+        );
+        final double titleBottom = tester.getBottomLeft(find.text('局域网直连')).dy;
+        final double expectedTop = (titleBottom > (leadingHeight ?? 0)
+                ? titleBottom
+                : (leadingHeight ?? 0)) +
+            AppSpacing.s6;
+        expect(_dy(tester, 'attr-a'), closeTo(expectedTop, 0.5),
+            reason: 'leadingHeight=$leadingHeight');
+        expect(_dx(tester, 'attr-a'), 0,
+            reason: 'leadingHeight=$leadingHeight');
+        // 属性行不压展开胶囊：同高区间时右缘在胶囊
+        // 左缘之前，换行后仍左对齐。
+        final Rect capsule = tester.getRect(_capsule);
+        final Rect attrA =
+            tester.getRect(find.byKey(const ValueKey<String>('attr-a')));
+        final Rect attrB =
+            tester.getRect(find.byKey(const ValueKey<String>('attr-b')));
+        if (attrA.top < capsule.bottom) {
+          expect(attrA.right, lessThanOrEqualTo(capsule.left));
+          expect(attrB.right, lessThanOrEqualTo(capsule.left));
+        }
+        expect(tester.takeException(), isNull,
+            reason: 'leadingHeight=$leadingHeight');
+      }
+    });
+
+    testWidgets(
+        'attribute: two-line title and status dot do not push, '
+        'anchor height interval avoids anchors by width',
+        (WidgetTester tester) async {
+      // 两行标题 + 32 图标：标题底边已低于图标，
+      // 属性顶边 = 标题底边 +6，不再下推、左对齐卡边。
+      const String longTitle = '日本专线01|BGP|流媒体专线节点';
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: longTitle,
+          leading: _box('flag', 32, 32),
+          attributeRow: _box('attr-a', 80, 20),
+          summary: const <Widget>[Text('协议 Hysteria2')],
+          expanded: false,
+          onExpansionChanged: (_) {},
+        ),
+        width: 330,
+      );
+      final double titleBottom = tester.getBottomLeft(find.text(longTitle)).dy;
+      expect(titleBottom, greaterThan(AppSpacing.iconTile));
+      expect(_dy(tester, 'attr-a'), closeTo(titleBottom + AppSpacing.s6, 0.5));
+      expect(_dx(tester, 'attr-a'), 0);
+
+      // 订阅状态点 8x14：底边高于标题底边，属性
+      // 顶边仍是标题底边 +6，不增高。
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '订阅A',
+          leading: _box('dot', 8, 14),
+          attributeRow: _box('attr-a', 80, 20),
+          summary: const <Widget>[Text('节点 45 个')],
+        ),
+      );
+      expect(
+          _dy(tester, 'attr-a'),
+          closeTo(
+              tester.getBottomLeft(find.text('订阅A')).dy + AppSpacing.s6, 0.5));
+      expect(_dx(tester, 'attr-a'), 0);
+
+      // 矮标题 + 展开锚点：属性顶边进入锚点高
+      // 区间时宽度避开锚点，右缘不压胶囊。
+      await _pump(
+        tester,
+        SkyCardTemplate(
+          title: '短',
+          titleWidget: _box('title-row', 60, 10),
+          attributeRow: _box('attr-a', 400, 20),
+          summary: const <Widget>[Text('成员 45节点')],
+          expanded: false,
+          onExpansionChanged: (_) {},
+        ),
+      );
+      final Rect capsule = tester.getRect(_capsule);
+      final Rect attr = tester.getRect(
+          find.byKey(const ValueKey<String>('sky-card-attribute-row')));
+      expect(attr.top, lessThan(capsule.bottom));
+      expect(attr.left, 0);
+      expect(
+          attr.right,
+          lessThanOrEqualTo(
+              capsule.left - SkyCardTemplate.controlSpacing + 0.5));
       expect(tester.takeException(), isNull);
     });
 
@@ -1455,6 +1581,36 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets(
+        'expand capsule same size with narrow and wide leading '
+        '(browse vs pool-edit node card)', (WidgetTester tester) async {
+      // 同一节点卡浏览态 leading 只有国旗 32，编辑态
+      // 旧勾选列让 leading 变宽；锚点封顶随之变小，
+      // 但展开胶囊/调色板尺寸必须一致（同一套模板、
+      // 跨页大小一致），不能被等分 Flexible 挤小。
+      Widget nodeCard(double leadingWidth) => SkyCardTemplate(
+            title: '日本专线01|BGP|流媒体',
+            leading: _box('flag', leadingWidth, 32),
+            summary: const <Widget>[Text('延迟 246 ms')],
+            palette: _box('palette', 28, 28),
+            expanded: false,
+            onExpansionChanged: (_) {},
+          );
+
+      await _pump(tester, nodeCard(32), width: 330);
+      final Size browseCapsule = tester.getRect(_capsule).size;
+      final Size browsePalette =
+          tester.getRect(find.byKey(const ValueKey<String>('palette'))).size;
+      expect(browseCapsule.height,
+          closeTo(SkyCardTemplate.expandCapsuleHeight, 0.5));
+
+      await _pump(tester, nodeCard(84), width: 330);
+      expect(tester.getRect(_capsule).size, browseCapsule);
+      expect(tester.getRect(find.byKey(const ValueKey<String>('palette'))).size,
+          browsePalette);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('44-tall button scales into slot, label unclipped',
         (WidgetTester tester) async {
       await _pump(
@@ -1789,6 +1945,36 @@ void main() {
             SkyCardTemplate.debugDefendSummaryWidget(selfDrawn), selfDrawn),
         isTrue,
       );
+    });
+  });
+  group('card text sizes from style', () {
+    testWidgets('标题/属性字号 reach template title and attribute row',
+        (WidgetTester tester) async {
+      final ResolvedCardStyle style = CardStyleConfig.factory
+          .withPatch(
+            const CardStylePatch(
+              custom: CardCustomStyle(titleFontSize: 24, subtitleFontSize: 18),
+            ),
+          )
+          .resolve();
+      await _pump(
+        tester,
+        SkyCard(
+          style: style,
+          collapsedSummary: const SizedBox.shrink(),
+          child: const SkyCardTemplate(
+            title: '流量走向',
+            attributeRow: Text('共用', style: TextStyle(fontSize: 11)),
+            summary: <Widget>[Text('已连接')],
+          ),
+        ),
+      );
+      final Text title = tester.widget<Text>(find.text('流量走向'));
+      expect(title.style!.fontSize, 24, reason: '模板标题读样式标题字号，不再固定 15');
+      // 属性行整行按 18/12.5 缩放：11 号字渲染宽明显大于原宽。
+      expect(tester.getSize(find.text('共用')).width, greaterThan(11 * 2 * 1.3),
+          reason: '属性字号等比缩放属性行');
+      expect(tester.takeException(), isNull);
     });
   });
   group('railGap deprecated', () {

@@ -789,9 +789,12 @@ void main() {
           selectedNodeId: 'a',
         ),
       );
-      // 池卡只显示全局故障切换状态，开关只留设置页。
+      // 开关只留设置页；故障切换状态并入手动模式说明一句。
       expect(find.byType(ManualFailoverSwitchRow), findsNothing);
-      expect(find.textContaining('手动故障切换：'), findsWidgets);
+      expect(
+        find.textContaining('确认故障才换同池可用节点（故障切换已开启）'),
+        findsWidgets,
+      );
       await tester.pump(const Duration(seconds: 5));
     });
   });

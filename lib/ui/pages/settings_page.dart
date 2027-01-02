@@ -2174,13 +2174,13 @@ class _SettingsContentState extends State<_SettingsContent>
         : context.pick('已单独设置（$overrides 处）', 'Individually set ($overrides)');
   }
 
-  /// 策略主题范围摘要：策略范围或场景条/流量走向单块覆盖
+  /// 策略主题范围摘要：策略范围或场景条/流量走向/内容区单块覆盖
   /// 任一存在即已单独设置；推荐值是跟随全局（卡片样式
   /// 恢复出厂时一并清掉）。
   String _strategyThemeSummary(CardStyleConfig config) {
     final int overrides =
         (config.hasOverride(scope: CardStyleScope.strategy) ? 1 : 0) +
-            <String>['strategy.scene', 'strategy.flow']
+            <String>['strategy.scene', 'strategy.flow', 'strategy.content']
                 .where((String slot) => config.hasOverride(slotId: slot))
                 .length;
     return overrides == 0

@@ -113,12 +113,15 @@ String? chainPoolBlockReason(
     // duplicate / WireGuard hop breaks it, so it cannot front
     // even when other hops remain.
     final Set<String> seen = <String>{};
-    final bool chainValid = pool.chainNodeIds.every((String id) {
-      final ProxyNode? hop = nodeById(id);
-      return seen.add(id) &&
-          hop != null &&
-          hop.isUsableExit &&
-          hop.protocol != ProxyProtocol.wireguard;
+    final bool chainValid = pool.chainHops.every((ChainHop hop) {
+      if (!seen.add(hop.encode)) return false;
+      return switch (hop.mode) {
+        ChainFrontMode.node => nodeById(hop.nodeId) != null &&
+            nodeById(hop.nodeId)!.isUsableExit &&
+            nodeById(hop.nodeId)!.protocol != ProxyProtocol.wireguard,
+        ChainFrontMode.pool => hop.poolId != pool.id,
+        ChainFrontMode.none || ChainFrontMode.inherit => false,
+      };
     });
     if (!chainValid) {
       return '代理链有失效跳（不存在、重复或 WireGuard），整条链不可用，不能当前置';
@@ -145,11 +148,12 @@ String? chainPoolBlockReason(
       return '当前固定节点参数不完整，不能当前置';
     }
   }
-  final bool hasHops = pool.chainNodeIds.any((String id) {
-    final ProxyNode? hop = nodeById(id);
-    return hop != null &&
-        hop.isCompilableExit &&
-        hop.protocol != ProxyProtocol.wireguard;
+  final bool hasHops = pool.chainHops.any((ChainHop hop) {
+    if (hop.mode == ChainFrontMode.pool) return hop.poolId != pool.id;
+    final ProxyNode? node = nodeById(hop.nodeId);
+    return node != null &&
+        node.isCompilableExit &&
+        node.protocol != ProxyProtocol.wireguard;
   });
   // A DIRECT member is a dial path only when no concrete
   // front hop stands before it; under one it would bypass
@@ -189,14 +193,14 @@ Set<String>? chainFrontReachablePoolIds(
     for (final ExitPool p in pools) p.id: p,
   };
   final Set<String> reached = <String>{};
-  final List<String> queue = pool.frontHopPoolIds.toList();
+  final List<String> queue = pool.referencedHopPoolIds.toList();
   while (queue.isNotEmpty) {
     final String id = queue.removeLast();
     if (id == pool.id) return null;
     if (!reached.add(id)) continue;
     final ExitPool? front = byId[id];
     if (front == null) return null;
-    queue.addAll(front.frontHopPoolIds);
+    queue.addAll(front.referencedHopPoolIds);
   }
   return reached;
 }

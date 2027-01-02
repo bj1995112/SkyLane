@@ -104,6 +104,10 @@ void main() {
 
     // No pool attributes, no checkboxes in browse.
     expect(find.byType(Checkbox), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('node-member-flag-jp1')),
+      findsNothing,
+    );
     expect(find.text('自动加入新节点'), findsNothing);
     // Current exit stated once, in words; no check badge dot.
     expect(find.text('兜底池当前'), findsOneWidget);
@@ -120,6 +124,21 @@ void main() {
       tester.getTopLeft(find.text('日本 02')).dy,
       lessThan(tester.getTopLeft(find.text('日本 01')).dy),
     );
+    // 图标统一：收藏星 20 + 盒 32×32，不被模板封顶缩放。
+    final Rect fav = tester.getRect(
+      find.byKey(const ValueKey<String>('node-favorite-jp2')),
+    );
+    expect(fav.width, 32);
+    expect(fav.height, 32);
+    expect(
+      tester
+          .widget<Icon>(find.descendant(
+            of: find.byKey(const ValueKey<String>('node-favorite-jp2')),
+            matching: find.byType(Icon),
+          ))
+          .size,
+      20,
+    );
     // Short list: floating capsule hidden.
     expect(
       find.byKey(const ValueKey<String>('node-template-capsule')),
@@ -134,9 +153,176 @@ void main() {
     );
     expect(editedProbeUrl, isTrue);
 
+    // Browse click口径： non-current rows carry the explicit
+    // 「设为当前」 button, the current row chip only.
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-hk1')),
+      findsNothing,
+    );
+    // Tapping the card body only expands, never pins.
     await tester.tap(find.text('日本 01'));
     await tester.pump(const Duration(milliseconds: 300));
+    expect(tapped, isNull);
+    expect(find.text('内容'), findsOneWidget);
+    await tester.tap(find.text('日本 01'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('内容'), findsNothing);
+    expect(tapped, isNull);
+    // The button is the one pin action.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp1')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
     expect(tapped, 'jp1');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('edit click口径： card tap toggles check only, button sets landing',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    String current = 'jp1';
+    NodeMembership? membership;
+    await tester.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) => NodeTemplate(
+            nodes: _nodes(),
+            mode: NodeTemplateMode.edit,
+            currentNodeId: current,
+            currentLabel: '手动落位',
+            setCurrentLabel: '设为落位',
+            initialConditions: const NodeFilterConditions(includeDirect: true),
+            initialCheckedIds: const <String>{'jp1', 'jp2', kDirectMemberId},
+            initialAutoJoin: false,
+            onMembershipChanged: (NodeMembership m) => membership = m,
+            onCurrentChanged: (String id) => setState(() => current = id),
+          ),
+        ),
+        height: 1400,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    // Landing chip on jp1, no button there; checked jp2 and
+    // the direct sentinel carry 「设为落位」; unchecked hk1 none.
+    expect(find.text('手动落位'), findsOneWidget);
+    expect(find.text('设为落位'), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp1')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-hk1')),
+      findsNothing,
+    );
+
+    // Tapping a checked card body unchecks it; current /
+    // landing does not move.
+    await tester.tap(find.text('日本 02'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(membership?.checkedIds, <String>{'jp1', kDirectMemberId});
+    expect(current, 'jp1');
+    // Re-check by card tap, then the button moves landing
+    // without touching membership.
+    await tester.tap(find.text('日本 02'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(membership?.checkedIds, <String>{'jp1', 'jp2', kDirectMemberId});
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp2')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(current, 'jp2');
+    expect(membership?.checkedIds, <String>{'jp1', 'jp2', kDirectMemberId});
+    expect(
+      find.byKey(const ValueKey<String>('node-template-set-current-jp2')),
+      findsNothing,
+    );
+    // Sentinel button designates direct the same way.
+    await tester.tap(
+      find.byKey(
+        const ValueKey<String>('node-template-set-current-$kDirectMemberId'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(current, kDirectMemberId);
+    expect(find.text('手动落位'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'edit: checkbox overlays flag corner, no column, flag tap toggles',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    NodeMembership? membership;
+    await tester.pumpWidget(
+      _host(
+        NodeTemplate(
+          nodes: _nodes(),
+          mode: NodeTemplateMode.edit,
+          initialCheckedIds: const <String>{'jp1'},
+          currentNodeId: 'jp1',
+          onMembershipChanged: (NodeMembership m) => membership = m,
+        ),
+        height: 1400,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Checkbox is a 20dp overlay on the flag's bottom-right,
+    // not a column before it: title starts one template gap
+    // after the 32dp flag, same as browse.
+    final Rect flag = tester.getRect(
+      find.byKey(const ValueKey<String>('node-member-flag-jp1')),
+    );
+    final Rect check = tester.getRect(
+      find.byKey(const ValueKey<String>('node-template-check-jp1')),
+    );
+    expect(flag.width, 40);
+    expect(flag.height, 40);
+    expect(check.width, 20);
+    expect(check.height, 20);
+    expect(check.right, flag.right);
+    expect(check.bottom, flag.bottom);
+    final double titleDx = tester.getTopLeft(find.text('日本 01')).dx;
+    expect(titleDx, flag.left + 4 + AppSpacing.iconTile + AppSpacing.md);
+    // Group name aligns with node titles; group check sits
+    // in the flag column.
+    expect(tester.getTopLeft(find.text('日本 JP')).dx, titleDx);
+    final Rect groupCheck = tester.getRect(
+      find.byKey(const ValueKey<String>('node-template-group-check-日本 JP')),
+    );
+    // Whole flag column is the tap target; the 20dp box
+    // itself is centered in it.
+    expect(groupCheck.width, AppSpacing.md + AppSpacing.iconTile + 1);
+    expect(groupCheck.height, AppSpacing.iconTile);
+
+    // Attribute row (current chip) left-aligns to the
+    // card content edge and sits below the checkbox
+    // overlay (flag 32 + overflow 4 = 36 < attribute
+    // top 38), so it neither covers the box nor eats
+    // its tap: tapping the checkbox's bottom-right
+    // corner still toggles membership off.
+    final Rect attr = tester.getRect(
+      find.byKey(const ValueKey<String>('sky-card-attribute-row')).first,
+    );
+    expect(attr.left, flag.left + 4);
+    expect(attr.top, greaterThanOrEqualTo(check.bottom));
+    await tester.tapAt(Offset(check.right - 2, check.bottom - 2));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(membership?.checkedIds, isEmpty);
+    // Tapping the flag block itself toggles back on.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-member-flag-jp1')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(membership?.checkedIds, <String>{'jp1'});
     expect(tester.takeException(), isNull);
   });
 
@@ -345,6 +531,10 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(membership?.checkedIds, isEmpty);
+    // Let the auto-join-off toast clear the group header
+    // (duration + exit animation frame).
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 500));
 
     // Group checkbox checks that group only.
     await tester.tap(
@@ -539,5 +729,81 @@ void main() {
         NodeFilterConditions(scope: NodeDisplayScope.ungrouped);
     expect(nodeMatchesConditions(jp, ungrouped, isUngrouped: true), isTrue);
     expect(nodeMatchesConditions(jp, ungrouped), isFalse);
+  });
+
+  testWidgets(
+      'batchDelete: tap card/flag only checks, never pins current; '
+      'bulk acts on listed, membership untouched', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    Set<String> batch = <String>{};
+    String? tappedCurrent;
+    NodeMembership? membership;
+    await tester.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) => NodeTemplate(
+            nodes: _nodes(),
+            mode: NodeTemplateMode.batchDelete,
+            currentNodeId: 'hk1',
+            batchSelectedIds: batch,
+            onBatchSelectionChanged: (Set<String> ids) =>
+                setState(() => batch = ids),
+            // Browse button would pin current; batch must never call it.
+            onNodeTap: (ExitNode n) => tappedCurrent = n.id,
+            onMembershipChanged: (NodeMembership m) => membership = m,
+          ),
+        ),
+        height: 1400,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Same checkbox overlay as pool edit (20dp on flag corner).
+    final Rect check = tester.getRect(
+      find.byKey(const ValueKey<String>('node-template-check-jp1')),
+    );
+    expect(check.width, 20);
+    expect(check.height, 20);
+
+    // Tap card body: checks only, current untouched.
+    await tester.tap(find.text('日本 01'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(batch, <String>{'jp1'});
+    expect(tappedCurrent, isNull);
+    expect(membership, isNull);
+
+    // Tap the checkbox on the flag corner: toggles check only.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-check-jp1')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(batch, isEmpty);
+    expect(tappedCurrent, isNull);
+
+    // Bulk all / invert / clear act on the listed nodes.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-bulk-all')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(batch, <String>{'jp1', 'jp2', 'hk1', 'hk2'});
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-bulk-invert')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(batch, isEmpty);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-bulk-all')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-bulk-clear')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(batch, isEmpty);
+    expect(tappedCurrent, isNull);
+    expect(membership, isNull);
+    expect(tester.takeException(), isNull);
   });
 }

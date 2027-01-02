@@ -370,15 +370,20 @@ class ProxyNode {
 ///
 /// [alias] replaces the display / outbound-tag name, [region]
 /// replaces the guessed region (empty string = clear to unknown),
-/// [forceUsable] treats an info-looking node as a real exit, and
-/// [hidden] removes the node from pools / selection lists (it
-/// stays in the per-source list so it can be unhidden).
+/// [forceUsable] treats an info-looking node as a real exit.
+/// [deleted] is the 已删除名单 for subscription nodes: the node
+/// leaves every list / pool and a subscription update does not
+/// bring it back; it can be restored from 全部节点 → 已删除.
+/// Legacy [hidden] (the old 隐藏节点 switch) is read as the
+/// same deleted state so old data lands in that list instead
+/// of vanishing with no way back.
 class NodeOverride {
   const NodeOverride({
     this.alias,
     this.region,
     this.forceUsable = false,
     this.hidden = false,
+    this.deleted = false,
   });
 
   final String? alias;
@@ -388,12 +393,32 @@ class NodeOverride {
   final String? region;
   final bool forceUsable;
   final bool hidden;
+  final bool deleted;
+
+  /// Deleted-list state, including legacy hidden data.
+  bool get isDeleted => deleted || hidden;
+
+  NodeOverride copyWith({
+    String? alias,
+    String? region,
+    bool? forceUsable,
+    bool? hidden,
+    bool? deleted,
+  }) =>
+      NodeOverride(
+        alias: alias ?? this.alias,
+        region: region ?? this.region,
+        forceUsable: forceUsable ?? this.forceUsable,
+        hidden: hidden ?? this.hidden,
+        deleted: deleted ?? this.deleted,
+      );
 
   bool get isEmpty =>
       (alias == null || alias!.trim().isEmpty) &&
       region == null &&
       !forceUsable &&
-      !hidden;
+      !hidden &&
+      !deleted;
 
   ProxyNode applyTo(ProxyNode node) {
     if (isEmpty) return node;
@@ -423,6 +448,7 @@ class NodeOverride {
         if (region != null) 'region': region,
         if (forceUsable) 'forceUsable': true,
         if (hidden) 'hidden': true,
+        if (deleted) 'deleted': true,
       };
 
   factory NodeOverride.fromJson(Map<String, dynamic> json) => NodeOverride(
@@ -430,6 +456,7 @@ class NodeOverride {
         region: json.containsKey('region') ? _str(json['region']) : null,
         forceUsable: _bool(json['forceUsable']),
         hidden: _bool(json['hidden']),
+        deleted: _bool(json['deleted']),
       );
 }
 
@@ -1100,11 +1127,13 @@ const String kRejectMemberId = '__reject__';
 /// conditions （来源/协议/名称/地区/排除倍率） intersect. Explicit
 /// picks always join; [excludedNodeIds] always removes.
 ///
-/// When [chainNodeIds] is non-empty the pool is a proxy chain
+/// When [chainHops] is non-empty the pool is a proxy chain
 /// （代理链） instead: traffic enters the first hop and each hop
 /// dials through the previous one, leaving from the last hop.
-/// By convention [nodeIds] then mirrors [chainNodeIds] so member
-/// counting / display keep working unchanged.
+/// Each hop is a whole pool or a specified node (the shared
+/// ChainHop model). Legacy stored [chainNodeIds] migrate to
+/// node hops on load; [chainNodeIds] remains as the derived
+/// node-hop mirror so member counting / display keep working.
 /// Exit kind is a pool attribute and decides where it appears:
 /// dedicated pools in the dedicated list, shared pools in the
 /// shared list, single-node exits as single cards.
@@ -1118,6 +1147,7 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<ChainHop>? chainHops,
     List<ChainHop>? frontChainHops,
     List<String>? sourceSubscriptionIds,
     List<String>? protocolFilter,
@@ -1142,7 +1172,13 @@ class ExitPool {
         nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
         excludedNodeIds = excludedNodeIds ?? <String>[],
-        chainNodeIds = chainNodeIds ?? <String>[],
+        chainHops = List<ChainHop>.unmodifiable(
+          chainHops ??
+              <ChainHop>[
+                for (final String id in chainNodeIds ?? const <String>[])
+                  ChainHop.node(id),
+              ],
+        ),
         frontChainHops =
             List<ChainHop>.unmodifiable(frontChainHops ?? const <ChainHop>[]),
         sourceSubscriptionIds = sourceSubscriptionIds ?? <String>[],
@@ -1154,16 +1190,32 @@ class ExitPool {
   final String name;
   final List<String> nodeIds;
 
-  /// Ordered hop node ids for a proxy chain （代理链）: hop 1 is
-  /// dialed directly, hop i+1 is dialed through hop i, and traffic
-  /// exits from the last hop. Empty (the default) = ordinary pool.
-  /// Any unknown / WireGuard / duplicate hop breaks the whole
-  /// chain in the compiler (fallback / reject); it never skips
-  /// the hop or degrades to ordinary pool behaviour.
-  final List<String> chainNodeIds;
+  /// Ordered hops for a proxy chain （代理链）: hop 1 is dialed
+  /// directly, hop i+1 is dialed through hop i, and traffic
+  /// exits from the last hop. Each hop is a whole pool
+  /// （经过池， by its own selector mode) or a specified node.
+  /// Empty (the default) = ordinary pool. Any unknown /
+  /// WireGuard / duplicate / cyclic hop breaks the whole chain
+  /// in the compiler (fallback / reject); it never skips the
+  /// hop or degrades to ordinary pool behaviour.
+  final List<ChainHop> chainHops;
+
+  /// Node-hop ids of [chainHops], in order — the legacy mirror
+  /// member counting / display / reference cleanup read. Pool
+  /// hops have no node id and do not appear here.
+  List<String> get chainNodeIds => <String>[
+        for (final ChainHop hop in chainHops)
+          if (hop.nodeId != null) hop.nodeId!,
+      ];
+
+  /// Pool-hop ids of [chainHops], in order.
+  List<String> get chainHopPoolIds => <String>[
+        for (final ChainHop hop in chainHops)
+          if (hop.poolId != null) hop.poolId!,
+      ];
 
   /// Whether this pool is configured as a proxy chain.
-  bool get isChain => chainNodeIds.isNotEmpty;
+  bool get isChain => chainHops.isNotEmpty;
 
   /// Front chain hops （出口池链式代理） in dial order
   /// （本机 → 跳1 → … → 池成员 → 目标）: every member clone of
@@ -1200,6 +1252,16 @@ class ExitPool {
         for (final ChainHop hop in frontChainHops)
           if (hop.poolId != null) hop.poolId!,
       ];
+
+  /// Every pool referenced by this pool's own dial path:
+  /// front-chain hops plus proxy-chain hops. Reference
+  /// retention / deletion checks read this so a pool hop is
+  /// never deleted from under a chain.
+  List<String> get referencedHopPoolIds => <String>[
+        ...frontHopPoolIds,
+        ...chainHopPoolIds,
+      ];
+
   List<String> get frontHopNodeIds => <String>[
         for (final ChainHop hop in frontChainHops)
           if (hop.nodeId != null) hop.nodeId!,
@@ -1417,6 +1479,7 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<ChainHop>? chainHops,
     List<ChainHop>? frontChainHops,
     List<String>? sourceSubscriptionIds,
     List<String>? protocolFilter,
@@ -1451,7 +1514,14 @@ class ExitPool {
       nodeIds: nodeIds ?? List<String>.of(this.nodeIds),
       regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
       excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
-      chainNodeIds: chainNodeIds ?? List<String>.of(this.chainNodeIds),
+      // Explicit chainHops win; explicit legacy chainNodeIds
+      // convert to node hops; omitting both keeps stored hops.
+      chainHops: chainHops ??
+          (chainNodeIds == null
+              ? List<ChainHop>.of(this.chainHops)
+              : <ChainHop>[
+                  for (final String id in chainNodeIds) ChainHop.node(id),
+                ]),
       // An explicit empty list switches the front chain off;
       // omitting the parameter keeps the stored hops.
       frontChainHops: frontChainHops ?? List<ChainHop>.of(this.frontChainHops),
@@ -1503,7 +1573,7 @@ class ExitPool {
         nodeIds: List<String>.of(nodeIds),
         regionFilter: List<String>.of(regionFilter),
         excludedNodeIds: List<String>.of(excludedNodeIds),
-        chainNodeIds: List<String>.of(chainNodeIds),
+        chainHops: List<ChainHop>.of(chainHops),
         frontChainHops: List<ChainHop>.of(frontChainHops),
         sourceSubscriptionIds: List<String>.of(sourceSubscriptionIds),
         protocolFilter: List<String>.of(protocolFilter),
@@ -1535,7 +1605,8 @@ class ExitPool {
         // Omitted when empty so ordinary pools serialise exactly as
         // before chains existed; fromJson defaults a missing key
         // to an empty list for the reverse direction.
-        if (chainNodeIds.isNotEmpty) 'chainNodeIds': chainNodeIds,
+        if (chainHops.isNotEmpty)
+          'chainHops': chainHops.map((ChainHop h) => h.toJson()).toList(),
         // Omitted when the front chain is off, so pools without
         // one serialise exactly as before it existed.
         if (frontChainHops.isNotEmpty)
@@ -1585,7 +1656,12 @@ class ExitPool {
         nodeIds: _strList(json['nodeIds']),
         regionFilter: _strList(json['regionFilter']),
         excludedNodeIds: _strList(json['excludedNodeIds']),
+        // New chainHops win; legacy chainNodeIds migrate to
+        // node hops in the constructor.
         chainNodeIds: _strList(json['chainNodeIds']),
+        chainHops: json['chainHops'] == null
+            ? null
+            : chainHopsFromJson(json['chainHops']),
         frontChainHops: chainHopsFromJson(json['frontChainHops']),
         includeAll: _bool(json['includeAll']),
         includeDirect: _bool(json['includeDirect']),
@@ -1958,6 +2034,19 @@ class ChainHop {
 
   /// Stable encoding for snapshots / hashes / equality keys.
   String get encode => '${mode.name}:${poolId ?? ''}:${nodeId ?? ''}';
+
+  /// Inverse of [encode]; null on a damaged entry.
+  static ChainHop? decode(String raw) {
+    final List<String> parts = raw.split(':');
+    if (parts.length != 3) return null;
+    return switch (parts[0]) {
+      'none' => const ChainHop.none(),
+      'inherit' => const ChainHop.inherit(),
+      'node' => parts[2].isEmpty ? null : ChainHop.node(parts[2]),
+      'pool' => parts[1].isEmpty ? null : ChainHop.pool(parts[1]),
+      _ => null,
+    };
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'mode': mode.name,
@@ -3083,7 +3172,7 @@ Set<String> expandFrontPoolReferences(
   while (queue.isNotEmpty) {
     final ExitPool? pool = byId[queue.removeLast()];
     if (pool == null) continue;
-    for (final String frontId in pool.frontHopPoolIds) {
+    for (final String frontId in pool.referencedHopPoolIds) {
       if (out.add(frontId)) queue.add(frontId);
     }
   }
@@ -3488,7 +3577,7 @@ class RoutingProfile {
             ...preservedScenePools.values,
             ...preservedSubscriptionPools.values,
           ])
-            ...pool.frontHopPoolIds,
+            ...pool.referencedHopPoolIds,
         },
         _allPoolDefinitions,
       );
@@ -3526,7 +3615,7 @@ class RoutingProfile {
     // is a reference; a pool's own self-front is not (it is
     // an invalid chain, not a use).
     for (final ExitPool pool in _allPoolDefinitions) {
-      if (pool.id != poolId && pool.frontHopPoolIds.contains(poolId)) n++;
+      if (pool.id != poolId && pool.referencedHopPoolIds.contains(poolId)) n++;
     }
     for (final PolicyPoolBinding b in preservedPolicyBindings.values) {
       if (b.poolId == poolId) n++;
@@ -4191,7 +4280,7 @@ ExitPool clonePoolForRule({
     nodeIds: List<String>.of(template.nodeIds),
     regionFilter: List<String>.of(template.regionFilter),
     excludedNodeIds: List<String>.of(template.excludedNodeIds),
-    chainNodeIds: List<String>.of(template.chainNodeIds),
+    chainHops: List<ChainHop>.of(template.chainHops),
     // The clone dials through the same front chain as its
     // template; dropping it would silently reroute the rule
     // around the configured front.
@@ -4568,7 +4657,7 @@ RoutingProfile pruneDedicatedPoolResidue(
     // be overwritten in place either (a self-front is invalid
     // data, not a reference).
     for (final ExitPool pool in <ExitPool>[...pools, ...preservedPools.values])
-      for (final String frontId in pool.frontHopPoolIds)
+      for (final String frontId in pool.referencedHopPoolIds)
         if (frontId != pool.id) frontId,
   };
   // Stashed pool names stay reserved: a clone / rename must

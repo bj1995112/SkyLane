@@ -121,6 +121,9 @@ void main() {
     expect(find.text('引用本池的规则参与匹配'), findsOneWidget);
     expect(find.textContaining('已启用 1/2 · 部分启用'), findsOneWidget);
     expect(find.text('显示在首页'), findsOneWidget);
+    expect(find.text('仅控制首页其他路线显示，不影响默认卡。'), findsOneWidget);
+    // 链式说明不再重复影响范围短语（区顶已说一次）。
+    expect(find.text('开后流量先经各跳再到本池，关时本池直连拨号。'), findsOneWidget);
     expect(find.text('启用策略'), findsNothing);
 
     // 拨动全部关闭，撤销恢复混合状态。

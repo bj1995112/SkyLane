@@ -427,11 +427,14 @@ class NodePickerRow extends StatefulWidget {
     this.detourName,
     this.otherPoolNames = const <String>[],
     this.memberChecked,
+    this.memberCheckAllowsAnyNode = false,
     this.onMemberCheckedChanged,
     this.memberCheckKey,
     this.currentLabel,
     this.orderIndex,
     this.removeAction,
+    this.primaryAction,
+    this.tapExpands = false,
   });
 
   final ExitNode node;
@@ -447,8 +450,9 @@ class NodePickerRow extends StatefulWidget {
   final VoidCallback? onNodeMenu;
 
   /// Detail entry: the 「更多」 more slot when there is no menu
-  /// (and long-press); no ⓘ button anywhere. Tapping the
-  /// row itself always stays select-only.
+  /// (and long-press); no ⓘ button anywhere. Row tap
+  /// meaning is the entrance's: check toggle (edit /
+  /// batch), expand (browse), pick (single / ordered).
   final VoidCallback? onDetailTap;
 
   /// Upstream （链式） node name shown on the protocol line.
@@ -458,12 +462,18 @@ class NodePickerRow extends StatefulWidget {
   final List<String> otherPoolNames;
 
   /// Pool-membership checkbox state （池编辑成员勾选）: non-null
-  /// renders the one standard checkbox before the region
-  /// badge and is the membership statement, so the row adds
-  /// no check badge of its own. Null = no checkbox (browse /
-  /// single / ordered entrances). This typed pair replaces
-  /// the old generic leading/trailing widget slots.
+  /// renders the one standard checkbox overlaid on the
+  /// region badge's bottom-right corner (no separate column,
+  /// title starts right after the badge) and is the
+  /// membership statement, so the row adds no check badge
+  /// of its own. Null = no checkbox (browse / single /
+  /// ordered entrances). This typed pair replaces the old
+  /// generic leading/trailing widget slots.
   final bool? memberChecked;
+
+  /// Batch-delete checks may target info / unsupported nodes
+  /// too; pool membership checks stay selectable-only.
+  final bool memberCheckAllowsAnyNode;
   final ValueChanged<bool>? onMemberCheckedChanged;
 
   /// Key for the membership checkbox itself (tests /
@@ -491,6 +501,19 @@ class NodePickerRow extends StatefulWidget {
   /// shown as a chip so order survives sorting / searching.
   final int? orderIndex;
 
+  /// Explicit text-only main action in the template's
+  /// primary slot （设为当前 / 设为落位）, same bottom row as
+  /// favorite / 更多. Null = no button (already current,
+  /// unchecked in edit, batch / single / ordered).
+  final Widget? primaryAction;
+
+  /// Browse （全部节点）: tapping the card body only
+  /// expands / collapses; setting the current exit is the
+  /// explicit [primaryAction] button, never a row tap.
+  /// Edit / batch taps toggle the check and single /
+  /// ordered taps pick, all through [onTap] as before.
+  final bool tapExpands;
+
   @override
   State<NodePickerRow> createState() => _NodePickerRowState();
 }
@@ -498,8 +521,8 @@ class NodePickerRow extends StatefulWidget {
 class _NodePickerRowState extends State<NodePickerRow> {
   /// Collapsed by default: name + protocol/latency summary;
   /// the expand capsule （标题右） opens region/source/tag
-  /// details full width in the text flow. Tapping the row
-  /// itself still selects the node.
+  /// details full width in the text flow. In browse the
+  /// row tap toggles the same expansion.
   bool _expanded = false;
 
   @override
@@ -659,22 +682,27 @@ class _NodePickerRowState extends State<NodePickerRow> {
                 : context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: InkWell(
-          onTap: node.isInfo
-              ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
-              : node.isUnsupported
-                  ? () => showSkySnackBar(
-                        context,
-                        isTailscaleExitNode(node)
-                            ? context.pick(
-                                '「${node.name}」是 Tailscale 端点，当前内核构建未包含该组件，暂不支持，已排除出出口池',
-                                '"${node.name}" is a Tailscale endpoint; this core build does not include that component, so it is excluded from exit pools',
+          onTap: widget.tapExpands
+              ? () => setState(() => _expanded = !_expanded)
+              : widget.memberCheckAllowsAnyNode
+                  ? widget.onTap
+                  : node.isInfo
+                      ? () => showSkySnackBar(
+                          context, '这是订阅信息节点（${node.name}），不能设为出口')
+                      : node.isUnsupported
+                          ? () => showSkySnackBar(
+                                context,
+                                isTailscaleExitNode(node)
+                                    ? context.pick(
+                                        '「${node.name}」是 Tailscale 端点，当前内核构建未包含该组件，暂不支持，已排除出出口池',
+                                        '"${node.name}" is a Tailscale endpoint; this core build does not include that component, so it is excluded from exit pools',
+                                      )
+                                    : context.pick(
+                                        '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池',
+                                        '"${node.name}" uses xhttp transport, which the core does not support; it is excluded from exit pools',
+                                      ),
                               )
-                            : context.pick(
-                                '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池',
-                                '"${node.name}" uses xhttp transport, which the core does not support; it is excluded from exit pools',
-                              ),
-                      )
-                  : widget.onTap,
+                          : widget.onTap,
           // Long-press: the More menu where one exists, otherwise
           // the detail sheet — info nodes included (their detail
           // explains they are subscription notices, not exits).
@@ -707,68 +735,109 @@ class _NodePickerRowState extends State<NodePickerRow> {
                       fontWeight: FontWeight.w700,
                     ),
               ),
-              leading: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+              // 编辑态勾选框叠国旗块右下角，不单独占列：
+              // leading 布局宽恒为国旗 32，标题紧跟国旗后
+              // 起始，与浏览态一致；点整个国旗块（40×40
+              // 热区，溢出不占布局）切换勾选。
+              leading: Stack(
+                clipBehavior: Clip.none,
                 children: <Widget>[
-                  if (widget.memberChecked != null)
-                    Checkbox(
-                      key: widget.memberCheckKey ??
-                          ValueKey<String>('node-member-check-${node.id}'),
-                      value: node.isSelectableExit && widget.memberChecked!,
-                      visualDensity: VisualDensity.compact,
-                      onChanged: node.isSelectableExit &&
-                              widget.onMemberCheckedChanged != null
-                          ? (bool? v) =>
-                              widget.onMemberCheckedChanged!(v ?? false)
-                          : null,
+                  if (shows(CardInfoField.region) &&
+                      style?.infoStyle != CardInfoStyle.custom)
+                    RegionBadge(
+                      code: node.regionCode,
+                      size: AppSpacing.iconTile,
+                    )
+                  else
+                    const SizedBox(
+                      width: AppSpacing.iconTile,
+                      height: AppSpacing.iconTile,
                     ),
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: <Widget>[
-                      if (shows(CardInfoField.region) &&
-                          style?.infoStyle != CardInfoStyle.custom)
-                        RegionBadge(
-                          code: node.regionCode,
-                          size: AppSpacing.iconTile,
-                        )
-                      else
-                        const SizedBox(
-                          width: AppSpacing.iconTile,
-                          height: AppSpacing.iconTile,
+                  if (widget.memberChecked != null)
+                    Positioned(
+                      left: -4,
+                      top: -4,
+                      width: 40,
+                      height: 40,
+                      child: GestureDetector(
+                        key: ValueKey<String>(
+                          'node-member-flag-${node.id}',
                         ),
-                      if (showSelectedCheck)
-                        Positioned(
-                          right: -5,
-                          bottom: -5,
-                          child: Container(
-                            key: ValueKey<String>(
-                              'node-selected-check-${node.id}',
-                            ),
-                            width: 17,
-                            height: 17,
-                            decoration: BoxDecoration(
-                              color: AppColors.accentViolet,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: context.palette.surface,
-                                width: 1.5,
+                        behavior: HitTestBehavior.opaque,
+                        onTap: (node.isSelectableExit ||
+                                    widget.memberCheckAllowsAnyNode) &&
+                                widget.onMemberCheckedChanged != null
+                            ? () => widget.onMemberCheckedChanged!(
+                                  !widget.memberChecked!,
+                                )
+                            : null,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  if (widget.memberChecked != null)
+                    Positioned(
+                      right: -4,
+                      bottom: -4,
+                      width: 20,
+                      height: 20,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: context.palette.surface,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Checkbox(
+                          key: widget.memberCheckKey ??
+                              ValueKey<String>(
+                                'node-member-check-${node.id}',
                               ),
-                            ),
-                            child: const Icon(
-                              Icons.check,
-                              size: 11,
-                              color: Colors.white,
-                            ),
+                          value: (node.isSelectableExit ||
+                                  widget.memberCheckAllowsAnyNode) &&
+                              widget.memberChecked!,
+                          visualDensity: const VisualDensity(
+                            horizontal: -4,
+                            vertical: -4,
+                          ),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          onChanged: (node.isSelectableExit ||
+                                      widget.memberCheckAllowsAnyNode) &&
+                                  widget.onMemberCheckedChanged != null
+                              ? (bool? v) =>
+                                  widget.onMemberCheckedChanged!(v ?? false)
+                              : null,
+                        ),
+                      ),
+                    ),
+                  if (showSelectedCheck)
+                    Positioned(
+                      right: -5,
+                      bottom: -5,
+                      child: Container(
+                        key: ValueKey<String>(
+                          'node-selected-check-${node.id}',
+                        ),
+                        width: 17,
+                        height: 17,
+                        decoration: BoxDecoration(
+                          color: AppColors.accentViolet,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: context.palette.surface,
+                            width: 1.5,
                           ),
                         ),
-                    ],
-                  ),
+                        child: const Icon(
+                          Icons.check,
+                          size: 11,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
                 ],
               ),
               attributeRow: chips.isEmpty
                   ? null
-                  // 属性左边缘对齐标题文字左边缘、换行仍
+                  // 属性左边缘对齐卡内容左边缘、换行仍
                   // 左对齐，不自带缩进/居中/右对齐。
                   : Wrap(
                       alignment: WrapAlignment.start,
@@ -863,6 +932,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
               favoriteAction: favoriteStar,
+              primaryAction: widget.primaryAction,
               // 移出进模板槽位，下区同行横排紧贴「更多」左边（模板
               // remove 槽位右往左排第二），不在卡外悬着。
               removeAction: widget.removeAction,
@@ -957,8 +1027,8 @@ class _NodePickerRowState extends State<NodePickerRow> {
             customBorder: const CircleBorder(),
             onTap: onFavoriteTap,
             child: SizedBox(
-              width: 28,
-              height: 44,
+              width: 32,
+              height: 32,
               child: Center(
                 child: Stack(
                   alignment: Alignment.center,
@@ -967,7 +1037,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                       favoriteScope == FavoriteScope.none
                           ? Icons.star_border
                           : Icons.star,
-                      size: 18,
+                      size: 20,
                       color: starColor,
                     ),
                     if (favoriteScope == FavoriteScope.both)
@@ -1010,6 +1080,8 @@ class SpecialNodePickerRow extends StatelessWidget {
     required this.picked,
     required this.onTap,
     this.rowKey,
+    this.primaryAction,
+    this.currentLabel,
   });
 
   final String label;
@@ -1020,6 +1092,15 @@ class SpecialNodePickerRow extends StatelessWidget {
   /// Key for the tappable row itself (tests / finders); [key]
   /// stays on the widget.
   final Key? rowKey;
+
+  /// Explicit text-only main action （设为当前 / 设为落位）
+  /// in the template primary slot; null when already
+  /// current / landing or not checked in.
+  final Widget? primaryAction;
+
+  /// Current / landing chip label, shown as an attribute
+  /// chip like node rows; null = not current.
+  final String? currentLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -1086,9 +1167,24 @@ class SpecialNodePickerRow extends StatelessWidget {
                     ],
                   ],
                 ),
+                attributeRow: currentLabel == null
+                    ? null
+                    : Wrap(
+                        alignment: WrapAlignment.start,
+                        children: <Widget>[
+                          TagChip(
+                            key: const ValueKey<String>(
+                              'special-current-label',
+                            ),
+                            label: currentLabel!,
+                            color: AppColors.accentViolet,
+                          ),
+                        ],
+                      ),
                 summary: <Widget>[
                   Text(detail, style: AppText.of(context).bodySmall()),
                 ],
+                primaryAction: primaryAction,
               ),
             ),
           ),

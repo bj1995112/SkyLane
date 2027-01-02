@@ -167,7 +167,7 @@ void main() {
     });
   });
 
-  testWidgets('全部 NodeTemplate browse: filter tags, current label, tap pins',
+  testWidgets('全部 browse: filter tags, current label, tap expands, button pins',
       (WidgetTester tester) async {
     final setup = _setup();
     tester.view.physicalSize = const Size(390, 1600);
@@ -188,17 +188,12 @@ void main() {
         findsOneWidget);
     expect(find.byType(Checkbox), findsNothing);
     expect(find.text('当前选中'), findsOneWidget);
-    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
+    expect(find.textContaining('当前是兜底池（默认出口）的出口'), findsOneWidget);
     expect(find.text('AI 当前'), findsOneWidget);
-    // Floating locate/jump capsule inside the template list.
+    // Short list fits without scrolling (probe row moved to
+    // the shell operation row): floating capsule stays hidden.
     expect(find.byKey(const ValueKey<String>('node-template-capsule')),
-        findsOneWidget);
-    await tester
-        .tap(find.byKey(const ValueKey<String>('node-template-locate')));
-    for (int i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(tester.takeException(), isNull);
+        findsNothing);
     expect(find.text('节点乙'), findsWidgets);
 
     // Filter panel: 显示范围可用 applies immediately; collapsed
@@ -224,10 +219,20 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-template-tag-scope')),
         findsNothing);
 
-    // Tapping another member pins the default pool manually.
+    // Tapping another member only expands; selectedNodeId
+    // does not move. The 「设为当前」 button pins manually.
     await tester.ensureVisible(find.text('节点甲').first);
     await tester.pump(const Duration(milliseconds: 300));
+    final String? beforeTap = setup.engine.primaryPool!.selectedNodeId;
     await tester.tap(find.text('节点甲').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(setup.engine.primaryPool!.selectedNodeId, beforeTap);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey<String>('node-template-set-current-n1')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-set-current-n1')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     final ExitPool pool = setup.engine.primaryPool!;
     expect(pool.selectorType, SelectorType.manual);
@@ -235,7 +240,7 @@ void main() {
     expect(find.textContaining('已固定默认出口'), findsOneWidget);
   });
 
-  testWidgets('全部 tap outside default pool asks before joining',
+  testWidgets('全部 设为当前 outside default pool asks before joining',
       (WidgetTester tester) async {
     final setup = _setup();
     tester.view.physicalSize = const Size(390, 1600);
@@ -248,15 +253,37 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
-    // n3 is only in the AI pool: dialog first, cancel = no change.
+    // n3 is only in the AI pool: card tap only expands,
+    // the button asks first, cancel = no change.
     await tester.tap(find.text('节点丙').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('加入默认出口池？'), findsNothing);
+    expect(setup.engine.primaryPool!.selectedNodeId, 'n2');
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('node-template-set-current-n3')),
+      200,
+      scrollable: find
+          .ancestor(
+            of: find.byKey(
+              const ValueKey<String>('node-template-set-current-n3'),
+            ),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-set-current-n3')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('加入默认出口池？'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(setup.engine.primaryPool!.selectedNodeId, 'n2');
 
-    await tester.tap(find.text('节点丙').first);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('node-template-set-current-n3')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('加入并固定'));
     await tester.pump(const Duration(milliseconds: 400));
