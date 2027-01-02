@@ -9,6 +9,7 @@ import '../../app/l10n.dart';
 import 'card_style.dart';
 
 export 'card_style.dart';
+export 'sky_card_spec.dart';
 export 'sky_card_template.dart';
 
 /// Card system: built-in templates, visual resolution and the

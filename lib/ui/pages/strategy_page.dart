@@ -2949,7 +2949,9 @@ class _StrategyPageState extends State<StrategyPage> {
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final bool narrow = constraints.maxWidth < 320;
-              return SkyCardTemplate(
+              return SkyCardSpecView(
+                spec: SkyCardSpec(
+                kind: CardKind.rule,
                 title: policy.name,
                 foldKey: ValueKey<String>('policy-fold-${policy.id}'),
                 leading: Container(
@@ -2972,27 +2974,31 @@ class _StrategyPageState extends State<StrategyPage> {
                         fontSize: AppType.title, fontWeight: FontWeight.w700),
                   ),
                 ),
-                attributeRow: badges.isEmpty
-                    ? null
-                    : Opacity(
-                        opacity: policy.enabled ? 1 : 0.45,
-                        child: AttributeBadgeRow(badges: badges),
-                      ),
+                attributes: badges.isEmpty
+                    ? const <Widget>[]
+                    : <Widget>[
+                        Opacity(
+                          opacity: policy.enabled ? 1 : 0.45,
+                          child: AttributeBadgeRow(badges: badges),
+                        ),
+                      ],
                 // Rule field归属 行为 / 匹配 / 出口：行为在
                 // 属性行，折叠摘要说匹配（计数 + 首项，不
                 // 拼全部条件值）+ 出口两行（直连/拦截/DNS
                 // 的出口就是行为本身，不再重复一行；有前置
                 // 链时只说前置）；展开后摘要隐藏，信息段
                 // 给匹配全量明细。
-                summaryWidget: expanded
-                    ? null
-                    : Opacity(
-                        opacity: policy.enabled ? 1 : 0.45,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Text(
+                // 属性行，折叠摘要说匹配 + 出口两行（直连/
+                // 拦截/DNS 的出口就是行为本身，不再重复
+                // 一行；有前置链时只说前置），整宽折行不
+                // 截断；展开后摘要隐藏，信息段接续同口径。
+                hideSummaryWhenExpanded: true,
+                summary: <SkySummarySpec>[
+                  SkySummarySpec(
+                    id: 'match',
+                    widget: Opacity(
+                      opacity: policy.enabled ? 1 : 0.45,
+                      child: Text(
                               key:
                                   ValueKey<String>('policy-match-${policy.id}'),
                               '${context.pick('匹配', 'Match')} $matchSummary',
@@ -3001,9 +3007,16 @@ class _StrategyPageState extends State<StrategyPage> {
                               style: AppText.of(context)
                                   .bodySmall(context.palette.textSecondary)
                                   .copyWith(fontSize: AppType.labelLarge),
-                            ),
-                            if (isRoute || frontLabel.isNotEmpty)
-                              Text(
+                      ),
+                    ),
+                  ),
+                  if (isRoute || frontLabel.isNotEmpty)
+                    SkySummarySpec(
+                      id: 'route',
+                      field: CardInfoField.route,
+                      widget: Opacity(
+                        opacity: policy.enabled ? 1 : 0.45,
+                        child: Text(
                                 key: ValueKey<String>(
                                     'policy-route-${policy.id}'),
                                 isRoute
@@ -3014,10 +3027,10 @@ class _StrategyPageState extends State<StrategyPage> {
                                 style: AppText.of(context)
                                     .bodySmall(context.palette.textSecondary)
                                     .copyWith(fontSize: AppType.labelLarge),
-                              ),
-                          ],
                         ),
                       ),
+                    ),
+                ],
                 palette: CardStyleEntryButton(
                   slotId: 'policy.${policy.id}',
                   slotLabel: policy.name,
@@ -3030,7 +3043,11 @@ class _StrategyPageState extends State<StrategyPage> {
                     : _expandedPolicies.remove(policy.id)),
                 // 主开关进摘要下方的开关层（展开正下方），拖拽在它
                 // 前面；底部条是主操作「编辑规则」。
-                mainSwitch: KeyedSubtree(
+                // 前面；底部条只剩 「更多」。
+                switches: <SkyControlSpec>[
+                  SkyControlSpec(
+                    role: SkyCardRole.main,
+                    widget: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
                   // Same column width as the drag handle
                   // before it in the switch layer.
@@ -3057,14 +3074,17 @@ class _StrategyPageState extends State<StrategyPage> {
                         },
                       ),
                     ),
+                    ),
                   ),
-                ),
+                  ),
                 // Drag handle before the main switch in the
                 // switch layer (catch-all lock / search-disabled
                 // handle take the same slot). Handle style and
                 // drag mode unchanged (immediate
                 // ReorderableDragStartListener, no long-press).
-                dragHandle: KeyedSubtree(
+                  SkyControlSpec(
+                    role: SkyCardRole.drag,
+                    widget: KeyedSubtree(
                   key: ValueKey<String>('policy-drag-${policy.id}'),
                   child: catchAll
                       ? SizedBox(
@@ -3106,11 +3126,16 @@ class _StrategyPageState extends State<StrategyPage> {
                                 ),
                               ),
                             ),
-                ),
+                    ),
+                  ),
+                ],
                 // 唯一操作提到底部当主操作（定版：编辑与测速/
                 // 更新/连接同级，不藏「更多」；只剩一项时去
                 // 掉「更多」）。样式同代理卡主操作胶囊。
-                primaryAction: FilledButton.icon(
+                actions: <SkyControlSpec>[
+                  SkyControlSpec(
+                    role: SkyCardRole.primary,
+                    widget: FilledButton.icon(
                   key: ValueKey<String>('policy-edit-${policy.id}'),
                   onPressed: () => _editPolicy(policy),
                   icon: const Icon(Icons.edit_outlined, size: 16),
@@ -3121,10 +3146,12 @@ class _StrategyPageState extends State<StrategyPage> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    ),
                   ),
-                ),
+                ],
                 gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
-                child: Padding(
+                expansion: Padding(
                   // Full card width below the template head:
                   // the outer right padding is sm, so sm more
                   // aligns fields with the left lg inset.
@@ -3192,6 +3219,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       ),
                     ],
                   ),
+                ),
                 ),
               );
             },
