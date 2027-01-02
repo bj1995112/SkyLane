@@ -284,4 +284,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('单卡样式真机高度：预览卡整张可见不裁切，状态标签不竖排',
+      (WidgetTester tester) async {
+    // 复刻真机底部抽屉：标题+说明占一截，编辑器 Flexible
+    // 拿剩余有限高度（旧公式把示例卡压到约 56dp 内滚裁切）。
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Text('单卡样式'),
+                const SizedBox(height: 72),
+                Flexible(
+                  child: CardStylePicker(
+                    config: CardStyleConfig.factory,
+                    initiallyExpanded: true,
+                    initialScope: CardStyleScope.rules,
+                    slotId: 'strategy.rule.ads',
+                    slotLabel: '广告拦截',
+                    title: '卡片样式 · 广告拦截',
+                    onConfigChanged: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final Finder preview = _key('card-style-preview');
+    expect(preview, findsOneWidget);
+    final Rect previewRect = tester.getRect(preview);
+    final Rect stripLabelRect = tester.getRect(find.text('滚动屏预览'));
+    expect(previewRect.bottom, lessThanOrEqualTo(stripLabelRect.top),
+        reason: '示例卡整张露在滚动屏预览上方，不被高度上限裁掉');
+    final Finder statusLabel = find.descendant(
+      of: preview,
+      matching: find.text('状态'),
+    );
+    expect(statusLabel, findsOneWidget);
+    expect(tester.getSize(statusLabel).height, lessThan(30),
+        reason: '状态标签一行横排，不竖着折成两行');
+    // 保存栏仍在屏内可见。
+    final Rect saveRect = tester.getRect(_key('card-editor-save'));
+    expect(saveRect.bottom, lessThanOrEqualTo(844));
+    expect(tester.takeException(), isNull);
+  });
 }

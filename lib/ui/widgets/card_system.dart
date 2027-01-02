@@ -1558,9 +1558,11 @@ class CardInfoView extends StatelessWidget {
       if (painter.width > labelWidth) labelWidth = painter.width;
       painter.dispose();
     }
-    // 异常长标签封顶并在列内换行，不把值挤没。
+    // 异常长标签封顶并在列内换行，不把值挤没。列宽加
+    // 2dp 测量余量：真机字体渲染比 TextPainter 实测略宽
+    // 时，「状态」这类两字标签不会被挤成竖排两行。
     final double columnWidth =
-        labelWidth.clamp(0, 96 * visual.fontScale * scaler.scale(1));
+        (labelWidth + 2).clamp(0, 96 * visual.fontScale * scaler.scale(1));
     final bool hasIcon = visible.any((CardInfoItem i) => i.icon != null);
     final double iconSlot = 15 * visual.fontScale + AppSpacing.sm;
     return Column(

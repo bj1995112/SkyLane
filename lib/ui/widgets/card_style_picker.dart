@@ -447,13 +447,16 @@ class _CardStylePickerState extends State<CardStylePicker> {
           // available height, controls take the rest and
           // scroll, save bar pinned at the bottom — always
           // visible and hittable, never under the preview.
-          // The always-on scroll-screen strip below the
-          // sample card counts against the same share, so
-          // the sample cap shrinks by the strip's height and
-          // the controls keep their room on short screens
-          // (the sample stays scrollable).
+          // The sample cap must fit the whole sample card at
+          // normal phone heights: the scroll-screen strip
+          // below it is already counted by the outer 0.58
+          // preview-section cap, so subtracting the strip
+          // here too squeezed the sample to ~56dp and it
+          // looked cropped mid-card (real-device report).
+          // Only short screens / large fonts scroll the
+          // sample inside its cap as a safety net.
           final double previewMax =
-              (constraints.maxHeight * 0.34 - 168).clamp(56, 210);
+              (constraints.maxHeight * 0.42).clamp(160, 260);
           // The preview area is height-capped and scrollable
           // as a safety net (large fonts), so it can never
           // push the save bar out of the sheet.
@@ -1437,7 +1440,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
   // ---- sticky real-card preview -----------------------------------------
 
   Widget _previewSection(BuildContext context, ResolvedCardStyle resolved,
-      {double maxPreviewHeight = 210}) {
+      {double maxPreviewHeight = 260}) {
     final CardKind preview = _preview;
     final ResolvedCardStyle style = resolved.forKind(preview);
     return Container(
