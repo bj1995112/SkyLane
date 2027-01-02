@@ -192,7 +192,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('订阅卡：展开隐藏摘要、测速在底部右往左、摘要不超四字段', (WidgetTester tester) async {
+  testWidgets('订阅卡：摘要常显、测速流式在更新前、摘要不超四字段', (WidgetTester tester) async {
     await _pumpPage(tester, withData: true);
     int summaryCount() => find
         .byWidgetPredicate((Widget w) =>
@@ -205,7 +205,7 @@ void main() {
     // 折叠摘要两字段（硬封四字段内）。
     expect(summaryCount(), 2);
     expect(summaryCount(), lessThanOrEqualTo(4));
-    // 测速已在底部条：更多最右、更新居中、测速在更新左边，
+    // 测速流式开关：默认序测速在更新前、更多最右，
     // 折叠时就在，不必展开到操作段。
     final Finder speed =
         find.byKey(const ValueKey<String>('source-speedtest-sub1'));
@@ -223,11 +223,11 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    // 展开隐藏重复摘要；节点 / 更新只在信息段说一次。
-    expect(summaryCount(), 0);
+    // 展开摘要常显；节点 / 更新只在摘要说一次。
+    expect(summaryCount(), 2);
     expect(find.text('2 节点'), findsOneWidget);
     expect(find.textContaining('更新 '), findsOneWidget);
-    // 测速仍只一份（底部条），操作段不再放测速按钮。
+    // 测速仍只一份（流式开关），操作段不再放测速按钮。
     expect(speed, findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(tester.getCenter(speed).dx, lessThan(tester.getCenter(update).dx));
@@ -365,7 +365,7 @@ void main() {
     expect(removed, isTrue);
   });
 
-  testWidgets('单一卡：测速文案写清测全部，展开隐藏摘要移信息段', (WidgetTester tester) async {
+  testWidgets('单一卡：测速文案写清测全部，展开摘要常显', (WidgetTester tester) async {
     await _pumpPage(tester, withData: true, withSingle: true);
     await tester.tap(find.text('出口 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -391,9 +391,9 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    // 展开隐藏卡头摘要，字段移进信息段，不丢失不重复。
-    expect(summaryCount('proxy-summary-single-pol1'), 0);
-    expect(summaryCount('proxy-section-single-pol1-summary'), folded);
+    // 展开摘要常显，信息段不重复摘要字段。
+    expect(summaryCount('proxy-summary-single-pol1'), folded);
+    expect(summaryCount('proxy-section-single-pol1-summary'), 0);
     expect(find.text('测速全部节点'), findsOneWidget);
   });
 

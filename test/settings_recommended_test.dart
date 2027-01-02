@@ -15,6 +15,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/ui/pages/settings_page.dart';
+import 'package:skylane/ui/widgets/card_system.dart';
 
 Finder _recommended(String group) =>
     find.byKey(ValueKey<String>('recommended-$group'));
@@ -131,6 +132,17 @@ void main() {
         HomeCards.exit, HomeCardExpandedStyle.compact);
     controller.setHomeCardExpandedStyle(
         HomeCards.network, HomeCardExpandedStyle.compact);
+    // 流式卡偏离推荐：按频率排序 + 一行一项说明，带频率
+    // 计数（恢复推荐回默认排序/排版，但计数保留）。
+    s.cardStyleConfig = CardStyleConfig(
+      global: const CardStylePatch(
+        custom: CardCustomStyle(
+          flowSort: FlowControlSort.byFrequency,
+          flowTextLayout: FlowTextLayout.lines,
+        ),
+      ),
+      flowUsageCounts: const <String, int>{'pool.speed': 9},
+    );
     final EngineController engine =
         EngineController(app: controller, store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -177,6 +189,9 @@ void main() {
         HomeCardExpandedStyle.standard);
     expect(controller.homeCardExpandedStyle(HomeCards.network),
         HomeCardExpandedStyle.standard);
+    // 流式卡回推荐：默认顺序 + 流式排满，频率计数保留。
+    expect(s.cardStyleConfig.global, CardStyleConfig.factoryGlobal);
+    expect(s.cardStyleConfig.flowUsageCounts['pool.speed'], 9);
 
     // 连接 -> 自连关 / 严格路由开 / 局域网关，凭据保留。
     await _tapRecommended(tester, '连接');

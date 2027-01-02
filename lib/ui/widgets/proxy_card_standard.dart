@@ -19,7 +19,7 @@ import 'card_system.dart';
 /// run at most three equal cells per row, overflow
 /// continuing right-to-left downwards, never into 「更多」;
 /// nothing occupies space it does not have. The primary
-/// action and the 「更多」 entry live in the bottom bar folded
+/// action and the 「更多」 entry are flow controls folded
 /// and expanded alike, so callers must not repeat them in
 /// the 操作 section.
 ///
@@ -150,6 +150,7 @@ class ProxyCardPrimaryAction {
     required this.onTap,
     this.enabled = true,
     this.busy = false,
+    this.role,
   });
 
   final String label;
@@ -160,6 +161,19 @@ class ProxyCardPrimaryAction {
   /// Work in flight （更新中 / 测速中）: the button shows a
   /// spinner instead of [icon]; pair with [enabled] false.
   final bool busy;
+
+  /// 流式卡角色；null 按标签推断（编辑/测速/更新/切换）。
+  final FlowControlRole? role;
+}
+
+FlowControlRole flowRoleForLabel(String label) {
+  if (label.contains('编辑')) return FlowControlRole.edit;
+  if (label.contains('测速')) return FlowControlRole.speed;
+  if (label.contains('更新')) return FlowControlRole.update;
+  if (label.contains('换节点') || label.contains('切换')) {
+    return FlowControlRole.switchNode;
+  }
+  return FlowControlRole.primary;
 }
 
 /// Summary fields as template summary widgets: deduped
@@ -212,21 +226,24 @@ Widget proxyPrimaryActionButton(
   BuildContext context,
   ProxyCardPrimaryAction action,
 ) {
-  return FilledButton.icon(
-    key: const ValueKey<String>('proxy-summary-primary-action'),
-    onPressed: action.enabled ? action.onTap : null,
-    icon: action.busy
-        ? const SizedBox(
-            width: 15,
-            height: 15,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        : Icon(action.icon, size: 16),
-    label: Text(context.tr(action.label)),
-    style: FilledButton.styleFrom(
-      minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  return FlowControlMark(
+    role: action.role ?? flowRoleForLabel(action.label),
+    child: FilledButton.icon(
+      key: const ValueKey<String>('proxy-summary-primary-action'),
+      onPressed: action.enabled ? action.onTap : null,
+      icon: action.busy
+          ? const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(action.icon, size: 16),
+      label: Text(context.tr(action.label)),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, SkyCardTemplate.railSlotMaxHeight),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
     ),
   );
 }
@@ -365,15 +382,13 @@ class ProxyStandardCardHeader extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 展开隐藏摘要（同 ProxyStandardCard）；调用方的
+      // 摘要常显（同 ProxyStandardCard）；调用方的
       // 信息段接过这些字段，不重复也不丢失。
-      summary: expanded
-          ? const <Widget>[]
-          : proxySummaryFieldWidgets(
-              context,
-              summaryFields,
-              keyPrefix: summaryFieldKeyPrefix,
-            ),
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
       palette: trailing,
       expanded: expanded,
       onExpansionChanged: (_) => onToggle(),
@@ -548,8 +563,9 @@ class ProxyCardSections extends StatelessWidget {
         ])
           if (section.$2 is! SizedBox) ...<Widget>[
             if (section.$1 > 0 &&
-                <Widget>[info, content].take(section.$1).any(
-                    (Widget w) => w is! SizedBox))
+                <Widget>[info, content]
+                    .take(section.$1)
+                    .any((Widget w) => w is! SizedBox))
               const SizedBox(height: ProxyCardStandard.sectionGap),
             ProxyCardSection(
                 section: section.$1, keyPrefix: keyPrefix, child: section.$2),
@@ -563,17 +579,15 @@ class ProxyCardSections extends StatelessWidget {
 /// [SkyCardTemplate]. Left: [leading] identity, full
 /// [title], at most four [summaryFields] folded; palette
 /// entry for [slotId] + fold capsule on the title row.
-/// Expanded, the summary hides and its fields move to the
-/// top of 信息 instead of being said twice (callers whose
-/// 信息 already carries them pass an empty summary when
-/// expanded, like the subscription card). Below
+/// The summary stays visible folded and expanded; 信息
+/// only adds what the summary did not say. Below
 /// the expanded 信息 / 内容 / 操作 sections (full width,
 /// never repeating the primary action or the 「更多」 entry)
 /// sits the switch layer when the card has a switch:
 /// [favoriteAction] / [dragHandle] / [statusControl]
 /// before [mainSwitch], then [switches] — at most three
 /// per row, overflow right-to-left downwards. The
-/// bottom bar ([primaryAction], [extraActions],
+/// flow controls ([primaryAction], [extraActions],
 /// [removeAction], [headerExtra] as 「更多」) follows the same
 /// three-per-row rule and overflow never enters 「更多」.
 /// Each slot only when given, never occupying space
@@ -636,7 +650,7 @@ class ProxyStandardCard extends StatelessWidget {
   /// enters the head row any more.
   final Widget? headerExtra;
 
-  /// 收藏星标；有开关层时排在主开关前面，没有
+  /// 收藏星标；有主开关时紧贴其前，没有
   /// 开关时进底部操作条。
   final Widget? favoriteAction;
 
@@ -645,12 +659,12 @@ class ProxyStandardCard extends StatelessWidget {
   /// fields and sections must not repeat it.
   final Widget? statusControl;
 
-  /// 拖拽把手，e.g. a reorder listener；有开关层
+  /// 拖拽把手，e.g. a reorder listener；有主开关
   /// 时排在主开关前面，没有开关时进底部操作条。
   final Widget? dragHandle;
 
   /// 主开关，e.g. a subscription's enable switch:
-  /// 摘要下方开关层主位（展开正下方），收藏/拖拽在它前面。
+  /// 主开关（展开正下方），收藏/拖拽紧贴其前。
   final Widget? mainSwitch;
 
   /// 其余开关，跟在主开关后面，每排最多三个、
@@ -661,7 +675,7 @@ class ProxyStandardCard extends StatelessWidget {
   /// 三个、溢出右往左往下排，不进 「更多」。
   final List<Widget> extraActions;
 
-  /// 移出 entry (bottom bar, beside the 「更多」).
+  /// 移出 entry (flow control, before 「更多」).
   final Widget? removeAction;
 
   /// Left/right gap override; null follows the resolved
@@ -685,15 +699,12 @@ class ProxyStandardCard extends StatelessWidget {
       titleWidget: _proxyTitleWidget(context, title, onToggle),
       leading: leading,
       attributeRow: attributeRow,
-      // 展开隐藏摘要：字段移进信息段顶部（见 child），
-      // 不在卡头与信息段各说一遍。
-      summary: expanded
-          ? const <Widget>[]
-          : proxySummaryFieldWidgets(
-              context,
-              summaryFields,
-              keyPrefix: summaryFieldKeyPrefix,
-            ),
+      // 摘要折叠展开常显，信息段不重复。
+      summary: proxySummaryFieldWidgets(
+        context,
+        summaryFields,
+        keyPrefix: summaryFieldKeyPrefix,
+      ),
       // No provider (isolated tests): no palette entry, and
       // the slot occupies nothing.
       palette: hasProvider
@@ -719,30 +730,9 @@ class ProxyStandardCard extends StatelessWidget {
       moreAction: headerExtra,
       gap: gap ?? style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: ProxyCardSections(
-        // Expanded 信息 takes over the folded summary fields
-        // (same widgets, info key prefix) so hiding the head
-        // summary never loses a fact; [info] keeps only what
-        // the summary did not say （当前延迟 / 详情…).
-        info: expanded && summaryFields.isNotEmpty
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Wrap(
-                    spacing: AppSpacing.md,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: proxySummaryFieldWidgets(
-                      context,
-                      summaryFields,
-                      keyPrefix: '$sectionKeyPrefix-summary',
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  info,
-                ],
-              )
-            : info,
+        // [info] keeps only what the always-visible summary
+        // did not say （当前延迟 / 详情…).
+        info: info,
         content: content,
         actions: actions,
         keyPrefix: sectionKeyPrefix,

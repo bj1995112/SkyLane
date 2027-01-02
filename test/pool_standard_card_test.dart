@@ -1,8 +1,9 @@
 /// Unified pool head: 首页 / 策略 pool cards render through
 /// PoolStandardCard (the proxy standard template) — pool name
 /// + 展开文字， attribute badges, 当前 / 成员 / 测速 summary
-/// with status stated once, bottom actions allocated
-/// right-to-left with 更多 at the bottom-right. The embedded
+/// with status stated once, flow controls in default order
+/// （编辑 before 测速， 更多 most right-bottom, no bottom
+/// bar). The embedded
 /// expansion panel repeats neither the summary (no current
 /// banner / 健康 recount) nor the bottom actions (no edit /
 /// speed / set-default capsules), the scope note is stated
@@ -54,8 +55,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-      'PoolStandardCard: standard head, summary once, bottom '
-      'actions right-to-left with 更多 bottom-right',
+      'PoolStandardCard: standard head, summary once, flow '
+      'controls edit before speed, 更多 bottom-right',
       (WidgetTester tester) async {
     late PoolCardFields fields;
     await _pump(
@@ -129,15 +130,26 @@ void main() {
     expect(find.textContaining('测速 08:00 已测'), findsOneWidget);
     expect(find.textContaining('下次'), findsNothing);
     expect(find.textContaining('当前延迟'), findsNothing);
-    // Bottom bar: 编辑 left of 测速 left of 更多, same row,
-    // 更多 at the bottom-right.
+    // 流式开关：无底部条。编辑（edit 角色）排在测速
+    // （speed）前——文字旁右列先排编辑，测速与更多整行
+    // 跟后，更多最右下；摘要常显在开关左侧/上方。
+    expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
+        findsNothing);
     final Offset edit = tester.getCenter(find.text('编辑出口池'));
     final Offset speed = tester.getCenter(find.text('测速'));
     final Offset more = tester.getCenter(find.text('更多'));
-    expect(edit.dx, lessThan(speed.dx));
+    expect(edit.dy, lessThan(speed.dy), reason: '编辑在测速前（右列先排）');
     expect(speed.dx, lessThan(more.dx));
-    expect((edit.dy - more.dy).abs(), lessThan(2));
-    expect((speed.dy - more.dy).abs(), lessThan(2));
+    expect((speed.dy - more.dy).abs(), lessThan(2), reason: '测速与更多同一整行');
+    expect(more.dy, greaterThan(edit.dy));
+    // 更多右缘与编辑右缘对齐（同一右边界），且是全卡
+    // 最右下的开关。
+    expect(tester.getTopRight(find.text('更多')).dx,
+        greaterThan(tester.getTopRight(find.text('测速')).dx));
+    expect(tester.getBottomLeft(find.text('更多')).dy,
+        greaterThan(tester.getBottomLeft(find.text('编辑出口池')).dy));
   });
 
   testWidgets('unused pool: 未被使用 stated once (badge, not timing)',

@@ -1,8 +1,11 @@
 // Card system: layered style model (global < scope < slot),
-// fields clipped to the card kind, sparse-diff writes, built-in
-// templates + blank start, named preset library, info styles,
-// animated border effects and the draft picker (sticky real
-// preview, save / cancel / undo).
+// sparse-diff writes, built-in templates + blank start, named
+// preset library (appearance only, flow fields stripped),
+// flow-card sort/text layout (info-style four档 + field
+// visibility retired: facts always show, legacy detailed
+// migrates to 一行一项， the rest to 流式排满）, animated border
+// effects and the draft picker (sticky real preview, save /
+// cancel / undo).
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -28,16 +31,16 @@ double _contrast(Color foreground, Color background) {
 
 ResolvedCardStyle _style({
   CardAppearance appearance = CardAppearance.creamGradient,
-  CardInfoStyle infoStyle = CardInfoStyle.detailed,
-  Set<CardInfoField>? fields,
+  FlowTextLayout flowTextLayout = FlowTextLayout.flow,
   CardCustomStyle custom = const CardCustomStyle(),
 }) {
   return CardStyleConfig(
     global: CardStylePatch(
-        appearance: appearance,
-        infoStyle: infoStyle,
-        fields: fields,
-        custom: custom),
+      appearance: appearance,
+      custom: custom.copyWith(
+        flowTextLayout: custom.flowTextLayout ?? flowTextLayout,
+      ),
+    ),
   ).resolve();
 }
 
@@ -72,11 +75,12 @@ Future<void> _pump(WidgetTester tester, Widget child,
 
 void main() {
   group('layered model: global < scope < slot', () {
-    test('factory default is cream gradient + detailed', () {
+    test('factory default is cream gradient + flow defaults', () {
       final ResolvedCardStyle style = CardStyleConfig.factory.resolve();
       expect(style.appearance, CardAppearance.creamGradient);
-      expect(style.infoStyle, CardInfoStyle.detailed);
-      expect(style.fields, CardInfoField.values);
+      expect(style.flowSort, FlowControlSort.defaultOrder);
+      expect(style.flowTextLayout, FlowTextLayout.flow);
+      expect(style.flowOrder, FlowControlRole.defaultOrder);
       expect(style.custom.isEmpty, isTrue);
     });
 
@@ -84,19 +88,25 @@ void main() {
       CardStyleConfig config = const CardStyleConfig(
         global: CardStylePatch(
           appearance: CardAppearance.mint,
-          infoStyle: CardInfoStyle.compact,
-          custom: CardCustomStyle(cornerRadius: 24, fontScale: 1.1),
+          custom: CardCustomStyle(
+            cornerRadius: 24,
+            fontScale: 1.1,
+            flowSort: FlowControlSort.bySize,
+            flowTextLayout: FlowTextLayout.lines,
+          ),
         ),
       );
       config = config.withPatch(
         const CardStylePatch(
           appearance: CardAppearance.sakura,
-          custom: CardCustomStyle(cornerRadius: 8),
+          custom: CardCustomStyle(
+              cornerRadius: 8, flowSort: FlowControlSort.byFrequency),
         ),
         scope: CardStyleScope.proxy,
       );
       config = config.withPatch(
-        const CardStylePatch(infoStyle: CardInfoStyle.badge),
+        const CardStylePatch(
+            custom: CardCustomStyle(flowTextLayout: FlowTextLayout.flow)),
         slotId: 'home.exit',
       );
 
@@ -107,14 +117,16 @@ void main() {
       final ResolvedCardStyle proxy =
           config.resolve(scope: CardStyleScope.proxy);
       expect(proxy.appearance, CardAppearance.sakura);
-      expect(proxy.infoStyle, CardInfoStyle.compact); // follows global
+      expect(proxy.flowTextLayout, FlowTextLayout.lines); // follows global
+      expect(proxy.flowSort, FlowControlSort.byFrequency); // scope wins
       expect(proxy.custom.cornerRadius, 8); // scope wins
       expect(proxy.custom.fontScale, 1.1); // field-wise merge
 
       final ResolvedCardStyle slot =
           config.resolve(scope: CardStyleScope.proxy, slotId: 'home.exit');
       expect(slot.appearance, CardAppearance.sakura);
-      expect(slot.infoStyle, CardInfoStyle.badge);
+      expect(slot.flowTextLayout, FlowTextLayout.flow); // slot wins
+      expect(slot.flowSort, FlowControlSort.byFrequency);
 
       // Other scopes still follow global.
       expect(config.resolve(scope: CardStyleScope.rules).appearance,
@@ -122,6 +134,17 @@ void main() {
       expect(config.hasOverride(scope: CardStyleScope.proxy), isTrue);
       expect(config.hasOverride(scope: CardStyleScope.rules), isFalse);
       expect(config.hasOverride(slotId: 'home.exit'), isTrue);
+
+      // 信息样式四档已退役：只写 infoStyle/fields 的 patch
+      // 是空 patch，不存为覆盖、不写回 JSON。
+      const CardStylePatch legacyOnly = CardStylePatch(
+        infoStyle: CardInfoStyle.badge,
+        fields: <CardInfoField>{CardInfoField.latency},
+      );
+      expect(legacyOnly.isEmpty, isTrue);
+      expect(legacyOnly.toJson(), isEmpty);
+      expect(config.withPatch(legacyOnly, slotId: 'x').hasOverride(slotId: 'x'),
+          isFalse);
     });
 
     test('reset layer restores follow-global / factory, keeps others', () {
@@ -150,37 +173,53 @@ void main() {
       expect(slotReset.hasOverride(slotId: 'a'), isFalse);
     });
 
-    test('reset custom keeps appearance and info style', () {
+    test('reset custom keeps appearance, flow back to defaults', () {
       final CardStyleConfig config = const CardStyleConfig(
         global: CardStylePatch(
           appearance: CardAppearance.mint,
-          infoStyle: CardInfoStyle.badge,
-          custom: CardCustomStyle(cornerRadius: 4),
+          custom: CardCustomStyle(
+            cornerRadius: 4,
+            flowSort: FlowControlSort.bySize,
+            flowTextLayout: FlowTextLayout.lines,
+          ),
         ),
       );
       final ResolvedCardStyle style = config.resetCustom().resolve();
       expect(style.appearance, CardAppearance.mint);
-      expect(style.infoStyle, CardInfoStyle.badge);
+      expect(style.flowSort, FlowControlSort.defaultOrder);
+      expect(style.flowTextLayout, FlowTextLayout.flow);
       expect(style.custom.isEmpty, isTrue);
     });
 
-    test('custom info style honours checked fields, empty included', () {
-      final ResolvedCardStyle checked = _style(
-        infoStyle: CardInfoStyle.custom,
-        fields: <CardInfoField>{CardInfoField.latency, CardInfoField.route},
-      );
-      // Catalog order, not tick order.
-      expect(checked.fields,
-          <CardInfoField>[CardInfoField.route, CardInfoField.latency]);
-
-      final ResolvedCardStyle empty =
-          _style(infoStyle: CardInfoStyle.custom, fields: <CardInfoField>{});
-      expect(empty.fields, isEmpty);
-
-      final ResolvedCardStyle defaults =
-          _style(infoStyle: CardInfoStyle.custom);
-      expect(defaults.fields, CardInfoField.customDefaults);
-      expect(defaults.checkedFields, CardInfoField.customDefaults.toSet());
+    test('legacy info style migrates to text layout, fields never hide', () {
+      // 旧详细 -> 一行一项；简洁/徽标/自定义 -> 流式排满。
+      for (final (CardInfoStyle, FlowTextLayout) pair
+          in <(CardInfoStyle, FlowTextLayout)>[
+        (CardInfoStyle.detailed, FlowTextLayout.lines),
+        (CardInfoStyle.compact, FlowTextLayout.flow),
+        (CardInfoStyle.badge, FlowTextLayout.flow),
+        (CardInfoStyle.custom, FlowTextLayout.flow),
+      ]) {
+        final CardStyleConfig config =
+            CardStyleConfig.fromJson(<String, dynamic>{
+          'global': <String, dynamic>{'infoStyle': pair.$1.name},
+        });
+        expect(config.resolve().flowTextLayout, pair.$2, reason: pair.$1.name);
+        // 迁移后保存不再写回旧键。
+        final Map<String, dynamic> json = config.toJson();
+        expect(json.toString(), isNot(contains('infoStyle')),
+            reason: pair.$1.name);
+        expect(json.toString(), isNot(contains('fields')),
+            reason: pair.$1.name);
+      }
+      // 新键优先于旧迁移。
+      final CardStyleConfig both = CardStyleConfig.fromJson(<String, dynamic>{
+        'global': <String, dynamic>{
+          'infoStyle': 'detailed',
+          'custom': <String, dynamic>{'flowTextLayout': 'flow'},
+        },
+      });
+      expect(both.resolve().flowTextLayout, FlowTextLayout.flow);
     });
   });
 
@@ -340,12 +379,10 @@ void main() {
   });
 
   group('JSON persistence', () {
-    test('config round-trips global, scopes and slots', () {
+    test('config round-trips global, scopes, slots and flow usage', () {
       CardStyleConfig config = const CardStyleConfig(
         global: CardStylePatch(
           appearance: CardAppearance.deepSeaNight,
-          infoStyle: CardInfoStyle.custom,
-          fields: <CardInfoField>{CardInfoField.route, CardInfoField.latency},
           custom: CardCustomStyle(
             gradientStart: Color(0xFF000000),
             gradientEnd: Color(0xFFFFFFFF),
@@ -356,16 +393,35 @@ void main() {
             borderEffectSpeed: 1.5,
             badgeShape: CardBadgeShape.outline,
             density: CardDensity.compact,
+            flowSort: FlowControlSort.custom,
+            flowTextLayout: FlowTextLayout.lines,
+            flowOrder: <FlowControlRole>[
+              FlowControlRole.speed,
+              FlowControlRole.edit,
+            ],
           ),
         ),
+        flowUsageCounts: <String, int>{'pool.speed': 3, 'node.edit': 1},
       );
       config = config.withPatch(
           const CardStylePatch(appearance: CardAppearance.mint),
           scope: CardStyleScope.subscription);
       config = config.withPatch(
-          const CardStylePatch(infoStyle: CardInfoStyle.badge),
+          const CardStylePatch(
+              custom: CardCustomStyle(flowSort: FlowControlSort.bySize)),
           slotId: 'home.exit');
       expect(CardStyleConfig.fromJson(config.toJson()), config);
+      // 退役键不写回：旧间距/高度/信息样式/字段显隐。
+      final String json = config.toJson().toString();
+      for (final String retired in <String>[
+        'railGap',
+        'adaptiveHeight',
+        'fixedHeight',
+        'infoStyle',
+        'fields',
+      ]) {
+        expect(json, isNot(contains(retired)), reason: retired);
+      }
     });
 
     test('fromJson sanitises unknown values and clamps numbers', () {
@@ -379,6 +435,10 @@ void main() {
             'backgroundOpacity': 7,
             'fontScale': 0.1,
             'borderEffect': 'laser',
+            'railGap': 999,
+            'adaptiveHeight': false,
+            'fixedHeight': 140,
+            'flowSort': 'nope',
           },
         },
         'scopes': <String, dynamic>{
@@ -390,16 +450,29 @@ void main() {
           '': <String, dynamic>{'appearance': 'mint'},
           'ok': <String, dynamic>{'appearance': 'sunset'},
         },
+        'flowUsageCounts': <String, dynamic>{
+          'pool.speed': 999999,
+          'node.edit': -5,
+          'junk': 'x',
+        },
       });
       final ResolvedCardStyle style = config.resolve();
       expect(style.appearance, CardAppearance.creamGradient);
-      expect(style.infoStyle, CardInfoStyle.detailed);
+      // 旧键未知/退役：流式回默认，间距与高度定死。
+      expect(style.flowSort, FlowControlSort.defaultOrder);
+      expect(style.flowTextLayout, FlowTextLayout.flow);
+      expect(style.railGap, CardCustomStyle.defaultRailGap);
+      expect(style.visual(SkyPalette.light).adaptiveHeight, isTrue);
       expect(style.custom.cornerRadius, 40);
       expect(style.custom.backgroundOpacity, 1);
       expect(style.custom.fontScale, 0.8);
       expect(style.custom.borderEffect, isNull);
       expect(config.scopes.keys, <CardStyleScope>[CardStyleScope.proxy]);
       expect(config.slots.keys, <String>['ok']);
+      // 频率计数封顶/钳零，垃圾值丢弃。
+      expect(config.flowUseCount(CardKind.pool, FlowControlRole.speed), 100000);
+      expect(config.flowUseCount(CardKind.node, FlowControlRole.edit), 0);
+      expect(config.flowUsageCounts.containsKey('junk'), isFalse);
     });
   });
 
@@ -435,7 +508,7 @@ void main() {
       expect(library.presets, hasLength(2));
     });
 
-    test('copyBuiltin stores a complete editable template copy', () {
+    test('copyBuiltin stores appearance copy, flow fields stripped', () {
       final CardPresetLibrary library = const CardPresetLibrary().copyBuiltin(
         CardAppearance.starrySky,
         CardTemplates.of(CardAppearance.starrySky, SkyPalette.dark),
@@ -445,18 +518,66 @@ void main() {
       final CardStylePreset preset = library.byId('star')!;
       expect(preset.name, '星空 副本');
       expect(preset.builtinOrigin, CardAppearance.starrySky);
-      expect(preset.patch.custom!.isComplete, isTrue);
+      // 我的样式只存外观：流式字段剥离（故不再 isComplete，
+      // 完整性只差流式三项），外观数值完整保留。
+      expect(preset.patch.custom!.flowSort, isNull);
+      expect(preset.patch.custom!.flowTextLayout, isNull);
+      expect(preset.patch.custom!.flowOrder, isNull);
+      expect(preset.patch.custom!.isComplete, isFalse);
       expect(preset.patch.custom!.starField, isTrue);
+      expect(preset.patch.custom!.cornerRadius, isNotNull);
+      expect(preset.patch.custom!.backgroundColor, isNotNull);
+      // 应用预设不顺带改开关顺序与说明排版。
+      final CardStyleConfig before = const CardStyleConfig(
+        global: CardStylePatch(
+          custom: CardCustomStyle(
+            flowSort: FlowControlSort.byFrequency,
+            flowTextLayout: FlowTextLayout.lines,
+          ),
+        ),
+      );
+      final CardStyleConfig applied =
+          library.apply(before, 'star', scope: CardStyleScope.rules);
+      expect(applied.resolve(scope: CardStyleScope.rules).appearance,
+          CardAppearance.starrySky);
+      expect(applied.resolve(scope: CardStyleScope.rules).flowSort,
+          FlowControlSort.byFrequency);
+      expect(applied.resolve(scope: CardStyleScope.rules).flowTextLayout,
+          FlowTextLayout.lines);
+      // 全局层应用同样不顺带重置流式字段。
+      final CardStyleConfig appliedGlobal = library.apply(before, 'star');
+      expect(appliedGlobal.resolve().appearance, CardAppearance.starrySky);
+      expect(appliedGlobal.resolve().flowSort, FlowControlSort.byFrequency);
+      expect(appliedGlobal.resolve().flowTextLayout, FlowTextLayout.lines);
     });
 
-    test('library JSON round-trips and drops junk', () {
+    test('library JSON round-trips appearance, drops junk and flow', () {
       final CardPresetLibrary library = const CardPresetLibrary()
           .save('甲', CardTemplates.of(CardAppearance.mint, SkyPalette.light),
               id: 'a', nowMs: 1)
           .copyBuiltin(CardAppearance.sunset,
               CardTemplates.of(CardAppearance.sunset, SkyPalette.light),
               id: 'b', nowMs: 2);
-      expect(CardPresetLibrary.fromJson(library.toJson()), library);
+      // 预设 JSON 不带流式/退役键；读回后外观一致且
+      // 二次往返稳定（旧 infoStyle/fields 首次保存即消失）。
+      final String json = library.toJson().toString();
+      for (final String retired in <String>[
+        'flowSort',
+        'flowTextLayout',
+        'flowOrder',
+        'infoStyle',
+        'fields',
+        'railGap',
+      ]) {
+        expect(json, isNot(contains(retired)), reason: retired);
+      }
+      final CardPresetLibrary restored =
+          CardPresetLibrary.fromJson(library.toJson());
+      expect(restored.presets.map((CardStylePreset p) => p.name),
+          <String>['甲', '落日 副本']);
+      expect(restored.presets.first.patch.appearance, CardAppearance.mint);
+      expect(restored.presets.first.patch.custom!.flowSort, isNull);
+      expect(CardPresetLibrary.fromJson(restored.toJson()), restored);
 
       final CardPresetLibrary junk =
           CardPresetLibrary.fromJson(<String, dynamic>{
@@ -546,39 +667,35 @@ void main() {
   });
 
   group('SkyCard rendering', () {
-    testWidgets('info styles filter and lay out fields',
+    testWidgets('text layout flow/lines, facts always show, no badges',
         (WidgetTester tester) async {
-      await _pump(
-          tester,
-          SkyCard(
-              style: _style(infoStyle: CardInfoStyle.compact),
-              title: '简洁',
-              items: _items));
+      // 流式排满（默认）：给什么事实显示什么，协议不被
+      // 旧简洁档藏掉，也没有徽标芯片。
+      await _pump(tester, SkyCard(style: _style(), title: '流式', items: _items));
       expect(find.textContaining('42 ms'), findsOneWidget);
-      expect(find.textContaining('VLESS'), findsNothing); // not compact
+      expect(find.textContaining('VLESS'), findsOneWidget);
+      expect(find.textContaining('1.2 GB'), findsOneWidget);
+      expect(find.byType(CardInfoBadge), findsNothing);
 
+      // 一行一项：标签与值分开成行，事实一个不少。
       await _pump(
           tester,
           SkyCard(
-              style: _style(infoStyle: CardInfoStyle.badge),
-              title: '徽标',
+              style: _style(flowTextLayout: FlowTextLayout.lines),
+              title: '一行一项',
               items: _items));
-      expect(find.text('延迟 42 ms'), findsOneWidget);
-      expect(find.text('协议 VLESS'), findsOneWidget);
-      expect(find.byType(CardInfoBadge), findsNWidgets(5));
-
-      await _pump(
-          tester,
-          SkyCard(
-            style: _style(
-                infoStyle: CardInfoStyle.custom,
-                fields: <CardInfoField>{CardInfoField.latency}),
-            title: '自定义',
-            items: _items,
-          ));
+      expect(find.text('延迟'), findsOneWidget);
       expect(find.text('42 ms'), findsOneWidget);
-      expect(find.text('代理'), findsNothing);
-      expect(find.text('1.2 GB'), findsNothing);
+      expect(find.text('协议'), findsOneWidget);
+      expect(find.text('VLESS'), findsOneWidget);
+      expect(find.text('1.2 GB'), findsOneWidget);
+      expect(find.byType(CardInfoBadge), findsNothing);
+      // 每项一行：延迟行在协议行上方，左缘对齐。
+      expect(tester.getTopLeft(find.text('延迟')).dy,
+          lessThan(tester.getTopLeft(find.text('协议')).dy));
+      expect(tester.getTopLeft(find.text('延迟')).dx,
+          closeTo(tester.getTopLeft(find.text('协议')).dx, 0.5));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('collapsible card folds from the header',
@@ -593,15 +710,15 @@ void main() {
             collapsible: true,
             onExpansionChanged: (bool v) => lastExpansion = v,
           ));
-      expect(find.text('42 ms'), findsOneWidget);
+      expect(find.textContaining('42 ms'), findsOneWidget);
       await tester.tap(find.text('可折叠'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(lastExpansion, isFalse);
-      expect(find.text('42 ms'), findsNothing);
+      expect(find.textContaining('42 ms'), findsNothing);
       await tester.tap(find.text('可折叠'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(lastExpansion, isTrue);
-      expect(find.text('42 ms'), findsOneWidget);
+      expect(find.textContaining('42 ms'), findsOneWidget);
     });
 
     testWidgets('frosted glass adds a blur layer, others do not',
@@ -618,7 +735,7 @@ void main() {
     });
   });
 
-  group('detailed info rows left-aligned', () {
+  group('lines text layout rows left-aligned', () {
     testWidgets(
         'label column fixed width, value follows left-aligned '
         'and wraps, never right-wall', (WidgetTester tester) async {
@@ -627,7 +744,7 @@ void main() {
         SizedBox(
           width: 360,
           child: CardInfoView(
-            style: _style(),
+            style: _style(flowTextLayout: FlowTextLayout.lines),
             items: const <CardInfoItem>[
               CardInfoItem(
                   field: CardInfoField.route,
@@ -718,36 +835,29 @@ void main() {
       expect(CardKind.of(), CardKind.all);
     });
 
-    test('info defaults are clipped to fields the card renders', () {
-      expect(
-          CardInfoField.defaultsFor(
-              CardInfoStyle.compact, CardKind.subscription),
-          <CardInfoField>[CardInfoField.traffic]);
-      expect(CardInfoField.defaultsFor(CardInfoStyle.compact, CardKind.node),
-          <CardInfoField>[CardInfoField.latency]);
-      expect(CardInfoField.defaultsFor(CardInfoStyle.detailed, CardKind.rule),
-          CardKind.rule.fields);
-      // Subscription scope + compact keeps the traffic bar.
+    test('field visibility retired: kind catalog only, facts always show', () {
+      // 每种卡的真实字段目录还在（预览/迁移用），但不再
+      // 有信息样式档位按它过滤显隐。
+      expect(CardKind.node.fields, contains(CardInfoField.protocol));
+      expect(CardKind.subscription.fields, contains(CardInfoField.traffic));
+      for (final CardKind kind in <CardKind>[
+        CardKind.home,
+        CardKind.strategy,
+        CardKind.insights,
+        CardKind.tools,
+      ]) {
+        expect(kind.fields, isEmpty, reason: kind.name);
+      }
+      // 只写旧信息样式的分类 patch 是空覆盖，解析回流式默认。
       const CardStyleConfig config = CardStyleConfig(
         scopes: <CardStyleScope, CardStylePatch>{
           CardStyleScope.subscription:
               CardStylePatch(infoStyle: CardInfoStyle.compact),
         },
       );
-      expect(config.resolve(scope: CardStyleScope.subscription).fields,
-          <CardInfoField>[CardInfoField.traffic]);
-      // Custom checked set is clipped per kind, raw set kept.
-      final ResolvedCardStyle node = const CardStyleConfig(
-        global: CardStylePatch(
-          infoStyle: CardInfoStyle.custom,
-          fields: <CardInfoField>{
-            CardInfoField.latency,
-            CardInfoField.traffic,
-          },
-        ),
-      ).resolve(scope: CardStyleScope.proxy, slotId: 'node.n1');
-      expect(node.fields, <CardInfoField>[CardInfoField.latency]);
-      expect(node.checkedFields, contains(CardInfoField.traffic));
+      expect(config.hasOverride(scope: CardStyleScope.subscription), isFalse);
+      expect(config.resolve(scope: CardStyleScope.subscription).flowTextLayout,
+          FlowTextLayout.flow);
       // Dead fields are gone from the catalog entirely.
       expect(CardInfoField.values.map((CardInfoField f) => f.name),
           isNot(contains('speed')));
@@ -756,29 +866,45 @@ void main() {
     test('diffAgainst keeps only what differs from below', () {
       const CardStylePatch inherited = CardStylePatch(
         appearance: CardAppearance.mint,
-        infoStyle: CardInfoStyle.compact,
-        custom: CardCustomStyle(cornerRadius: 24, fontScale: 1.1),
+        custom: CardCustomStyle(
+          cornerRadius: 24,
+          fontScale: 1.1,
+          flowSort: FlowControlSort.bySize,
+          flowTextLayout: FlowTextLayout.lines,
+        ),
       );
       const CardStylePatch patch = CardStylePatch(
         appearance: CardAppearance.mint, // same as below: dropped
-        infoStyle: CardInfoStyle.badge,
-        custom: CardCustomStyle(cornerRadius: 24, shadowStrength: 0),
+        infoStyle: CardInfoStyle.badge, // retired: never written
+        fields: <CardInfoField>{CardInfoField.latency}, // retired
+        custom: CardCustomStyle(
+          cornerRadius: 24, // same: dropped
+          shadowStrength: 0,
+          flowSort: FlowControlSort.bySize, // same: dropped
+          flowTextLayout: FlowTextLayout.flow, // differs: kept
+          railGap: 28, // retired: dropped
+          adaptiveHeight: false, // retired: dropped
+        ),
       );
       final CardStylePatch sparse = patch.diffAgainst(inherited);
       expect(sparse.appearance, isNull);
-      expect(sparse.infoStyle, CardInfoStyle.badge);
-      expect(sparse.custom!.toJson().keys, <String>['shadowStrength']);
+      expect(sparse.infoStyle, isNull);
+      expect(sparse.fields, isNull);
+      expect(sparse.custom!.toJson().keys,
+          containsAll(<String>['shadowStrength', 'flowTextLayout']));
+      expect(sparse.custom!.toJson().keys, hasLength(2));
 
       const CardStyleConfig config = CardStyleConfig(
         global: CardStylePatch(appearance: CardAppearance.mint),
         scopes: <CardStyleScope, CardStylePatch>{
-          CardStyleScope.proxy: CardStylePatch(infoStyle: CardInfoStyle.badge),
+          CardStyleScope.proxy: CardStylePatch(
+              custom: CardCustomStyle(flowSort: FlowControlSort.byFrequency)),
         },
       );
       final CardStylePatch belowSlot = config.inheritedPatchFor(
           scope: CardStyleScope.proxy, slotId: 'pool.p1');
       expect(belowSlot.appearance, CardAppearance.mint);
-      expect(belowSlot.infoStyle, CardInfoStyle.badge);
+      expect(belowSlot.custom!.flowSort, FlowControlSort.byFrequency);
       expect(
           config.inheritedPatchFor().appearance, CardAppearance.creamGradient);
     });
@@ -1073,7 +1199,7 @@ void main() {
       expect(config.resolve().visual(SkyPalette.light).gradient, isNull);
     });
 
-    testWidgets('field checkboxes follow the card kind',
+    testWidgets('no field checkboxes; slot layer gets flow hint, facts show',
         (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
       await _pump(
@@ -1092,28 +1218,33 @@ void main() {
           },
         ),
       );
-      // Node preview, node fields only.
+      // Node preview still shows the node's real facts.
       expect(find.textContaining('东京 01 · 示例'), findsOneWidget);
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-info-custom')));
-      for (final String field in <String>['region', 'protocol', 'latency']) {
-        expect(
-            find.byKey(ValueKey<String>('card-field-$field')), findsOneWidget);
+      expect(find.textContaining('42 ms'), findsWidgets);
+      // 信息样式四档与字段勾选已退役：入口与勾选框都不在。
+      expect(
+          find.byKey(const ValueKey<String>('card-info-custom')), findsNothing);
+      for (final String field in <String>[
+        'region',
+        'protocol',
+        'latency',
+        'traffic',
+        'route',
+        'status',
+      ]) {
+        expect(find.byKey(ValueKey<String>('card-field-$field')), findsNothing,
+            reason: field);
       }
-      for (final String field in <String>['traffic', 'route', 'status']) {
-        expect(find.byKey(ValueKey<String>('card-field-$field')), findsNothing);
-      }
-      expect(find.text('42 ms'), findsOneWidget);
-      await tapVisible(
-          tester, find.byKey(const ValueKey<String>('card-field-latency')));
-      expect(find.text('42 ms'), findsNothing); // preview follows draft
-      expect(config.resolve(slotId: 'node.n1').checkedFields,
-          contains(CardInfoField.latency)); // not saved yet
-      await save(tester);
-      expect(config.resolve(slotId: 'node.n1').checkedFields,
-          isNot(contains(CardInfoField.latency)));
-      expect(config.slots['node.n1']!.toJson().keys,
-          containsAll(<String>['infoStyle', 'fields']));
+      // 单卡不单独排流式开关：只有说明，没有排序 chips。
+      expect(find.textContaining('单卡不单独排'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('card-flow-sort-bySize')),
+          findsNothing);
+      expect(find.byKey(const ValueKey<String>('card-flow-text-lines')),
+          findsNothing);
+      // 流式预览仍在吸顶区。
+      expect(find.byKey(const ValueKey<String>('card-flow-preview')),
+          findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('preset library is draft until save',
@@ -1143,7 +1274,11 @@ void main() {
       await save(tester);
       expect(library.presets, hasLength(1));
       expect(library.presets.single.name, '奶油渐变 副本');
-      expect(library.presets.single.patch.custom!.isComplete, isTrue);
+      // 预设只存外观：流式字段剥离，外观数值完整。
+      expect(library.presets.single.patch.custom!.flowSort, isNull);
+      expect(library.presets.single.patch.custom!.flowTextLayout, isNull);
+      expect(library.presets.single.patch.custom!.flowOrder, isNull);
+      expect(library.presets.single.patch.custom!.cornerRadius, isNotNull);
 
       await tapVisible(
           tester, find.byKey(const ValueKey<String>('card-save-preset')));

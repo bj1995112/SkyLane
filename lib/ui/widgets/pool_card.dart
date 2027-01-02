@@ -41,10 +41,13 @@ String poolModeBadgeLabel(BuildContext context, core.SelectorType type) =>
 /// One attribute badge on a card's fixed attribute row.
 /// Order: 兜底 → 处置 → 属性 → 模式. Always directly under
 /// the card name, folded or expanded.
+enum AttributeKind { role, disposition, ownership, mode, other }
+
 class CardBadge {
-  const CardBadge(this.label, this.color);
+  const CardBadge(this.label, this.color, {this.kind = AttributeKind.other});
   final String label;
   final Color color;
+  final AttributeKind kind;
 }
 
 /// Fixed attribute row under a card name; wraps on narrow
@@ -55,12 +58,20 @@ class AttributeBadgeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (badges.isEmpty) return const SizedBox.shrink();
+    // 属性顺序定版：角色 → 处置 → 归属 → 模式 → 其他，
+    // 同类保持调用方顺序。
+    final List<(int, CardBadge)> indexed = <(int, CardBadge)>[
+      for (int i = 0; i < badges.length; i++) (i, badges[i]),
+    ]..sort(((int, CardBadge) a, (int, CardBadge) b) {
+        final int c = a.$2.kind.index.compareTo(b.$2.kind.index);
+        return c != 0 ? c : a.$1.compareTo(b.$1);
+      });
     return Wrap(
       spacing: AppSpacing.s6,
       runSpacing: AppSpacing.xs,
       children: <Widget>[
-        for (final CardBadge badge in badges)
-          TagChip(label: badge.label, color: badge.color),
+        for (final (int, CardBadge) e in indexed)
+          TagChip(label: e.$2.label, color: e.$2.color),
       ],
     );
   }
@@ -490,17 +501,20 @@ class PoolCardFields {
       extraBadge: poolScopeLabel(context, pool),
       badges: <CardBadge>[
         if (fallback)
-          CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
+          CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning,
+              kind: AttributeKind.role),
         if (unused)
           CardBadge(context.pick('未被使用', 'Unused'), context.palette.warning),
         if (pool.isDedicatedPool)
-          CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet)
+          CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet,
+              kind: AttributeKind.ownership)
         else
           CardBadge(
             context.pick('共用 · $sharedCount条', 'Shared · $sharedCount'),
             AppColors.neutral,
+            kind: AttributeKind.ownership,
           ),
-        CardBadge(modeLabel, modeColor),
+        CardBadge(modeLabel, modeColor, kind: AttributeKind.mode),
       ],
       currentLabel: chainLabel ? currentName : '本池当前 $currentName',
       // 成员 field says members only. Origin / basis /
@@ -552,12 +566,14 @@ class PoolCardFields {
       modeColor: AppColors.neutral,
       extraBadge: '单一',
       badges: <CardBadge>[
-        const CardBadge('单一', AppColors.catAmber),
-        const CardBadge('手动', AppColors.neutral),
+        const CardBadge('单一', AppColors.catAmber,
+            kind: AttributeKind.ownership),
+        const CardBadge('手动', AppColors.neutral, kind: AttributeKind.mode),
         // 规则已关闭 is an attribute: badge row, stated
         // once — not packed into the 当前 summary field.
         if (!policyEnabled)
-          CardBadge(context.pick('规则已关闭', 'Rule off'), context.palette.warning),
+          CardBadge(context.pick('规则已关闭', 'Rule off'), context.palette.warning,
+              kind: AttributeKind.disposition),
       ],
       currentLabel: '规则「$policyName」固定',
       // Summary 成员 says the count only (1节点; 单一 is
@@ -656,14 +672,14 @@ List<ProxySummaryField> poolSummaryFields(
   ];
 }
 
-/// One bottom-bar action beside the primary action （编辑 /
+/// One flow-card action beside the primary action （编辑 /
 /// 设为默认出口 / 换节点…): same height as the primary
 /// button, outlined so the primary stays the one filled
 /// action. The template allocates these right-to-left from
 /// the bottom-right corner （更多最右下，其次移出、主操作，
 /// 再附加操作）, folded and expanded alike — never a second
 /// left-aligned capsule row inside the expanded content.
-class PoolBottomAction extends StatelessWidget {
+class PoolBottomAction extends StatelessWidget implements FlowRoleWidget {
   const PoolBottomAction({
     super.key,
     required this.icon,
@@ -674,6 +690,9 @@ class PoolBottomAction extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
+
+  @override
+  FlowControlRole get flowRole => flowRoleForLabel(label);
 
   @override
   Widget build(BuildContext context) {
@@ -738,7 +757,7 @@ class PoolStandardCard extends StatelessWidget {
   final Widget content;
 
   /// 操作 section: real extra operations only; the primary
-  /// action and 「更多」 live in the bottom bar and are not
+  /// action and 「更多」 are flow controls and are not
   /// repeated here.
   final Widget actions;
   final ProxyCardPrimaryAction? primaryAction;
@@ -934,11 +953,9 @@ class PoolCardHeader extends StatelessWidget {
     // 类型/模式 badges, 当前 line, then 成员 · 测速 ·
     // 当前延迟 on one full-width line — no right-hand
     // latency column squeezing the name/summary.
-    final bool showLatency =
-        (style == null || style!.fields.contains(CardInfoField.latency)) &&
-            latencyText.trim().isNotEmpty &&
-            latencyText.trim() != '无' &&
-            latencyText.trim() != '—';
+    final bool showLatency = latencyText.trim().isNotEmpty &&
+        latencyText.trim() != '无' &&
+        latencyText.trim() != '—';
     final String metaTimingLine = <String>[
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
@@ -948,7 +965,7 @@ class PoolCardHeader extends StatelessWidget {
         ? badges
         : <CardBadge>[
             if (extraBadge != null) CardBadge(extraBadge!, AppColors.neutral),
-            CardBadge(modeLabel, modeColor),
+            CardBadge(modeLabel, modeColor, kind: AttributeKind.mode),
           ];
     final TextStyle nameStyle = AppText.of(context).sectionTitle().copyWith(
           fontSize: compact ? AppType.bodyCompact : AppType.subtitle,
@@ -986,8 +1003,7 @@ class PoolCardHeader extends StatelessWidget {
                     const SizedBox(height: AppSpacing.xs),
                   ],
                   AttributeBadgeRow(badges: shownBadges),
-                  if (style == null ||
-                      style!.fields.contains(CardInfoField.route)) ...<Widget>[
+                  ...<Widget>[
                     const SizedBox(height: AppSpacing.xs),
                     Text(
                       _currentLabelForDisplay(currentLabel, regionCode),

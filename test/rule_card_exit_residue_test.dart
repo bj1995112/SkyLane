@@ -365,8 +365,8 @@ void main() {
   });
 
   testWidgets(
-      'drag before main switch in the switch layer, 编辑规则 '
-      'alone in the bottom bar; immediate drag (no long-press)',
+      'drag before main switch in head row, 编辑规则 '
+      'flow control; immediate drag (no long-press)',
       (tester) async {
     await _pump(
       tester,
@@ -384,14 +384,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // Switch layer: drag immediately before the main
-    // switch; 编辑规则 alone in the bottom bar below,
-    // right edge aligned with the switch column.
+    // Head row: drag immediately before the main switch;
+    // 编辑规则 flow control below, right edge aligned.
     final Finder moreFinder =
         find.byKey(const ValueKey<String>('policy-edit-rule-a'));
     expect(moreFinder, findsOneWidget);
     expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
-        findsWidgets);
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('sky-card-action-bar')),
+        findsNothing);
     final Offset switchC = tester.getCenter(switchFinder);
     final Offset dragC = tester.getCenter(dragFinder);
     final Offset moreC = tester.getCenter(moreFinder);

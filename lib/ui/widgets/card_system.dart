@@ -237,9 +237,9 @@ abstract final class CardTemplates {
       borderEffect: CardBorderEffect.none,
       borderEffectSpeed: 1,
       borderEffectIntensity: 0.7,
-      adaptiveHeight: true,
-      fixedHeight: 168,
-      railGap: CardCustomStyle.defaultRailGap,
+      flowSort: FlowControlSort.defaultOrder,
+      flowTextLayout: FlowTextLayout.flow,
+      flowOrder: FlowControlRole.defaultOrder,
     );
   }
 
@@ -1220,10 +1220,10 @@ class CardVisualSpec {
       borderEffectSpeed: c.borderEffectSpeed ?? 1,
       borderEffectIntensity: c.borderEffectIntensity ?? 0.7,
       isDark: isDark,
-      adaptiveHeight: c.adaptiveHeight ?? true,
-      fixedHeight: c.fixedHeight ?? 168,
-      railGap: (c.railGap ?? CardCustomStyle.defaultRailGap)
-          .clamp(CardCustomStyle.minRailGap, CardCustomStyle.maxRailGap),
+      // 流式卡退役：高度随内容、间距定死一个汉字。
+      adaptiveHeight: true,
+      fixedHeight: 168,
+      railGap: CardCustomStyle.defaultRailGap,
     );
   }
 }
@@ -1427,27 +1427,18 @@ class CardInfoView extends StatelessWidget {
   /// when omitted ([SkyCard] passes its own to avoid re-resolving).
   final CardVisualSpec? spec;
 
-  List<CardInfoItem> get _visible {
-    final Set<CardInfoField> allowed = style.fields.toSet();
-    final List<CardInfoItem> result = <CardInfoItem>[
-      for (final CardInfoItem item in items)
-        if (allowed.contains(item.field)) item,
-    ];
-    result.sort((CardInfoItem a, CardInfoItem b) =>
-        a.field.index.compareTo(b.field.index));
-    return result;
-  }
+  // 字段显隐已退役：调用方给什么事实就显示什么，
+  // 摘要四事实由模板与调用方口径守。
+  List<CardInfoItem> get _visible => items;
 
   @override
   Widget build(BuildContext context) {
     final List<CardInfoItem> visible = _visible;
     if (visible.isEmpty) return const SizedBox.shrink();
     final CardVisualSpec visual = spec ?? style.visual(context.palette);
-    return switch (style.infoStyle) {
-      CardInfoStyle.compact => _compact(context, visual, visible),
-      CardInfoStyle.detailed => _rows(context, visual, visible),
-      CardInfoStyle.badge => _badges(context, visual, visible),
-      CardInfoStyle.custom => _tiles(context, visual, visible),
+    return switch (style.flowTextLayout) {
+      FlowTextLayout.flow => _compact(context, visual, visible),
+      FlowTextLayout.lines => _rows(context, visual, visible),
     };
   }
 
@@ -1582,54 +1573,6 @@ class CardInfoView extends StatelessWidget {
           ),
         ],
       ],
-    );
-  }
-
-  Widget _badges(
-      BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
-    return Wrap(
-      spacing: AppSpacing.sm * visual.density.factor,
-      runSpacing: AppSpacing.sm * visual.density.factor,
-      children: <Widget>[
-        for (final CardInfoItem item in visible)
-          CardInfoBadge(
-            label: _label(context, item),
-            value: item.value,
-            icon: item.icon,
-            tone: item.tone,
-            isLatency: item.field == CardInfoField.latency,
-            spec: visual,
-          ),
-      ],
-    );
-  }
-
-  Widget _tiles(
-      BuildContext context, CardVisualSpec visual, List<CardInfoItem> visible) {
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double gap = AppSpacing.sm * visual.density.factor;
-        final int columns = constraints.maxWidth >= 300 ? 2 : 1;
-        final double tileWidth =
-            (constraints.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: <Widget>[
-            for (final CardInfoItem item in visible)
-              SizedBox(
-                width: tileWidth,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(_label(context, item), style: _labelStyle(visual)),
-                    Text(item.value, style: _valueStyle(context, visual, item)),
-                  ],
-                ),
-              ),
-          ],
-        );
-      },
     );
   }
 }
@@ -2085,6 +2028,18 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       ),
     );
 
+    content = FlowCardScope(
+      style: widget.style,
+      usageCounts: context.hasCardStyleProvider
+          ? context.cardStyleConfig.flowUsageCounts
+          : const <String, int>{},
+      onControlUsed: context.hasCardStyleProvider
+          ? (FlowControlRole role) => context.setCardStyleConfig(
+              context.cardStyleConfig.recordFlowUse(widget.style.kind, role))
+          : null,
+      child: content,
+    );
+
     final double effectWidth = spec.borderEffect == CardBorderEffect.none
         ? 0
         : math.max(spec.borderWidth, 1.5);
@@ -2183,15 +2138,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         child: card,
       );
     }
-    if (!spec.adaptiveHeight && !widget.ignoreFixedHeight) {
-      // Fixed-height layout: one height for every card in the
-      // list; content taller than the card scrolls inside it
-      // instead of being clipped away.
-      card = SizedBox(
-        height: spec.fixedHeight,
-        child: SingleChildScrollView(child: card),
-      );
-    }
+    // 流式卡高度随内容增减，固定高度已退役。
     if (widget.margin != null) {
       card = Padding(padding: widget.margin!, child: card);
     }

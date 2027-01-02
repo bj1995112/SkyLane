@@ -3907,10 +3907,12 @@ class _DashboardPageState extends State<DashboardPage>
         : <CardBadge>[
             if (isDefault)
               CardBadge(
-                  context.pick('默认出口', 'Default exit'), context.palette.warning)
+                  context.pick('默认出口', 'Default exit'), context.palette.warning,
+                  kind: AttributeKind.role)
             else if (engine.profile.finalDirect)
               CardBadge(context.pick('默认直连', 'Default direct'),
-                  context.palette.success),
+                  context.palette.success,
+                  kind: AttributeKind.role),
             for (final CardBadge badge in fields.badges)
               if (badge.label != context.pick('兜底', 'Fallback')) badge,
           ];
@@ -4002,11 +4004,15 @@ class _DashboardPageState extends State<DashboardPage>
             widget.controller.setHomeExitCollapsed(!expanded),
         dragHandle: dragHandle,
         primaryAction: dragHandle == null
-            ? FilledButton.tonal(
-                key: const ValueKey<String>('home-exit-speed-capsule'),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                child: Text(context.tr(_probing ? '测速中…' : '测速')),
+            ? FlowControlMark(
+                role: FlowControlRole.speed,
+                child: FilledButton.tonal(
+                  key: const ValueKey<String>('home-exit-speed-capsule'),
+                  onPressed: widget.exits.isEmpty
+                      ? null
+                      : () => _showSpeedTest(context),
+                  child: Text(context.tr(_probing ? '测速中…' : '测速')),
+                ),
               )
             : null,
         extraActions: <Widget>[
@@ -4029,7 +4035,7 @@ class _DashboardPageState extends State<DashboardPage>
                   showLatency: true,
                 ),
                 content: _exitModeNote(context, pool),
-                // 测速主操作在底部条，这里只留口径说明。
+                // 测速按流式卡顺序排，这里只留口径说明。
                 actions: Text(
                   context.pick('测速测全部节点，不只本池',
                       'Speed test covers all nodes, not just this pool'),
@@ -4375,11 +4381,16 @@ class _DashboardPageState extends State<DashboardPage>
             widget.controller.setHomeOtherRoutesCollapsed(!expanded),
         dragHandle: dragHandle,
         primaryAction: dragHandle == null
-            ? FilledButton.tonal(
-                key: const ValueKey<String>('home-other-routes-speed-refresh'),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                child: Text(context.pick('测速刷新', 'Speed refresh')),
+            ? FlowControlMark(
+                role: FlowControlRole.speed,
+                child: FilledButton.tonal(
+                  key:
+                      const ValueKey<String>('home-other-routes-speed-refresh'),
+                  onPressed: widget.exits.isEmpty
+                      ? null
+                      : () => _showSpeedTest(context),
+                  child: Text(context.pick('测速刷新', 'Speed refresh')),
+                ),
               )
             : null,
         removeAction: removeAction,
@@ -4807,7 +4818,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// One other pool as the standard pool card （代理 → 出口
   /// 同一模板）: pool name + 调色板 + 展开文字， attribute
   /// badges, 当前 / 成员 / 测速 summary, expanded 信息 / 内容
-  /// / 操作， bottom bar 测速 (primary) with 编辑 / 设为默认
+  /// / 操作， flow-card 测速 (primary) with 编辑 / 设为默认
   /// 出口 allocated right-to-left. The 内容 panel is embedded,
   /// so it repeats neither the summary nor the bottom actions.
   Widget _routeRow(BuildContext context, ExitPool pool) {

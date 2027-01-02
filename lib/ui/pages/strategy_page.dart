@@ -2337,7 +2337,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
       expanded: !_sceneCollapsed,
       onExpansionChanged: (bool e) => _setSceneCollapsed(!e),
-      primaryAction: switchCapsule,
+      primaryAction: FlowControlMark(
+          role: FlowControlRole.switchNode, child: switchCapsule),
       moreAction: sceneMenu,
       gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
       child: expandedBody,
@@ -2874,20 +2875,25 @@ class _StrategyPageState extends State<StrategyPage> {
     // (pool mode lives on the pool card / expanded fields).
     final List<CardBadge> badges = <CardBadge>[
       if (catchAll || isDefaultExit)
-        CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
-      CardBadge(_behaviourLabelOf(policy), behaviourColor),
+        CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning,
+            kind: AttributeKind.role),
+      CardBadge(_behaviourLabelOf(policy), behaviourColor,
+          kind: AttributeKind.disposition),
       if (policy.action.type == FlowActionType.route) ...<CardBadge>[
         if (effectivePin)
-          CardBadge(context.pick('单一', 'Single'), AppColors.catAmber)
+          CardBadge(context.pick('单一', 'Single'), AppColors.catAmber,
+              kind: AttributeKind.ownership)
         else if (exitPool != null)
           exitPool.isDedicatedPool
               ? CardBadge(
-                  context.pick('专属', 'Dedicated'), AppColors.accentViolet)
+                  context.pick('专属', 'Dedicated'), AppColors.accentViolet,
+                  kind: AttributeKind.ownership)
               : CardBadge(
                   context.pick(
                       '共用 · ${_profile.policiesUsingPool(exitPool.id).length}条',
                       'Shared · ${_profile.policiesUsingPool(exitPool.id).length}'),
-                  AppColors.neutral),
+                  AppColors.neutral,
+                  kind: AttributeKind.ownership),
       ],
     ];
     final ResolvedCardStyle? style =
@@ -3028,8 +3034,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 onExpansionChanged: (bool e) => setState(() => e
                     ? _expandedPolicies.add(policy.id)
                     : _expandedPolicies.remove(policy.id)),
-                // 主开关进摘要下方的开关层（展开正下方），拖拽在它
-                // 前面；底部条是主操作「编辑规则」。
+                // 主开关在展开正下方，拖拽紧贴其前；「编辑规则」
+                // 按流式卡顺序排。
                 mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
                   // Same column width as the drag handle
@@ -3110,17 +3116,20 @@ class _StrategyPageState extends State<StrategyPage> {
                 // 唯一操作提到底部当主操作（定版：编辑与测速/
                 // 更新/连接同级，不藏「更多」；只剩一项时去
                 // 掉「更多」）。样式同代理卡主操作胶囊。
-                primaryAction: FilledButton.icon(
-                  key: ValueKey<String>('policy-edit-${policy.id}'),
-                  onPressed: () => _editPolicy(policy),
-                  icon: const Icon(Icons.edit_outlined, size: 16),
-                  label: Text(context.pick('编辑规则', 'Edit rule')),
-                  style: FilledButton.styleFrom(
-                    minimumSize:
-                        const Size(0, SkyCardTemplate.railSlotMaxHeight),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                primaryAction: FlowControlMark(
+                  role: FlowControlRole.edit,
+                  child: FilledButton.icon(
+                    key: ValueKey<String>('policy-edit-${policy.id}'),
+                    onPressed: () => _editPolicy(policy),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: Text(context.pick('编辑规则', 'Edit rule')),
+                    style: FilledButton.styleFrom(
+                      minimumSize:
+                          const Size(0, SkyCardTemplate.railSlotMaxHeight),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s10),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                   ),
                 ),
                 gap: style?.railGap ?? CardCustomStyle.defaultRailGap,
@@ -3161,7 +3170,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                     ),
                                 ],
                               )
-                            // 信息样式：匹配/出口是走向字段，
+                            // 说明字段：匹配/出口是走向字段，
                             // 当前是节点字段；简洁/徽标只留走向，
                             // 详细全显，自定义按勾选。状态只由
                             // 功能区开关说一次，不进字段区。
@@ -5074,7 +5083,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// One exit pool as the standard pool card （首页 / 代理 →
   /// 出口同一模板、同一槽位）: pool name + 调色板 + 展开文字，
   /// attribute badges, 当前 / 成员 / 测速 summary, expanded
-  /// 信息 / 内容 / 操作， bottom bar 测速 (primary) with 编辑 /
+  /// 信息 / 内容 / 操作， flow-card 测速 (primary) with 编辑 /
   /// 设为默认出口 allocated right-to-left. The 内容 panel is
   /// embedded, so it repeats neither the summary (no current
   /// banner), the scope note (stated once in the panel) nor

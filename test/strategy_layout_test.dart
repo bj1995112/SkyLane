@@ -169,8 +169,8 @@ void main() {
         .height;
     expect(rulesHeaderHeight, greaterThanOrEqualTo(36));
     // Scene collapsed summary: name + sub-line under the
-    // title; the 切换场景 capsule sits in the bottom action
-    // bar (F template), below the summary.
+    // title; the 切换场景 capsule is a flow control below
+    // the title row.
     final Finder sceneSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     expect(sceneSwitch, findsOneWidget);
@@ -191,11 +191,9 @@ void main() {
     for (final String label in <String>['代理', '直连', '拦截', '兜底去向']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    // Standard template (F): 切换场景 stays in the bottom
-    // action bar when expanded (one button, same key), below
-    // the full-width expanded content that holds the QUIC
-    // status row; the scene menu shares the bar's other
-    // equal-width cell.
+    // Flow card: expanded controls do not sink below the
+    // expanded content; 切换场景与更多在展开内容上方
+    // 流式排，更多最右。
     final Finder expandedSwitch =
         find.byKey(const ValueKey<String>('strategy-scene-switch'));
     final Finder quicStatus =
@@ -206,9 +204,9 @@ void main() {
     expect(quicStatus, findsOneWidget);
     expect(sceneMenu, findsOneWidget);
     expect(tester.getCenter(expandedSwitch).dy,
-        greaterThan(tester.getCenter(quicStatus).dy));
+        lessThan(tester.getCenter(quicStatus).dy));
     expect(tester.getCenter(sceneMenu).dy,
-        closeTo(tester.getCenter(expandedSwitch).dy, 0.5));
+        greaterThanOrEqualTo(tester.getCenter(expandedSwitch).dy));
     expect(tester.getCenter(sceneMenu).dx,
         greaterThan(tester.getCenter(expandedSwitch).dx));
     await tester.ensureVisible(expandedSwitch);

@@ -2191,7 +2191,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Icons.palette_outlined,
               '单卡样式',
               'cardStyle',
-              subtitle: '只改这一张节点卡的外观与信息样式，恢复默认跟随全局',
+              subtitle: '只改这一张节点卡的外观，恢复默认跟随全局',
             ),
             _menuTile(
               sheetContext,
@@ -3251,13 +3251,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// left status dot + full name, 属性行 （含策略 / 格式） and
   /// a folded summary of at most four fields （节点 / 更新）;
   /// palette+展开 on the title row, 拖拽 → 启用主开关 in the
-  /// switch layer, and the bottom bar right-to-left: 「更多」
+  /// flow controls: 「更多」
   /// rightmost, then 更新主操作， then 测速 as the extra action
   /// (手动添加's primary is 测速 itself, so no extra copy).
   /// Expanding hides the summary — its 节点 / 更新 fields move
   /// into 信息 instead of being said twice — and 信息 / 内容 /
   /// 操作 run full width below; 操作 only points at the bottom
-  /// bar / 「更多」, never repeating a bottom-bar action. The
+  /// flow controls / 「更多」, never repeating an action. The
   /// 「更多」 menu keeps every management entry.
   Widget _sourceCard(
     BuildContext context,
@@ -3270,20 +3270,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _scopeBySourceId[source.id] ?? ImportScope.nodesOnly;
     final String slotId =
         ProxyCardStandard.slotId(ProxyCardKind.subscription, source.id);
-    final ResolvedCardStyle? style =
-        _cardStyle(CardStyleScope.subscription, slotId);
-    bool shows(CardInfoField field) =>
-        style == null || style.fields.contains(field);
+    // 字段显隐已退役：定版事实常显。
+    bool shows(CardInfoField field) => true;
     final bool expanded = _cardExpanded(ProxyCardKind.subscription, source.id);
-    final bool badgeOrCustom = style != null &&
-        (style.infoStyle == CardInfoStyle.badge ||
-            style.infoStyle == CardInfoStyle.custom);
     // 属性行（标题下）：含策略（常显，含/不含都标）/
-    // 代理拉取（有才标）/ 格式芯片——属性不进信息样式
-    // 字段门控。摘要节点数 / 更新时间按样式字段门控
-    // （节点 / 更新时间勾选，简洁/徽标默认不勾则不显，
-    // 与展开信息的主机/流量同一逻辑边界，不留死设置）。
-    // 默认详细四项齐全：节点数 / 格式 / 含策略 / 更新。
+    // 代理拉取（有才标）/ 格式芯片。摘要四事实常显：
+    // 节点数 / 格式 / 含策略 / 更新。
     final Widget attributeChips = Wrap(
       spacing: AppSpacing.s6,
       runSpacing: AppSpacing.s6,
@@ -3319,8 +3311,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         expanded: expanded,
         onToggle: () => _toggleCard(ProxyCardKind.subscription, source.id),
-        // 主开关进摘要下方的开关层（展开正下方），拖拽在它前面；
-        // 底部条只剩主操作 + 「更多」。
+        // 主开关在展开正下方，拖拽紧贴其前；其余操作
+        // 按流式卡顺序排，「更多」恒最后。
         mainSwitch: Switch(
           key: ValueKey<String>('source-enabled-${source.id}'),
           value: source.enabled,
@@ -3370,24 +3362,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ],
         ),
         attributeRow: attributeChips,
-        // 摘要硬封四字段（这里两字段）；展开隐藏摘要，
-        // 节点 / 更新改在信息段说一次，不与摘要重复。
-        summaryFields: expanded
-            ? const <ProxySummaryField>[]
-            : <ProxySummaryField>[
-                if (shows(CardInfoField.node))
-                  ProxySummaryField(
-                    label: '节点',
-                    child: _countCapsule(source.nodeCount),
-                  ),
-                // 一字段一事：摘要更新只说更新时间，到期
-                // 进展开信息单独说，不拼进更新字段。
-                if (shows(CardInfoField.updatedAt))
-                  ProxySummaryField(
-                    label: '更新',
-                    value: source.updatedLabel,
-                  ),
-              ],
+        // 摘要硬封四字段（这里两字段）；折叠展开常显，
+        // 信息段只补摘要没说的主机与到期，不重复。
+        summaryFields: <ProxySummaryField>[
+          if (shows(CardInfoField.node))
+            ProxySummaryField(
+              label: '节点',
+              child: _countCapsule(source.nodeCount),
+            ),
+          // 一字段一事：摘要更新只说更新时间，到期
+          // 进展开信息单独说，不拼进更新字段。
+          if (shows(CardInfoField.updatedAt))
+            ProxySummaryField(
+              label: '更新',
+              value: source.updatedLabel,
+            ),
+        ],
         // Rail primary action, folded and expanded alike
         // (never repeated in 操作）. 手动添加 has no update,
         // so its primary action is 测速.
@@ -3411,44 +3401,46 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 测速并入底部条右往左排：更多（最右）→ 更新主操作
+        // 测速与更新按流式卡角色顺序排，「更多」恒最后
         // → 测速附加操作，折叠展开都在，不再只藏在操作段。
         // 手动添加主操作就是测速，不再加一份。测速在停用时
         // 仍可用（手动测速/更新不受停用影响）。
         extraActions: source.id == 'manual'
             ? const <Widget>[]
             : <Widget>[
-                OutlinedButton.icon(
-                  key: ValueKey<String>('source-speedtest-${source.id}'),
-                  onPressed: _speedTesting
-                      ? null
-                      : () => _speedTestNodes(
-                            _sourceNodes(source),
-                            scopeLabel: '「${source.name}」',
-                            forceTcp: !source.enabled,
-                            coverAll: true,
-                          ),
-                  icon: _speedTesting
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.bolt_outlined, size: 16),
-                  label: Text(context.pick(_speedTesting ? '测速中' : '测速',
-                      _speedTesting ? 'Testing' : 'Speed test')),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize:
-                        const Size(0, SkyCardTemplate.railSlotMaxHeight),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                FlowControlMark(
+                  role: FlowControlRole.speed,
+                  child: OutlinedButton.icon(
+                    key: ValueKey<String>('source-speedtest-${source.id}'),
+                    onPressed: _speedTesting
+                        ? null
+                        : () => _speedTestNodes(
+                              _sourceNodes(source),
+                              scopeLabel: '「${source.name}」',
+                              forceTcp: !source.enabled,
+                              coverAll: true,
+                            ),
+                    icon: _speedTesting
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.bolt_outlined, size: 16),
+                    label: Text(context.pick(_speedTesting ? '测速中' : '测速',
+                        _speedTesting ? 'Testing' : 'Speed test')),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize:
+                          const Size(0, SkyCardTemplate.railSlotMaxHeight),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s10),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                   ),
                 ),
               ],
-        // 属性行已说含策略/代理拉取/格式；展开隐藏摘要后，
-        // 信息段接过摘要的节点 / 更新（只说一次），外加摘要
-        // 没说的主机（长主机独占一行，不挤芯片）。
+        // 属性行已说含策略/代理拉取/格式；摘要常显节点/
+        // 更新，信息段只补主机（长主机独占一行）与到期。
         info: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -3462,110 +3454,59 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         'No host info; edit the subscription URL from More.'),
                 style: AppText.of(context).caption(),
               )
-            else if (badgeOrCustom)
-              CardInfoView(style: style, items: <CardInfoItem>[
-                CardInfoItem(
-                    field: CardInfoField.node,
-                    label: context.pick('主机', 'Host'),
-                    value: source.host),
-              ])
-            else if (shows(CardInfoField.node))
+            else
               Text(
                 source.host,
                 style: AppText.of(context)
                     .bodySmall()
                     .copyWith(fontSize: AppType.bodyCompact),
-              )
-            else
-              Text(
-                context.pick('主机字段已在卡片样式中隐藏', 'Host hidden by card style'),
-                style: AppText.of(context).caption(),
               ),
-            if (shows(CardInfoField.node) ||
-                shows(CardInfoField.updatedAt)) ...<Widget>[
+            // 到期只在展开信息说一次（摘要不拼）。
+            if (source.expiresLabel.isNotEmpty) ...<Widget>[
               const SizedBox(height: AppSpacing.xs),
-              Wrap(
-                spacing: AppSpacing.s7,
-                runSpacing: AppSpacing.xs,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  if (shows(CardInfoField.node))
-                    _countCapsule(source.nodeCount),
-                  if (shows(CardInfoField.updatedAt))
-                    Text(
-                      context.pick(
-                        '更新 ${source.updatedLabel}',
-                        'Updated ${source.updatedLabel}',
-                      ),
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                  // 到期只在展开信息说一次（摘要不拼），
-                  // 与更新同属更新时间字段门控。
-                  if (shows(CardInfoField.updatedAt) &&
-                      source.expiresLabel.isNotEmpty)
-                    Text(
-                      source.expiresLabel,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                ],
+              Text(
+                source.expiresLabel,
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact),
               ),
             ],
           ],
         ),
-        content: badgeOrCustom
-            ? CardInfoView(style: style, items: <CardInfoItem>[
-                CardInfoItem(
-                  field: CardInfoField.traffic,
-                  value: hasQuota
-                      ? '${source.usedGb.toStringAsFixed(1)} / '
-                          '${source.totalGb.toStringAsFixed(0)} GB'
-                      : context.pick('无流量配额信息', 'No quota info'),
-                ),
-              ])
-            : !shows(CardInfoField.traffic)
-                ? Text(
-                    context.pick(
-                        '流量字段已在卡片样式中隐藏', 'Traffic hidden by card style'),
-                    style: AppText.of(context).caption())
-                : hasQuota
-                    ? Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: SkyProgressBar(
-                              fraction: source.usageFraction,
-                              color: source.usageFraction > 0.85
-                                  ? context.palette.warning
-                                  : AppColors.accent,
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.md),
-                          Text(
-                            '${source.usedGb.toStringAsFixed(1)} / '
-                            '${source.totalGb.toStringAsFixed(0)} GB',
-                            style: AppText.of(context).mono(
-                                size: 12, color: context.palette.textSecondary),
-                          ),
-                        ],
-                      )
-                    : Text(
-                        '无流量配额信息',
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontSize: AppType.bodyCompact),
-                      ),
-        // 操作段只说明去向，不重复底部条：启用主开关在
-        // 开关层、更新与测速在底部条右往左排、删除等
-        // 管理在「更多」里。
+        content: hasQuota
+            ? Row(
+                children: <Widget>[
+                  Expanded(
+                    child: SkyProgressBar(
+                      fraction: source.usageFraction,
+                      color: source.usageFraction > 0.85
+                          ? context.palette.warning
+                          : AppColors.accent,
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Text(
+                    '${source.usedGb.toStringAsFixed(1)} / '
+                    '${source.totalGb.toStringAsFixed(0)} GB',
+                    style: AppText.of(context)
+                        .mono(size: 12, color: context.palette.textSecondary),
+                  ),
+                ],
+              )
+            : Text(
+                '无流量配额信息',
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact),
+              ),
+        // 操作段只说明去向，不重复开关：启用是主开关、
+        // 更新与测速按流式卡顺序排、删除等管理在「更多」。
         actions: Text(
           source.id == 'manual'
-              ? context.pick('启用开关在开关层，测速是底部条的主操作，删除等管理在「更多」里。',
-                  'The enable switch sits in the switch layer, speed test is the bottom bar primary action, and management lives in More.')
-              : context.pick('启用开关在开关层，更新与测速在底部条，删除等管理在「更多」里。',
-                  'The enable switch sits in the switch layer, update and speed test are in the bottom bar, and management lives in More.'),
+              ? context.pick('启用是主开关，测速按流式卡顺序排，删除等管理在「更多」里。',
+                  'The enable switch is the main switch, speed test follows the flow-card order, and management lives in More.')
+              : context.pick('启用是主开关，更新与测速按流式卡顺序排，删除等管理在「更多」里。',
+                  'The enable switch is the main switch, update and speed test follow the flow-card order, and management lives in More.'),
           style: AppText.of(context).caption(),
         ),
       ),
@@ -4584,7 +4525,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // 就封顶，不靠模板截断（截断会静默丢字段）。
     final List<ProxySummaryField> summary = <ProxySummaryField>[
       ProxySummaryField(label: '当前', value: current),
-      ProxySummaryField(label: '成员', value: poolMemberSummaryValue(fields.metaLine)),
+      ProxySummaryField(
+          label: '成员', value: poolMemberSummaryValue(fields.metaLine)),
       if (!isPool && hasLatency)
         ProxySummaryField(
           label: '延迟',
@@ -4599,7 +4541,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ProxySummaryField(
         label: '测速',
-        value: fields.timingLine.isEmpty ? '未测速' : poolTimingSummaryHead(fields.timingLine),
+        value: fields.timingLine.isEmpty
+            ? '未测速'
+            : poolTimingSummaryHead(fields.timingLine),
       ),
     ];
     assert(summary.length <= ProxyCardStandard.maxSummaryFields);
@@ -5611,19 +5555,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  // 展开隐藏卡头摘要：节点/筛选/排序/当前
-                  // 四字段移进信息段说一次，不与卡头重复。
-                  Wrap(
-                    spacing: AppSpacing.md,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: proxySummaryFieldWidgets(
-                      context,
-                      summaryFields,
-                      keyPrefix: 'proxy-section-allNodes-summary',
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
+                  // 摘要四字段在卡头常显，信息段不重复。
                   // 筛选/排序在功能区主操作（抽屉含显示范围 /
                   // 排序，当前值在上方信息字段），这里只留搜索。
                   TextField(

@@ -529,9 +529,9 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     group: '显示与省电',
     zh: '卡片样式',
     en: 'Card style',
-    keywords: 'card style appearance template cream gradient info compact '
-        'detailed badge custom preset 卡片 外观 模板 奶油渐变 信息样式 '
-        '简洁 详细 徽标 自定义 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
+    keywords: 'card style appearance template cream gradient flow sort '
+        'frequency custom preset 卡片 外观 模板 奶油渐变 流式卡 开关排序 '
+        '按大小 按频率 自定义 说明排版 一行一项 我的样式 全局 首页 策略 洞察 工具 流量 网络 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -2286,15 +2286,15 @@ class _SettingsContentState extends State<_SettingsContent>
           item('圆环协议和地区', _onOff(s.connectionOrbShowProtocolRegion),
               _onOff(true)),
           item('圆环测速时间', _onOff(s.connectionOrbShowProbeTime), _onOff(true)),
-          // 卡片样式推荐 = 出厂默认（奶油渐变 · 详细、无覆盖）；
-          // 我的样式库是用户资产，恢复推荐不删。
+          // 卡片样式推荐 = 出厂默认（奶油渐变 · 默认顺序 ·
+          // 流式排满、无覆盖）；我的样式库与频率记录是用户
+          // 数据，恢复推荐不删频率（整包快照撤销除外）。
           item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
               _cardStyleSummary(CardStyleConfig.factory)),
-          // 左右间距（railGap，8–32）登记：推荐默认 14，随
-          // 卡片样式整包回出厂一并重置，撤销快照是整份
-          // cardStyleConfig（见 _applyRecommended 显示与省电）。
-          item('卡片左右间距', _railGapSummary(s.cardStyleConfig),
-              _railGapSummary(CardStyleConfig.factory)),
+          item('流式卡开关排序', _flowSortSummary(s.cardStyleConfig),
+              _flowSortSummary(CardStyleConfig.factory)),
+          item('流式卡说明排版', _flowTextSummary(s.cardStyleConfig),
+              _flowTextSummary(CardStyleConfig.factory)),
           // 策略页两布局与策略主题范围（场景条/流量走向区块）：
           // 推荐页签 + 策略主题跟随全局。场景条折叠状态
           // 本身不是样式，恢复推荐不动它；规则表仍用规则范围。
@@ -2649,10 +2649,12 @@ class _SettingsContentState extends State<_SettingsContent>
             v.connectionOrbShowLatency = true;
             v.connectionOrbShowProtocolRegion = true;
             v.connectionOrbShowProbeTime = true;
-            v.cardStyleConfig = CardStyleConfig.factory;
+            v.cardStyleConfig = CardStyleConfig(
+                flowUsageCounts: cardStyleConfig.flowUsageCounts);
           });
           if (context.hasCardStyleProvider) {
-            context.setCardStyleConfig(CardStyleConfig.factory);
+            context.setCardStyleConfig(CardStyleConfig(
+                flowUsageCounts: cardStyleConfig.flowUsageCounts));
           }
           _controller.resetHomeCardStylesToRecommended();
           _controller.setStrategyLayout(StrategyLayout.tabs);
@@ -3055,7 +3057,7 @@ class _SettingsContentState extends State<_SettingsContent>
       ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
       (
         '显示与省电',
-        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 信息样式 我的样式',
+        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 流式卡 开关排序 说明排版 我的样式',
         _displayPowerGroup
       ),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
@@ -4687,39 +4689,30 @@ class _SettingsContentState extends State<_SettingsContent>
     ];
   }
 
-  /// 卡片样式摘要：全局外观 · 信息样式，另有范围/单卡覆盖时
-  /// 一并报数，差异预览与行值共用同一口径。
-  /// 左右间距（railGap）摘要：任一层（全局/范围/单卡）写了
-  /// 非默认 14 的值即报出数值与处数；推荐值是 14（默认），
-  /// 随卡片样式回出厂重置。差异预览与偏离标记认这里。
-  String _railGapSummary(CardStyleConfig config) {
-    final List<double> deviating = <double>[
-      for (final CardStylePatch patch in <CardStylePatch>[
-        config.global,
-        ...config.scopes.values,
-        ...config.slots.values,
-      ])
-        if (patch.custom?.railGap != null &&
-            patch.custom!.railGap != CardCustomStyle.defaultRailGap)
-          patch.custom!.railGap!,
-    ];
-    if (deviating.isEmpty) {
-      return context.pick('14（默认）', '14 (default)');
-    }
-    final List<String> values =
-        deviating.map((double v) => '${v.round()}').toSet().toList()..sort();
-    return context.pick(
-      '${values.join(' / ')}（${deviating.length} 处）',
-      '${values.join(' / ')} (${deviating.length} places)',
-    );
+  /// 流式卡开关排序摘要：全局值 + 分类覆盖处数。
+  String _flowSortSummary(CardStyleConfig config) {
+    final ResolvedCardStyle global = config.resolve();
+    final int scopes = config.scopes.values
+        .where((CardStylePatch p) => p.custom?.flowSort != null)
+        .length;
+    return '${global.flowSort.label}'
+        '${scopes == 0 ? '' : ' · $scopes 处分类覆盖'}';
+  }
+
+  String _flowTextSummary(CardStyleConfig config) {
+    final ResolvedCardStyle global = config.resolve();
+    final int scopes = config.scopes.values
+        .where((CardStylePatch p) => p.custom?.flowTextLayout != null)
+        .length;
+    return '${global.flowTextLayout.label}'
+        '${scopes == 0 ? '' : ' · $scopes 处分类覆盖'}';
   }
 
   String _cardStyleSummary(CardStyleConfig config) {
     final ResolvedCardStyle global = config.resolve();
     final int overrides = config.scopes.length + config.slots.length;
-    final bool adaptive = global.custom.adaptiveHeight ?? true;
-    return '${global.appearance.label} · ${global.infoStyle.label}'
-        '${adaptive ? '' : ' · 固定高度'}'
+    return '${global.appearance.label} · ${global.flowSort.label} · '
+        '${global.flowTextLayout.label}'
         '${overrides == 0 ? '' : ' · $overrides 处单独设置'}';
   }
 
@@ -4824,13 +4817,10 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '首页五卡、策略区块、洞察、工具分组、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
-            '再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖（首页、策略、洞察与工具区块只改外观，'
-            '可在各自范围里单独改每一块，工具新加的分组会自动加入工具范围；规则表仍用规则范围、保持原样）；'
-            '单张卡点卡上的样式按钮选「主题」单独改，'
-            '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
-            '信息样式决定卡上显示哪些字段；点保存后生效，'
-            '自适应高度默认开，关则固定高度，左右间距默认 14；恢复推荐回到奶油渐变 · 详细 · 自适应 · 左右间距 14（我的样式不删）。',
+        subtitle: '流式卡：文字优先、开关适应。外观先选全局默认，再按首页/策略/洞察/工具/规则/代理/订阅分别覆盖，'
+            '单张卡点调色板单独改外观；开关排序与说明排版只按全局/分类调，单卡不单独排。'
+            '文字与开关留一个汉字间距、高度随内容，已定死不再单独调；点保存后生效，'
+            '恢复推荐回到奶油渐变 · 默认顺序 · 流式排满（我的样式与频率记录不删）。',
         panel: false,
         children: <Widget>[
           CardStylePicker(
@@ -4841,7 +4831,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 ? context.cardPresetLibrary
                 : st.cardPresetLibrary,
             initiallyExpanded: true,
-            title: context.pick('外观与信息样式', 'Appearance & Info Style'),
+            title: context.pick('外观与流式卡', 'Appearance & Flow Card'),
             onConfigChanged: (CardStyleConfig next) {
               if (context.hasCardStyleProvider) {
                 // Provider restyles lists now and debounce-

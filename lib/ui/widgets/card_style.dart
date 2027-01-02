@@ -87,6 +87,74 @@ enum CardInfoStyle {
   }
 }
 
+/// 流式卡开关排序方式：默认顺序 / 按开关大小 /
+/// 按使用频率 / 自定义。调色板与展开是固定锚点，
+/// 不参与排序；「更多」恒排最后。
+enum FlowControlSort {
+  defaultOrder('默认顺序', 'Default Order'),
+  bySize('按开关大小', 'By Size'),
+  byFrequency('按使用频率', 'By Frequency'),
+  custom('自定义', 'Custom');
+
+  const FlowControlSort(this.label, this.labelEn);
+  final String label;
+  final String labelEn;
+  static FlowControlSort? parse(String? name) {
+    for (final FlowControlSort v in FlowControlSort.values) {
+      if (v.name == name) return v;
+    }
+    return null;
+  }
+}
+
+/// 流式卡说明文字排法：流式排满一行再换行，或一行一项。
+enum FlowTextLayout {
+  flow('流式排满', 'Flow'),
+  lines('一行一项', 'One Per Line');
+
+  const FlowTextLayout(this.label, this.labelEn);
+  final String label;
+  final String labelEn;
+  static FlowTextLayout? parse(String? name) {
+    for (final FlowTextLayout v in FlowTextLayout.values) {
+      if (v.name == name) return v;
+    }
+    return null;
+  }
+}
+
+/// 流式卡开关角色与默认顺序（定版）：主开关 → 收藏 →
+/// 拖拽 → 状态 → 常用操作（编辑/测速/更新/换节点）→
+/// 其他操作 → 移出 → 更多。收藏/拖拽显示时紧贴主开关
+/// 前面，主开关仍是第一优先级。
+enum FlowControlRole {
+  main('主开关', 'Main Switch'),
+  favorite('收藏', 'Favorite'),
+  drag('拖拽', 'Drag'),
+  status('状态', 'Status'),
+  edit('编辑', 'Edit'),
+  speed('测速', 'Speed Test'),
+  update('更新', 'Update'),
+  switchNode('换节点/切换', 'Switch'),
+  primary('常用操作', 'Primary Action'),
+  extra('其他操作', 'Other Actions'),
+  remove('移出', 'Remove'),
+  more('更多', 'More');
+
+  const FlowControlRole(this.label, this.labelEn);
+  final String label;
+  final String labelEn;
+  static FlowControlRole? parse(String? name) {
+    for (final FlowControlRole v in FlowControlRole.values) {
+      if (v.name == name) return v;
+    }
+    return null;
+  }
+
+  /// 默认顺序即枚举顺序。
+  static const List<FlowControlRole> defaultOrder = FlowControlRole.values;
+}
+
 /// A checkable information field a card can show. Callers supply
 /// values keyed by field; the info style decides which of the
 /// supplied fields are actually rendered (custom = the user's
@@ -520,12 +588,15 @@ class CardCustomStyle {
     this.adaptiveHeight,
     this.fixedHeight,
     this.railGap,
+    this.flowSort,
+    this.flowTextLayout,
+    this.flowOrder,
   });
 
   /// 左右间距 （标题 ↔ 标题行调色板/展开） range and default
   /// (定版 2027-01-01): slider-adjustable 8–32, default 14.
-  static const double minRailGap = 8;
-  static const double maxRailGap = 32;
+  static const double minRailGap = 12;
+  static const double maxRailGap = 28;
   static const double defaultRailGap = 14;
 
   /// Solid background. Setting this (without a gradient) replaces
@@ -633,6 +704,17 @@ class CardCustomStyle {
   /// below / template, like every other field here.
   final double? railGap;
 
+  /// 流式卡开关排序方式；null 跟随下层/默认顺序。
+  final FlowControlSort? flowSort;
+
+  /// 流式卡说明文字排法；null 跟随下层/流式排满。
+  final FlowTextLayout? flowTextLayout;
+
+  /// 自定义开关顺序（角色列表）；只在 [flowSort] 为
+  /// custom 时生效，缺的角色按默认顺序补在后面，
+  /// 「更多」恒最后。null 跟随下层/默认顺序。
+  final List<FlowControlRole>? flowOrder;
+
   bool get isEmpty =>
       backgroundColor == null &&
       backgroundOpacity == null &&
@@ -665,9 +747,13 @@ class CardCustomStyle {
       borderEffect == null &&
       borderEffectSpeed == null &&
       borderEffectIntensity == null &&
-      adaptiveHeight == null &&
-      fixedHeight == null &&
-      railGap == null;
+      // adaptiveHeight/fixedHeight/railGap 已退役（流式卡
+      // 高度随内容、文字开关间距定死一个汉字），旧存档
+      // 读入后不再算已设置，下次保存自然消失。
+
+      flowSort == null &&
+      flowTextLayout == null &&
+      flowOrder == null;
 
   /// True when every field carries a value (a materialised
   /// template copy, as the custom editor works on).
@@ -705,9 +791,9 @@ class CardCustomStyle {
       borderEffect != null &&
       borderEffectSpeed != null &&
       borderEffectIntensity != null &&
-      adaptiveHeight != null &&
-      fixedHeight != null &&
-      railGap != null;
+      flowSort != null &&
+      flowTextLayout != null &&
+      flowOrder != null;
 
   /// This style laid over [base]: set fields win, null fields
   /// keep the base value.
@@ -747,6 +833,9 @@ class CardCustomStyle {
         adaptiveHeight: adaptiveHeight ?? base.adaptiveHeight,
         fixedHeight: fixedHeight ?? base.fixedHeight,
         railGap: railGap ?? base.railGap,
+        flowSort: flowSort ?? base.flowSort,
+        flowTextLayout: flowTextLayout ?? base.flowTextLayout,
+        flowOrder: flowOrder ?? base.flowOrder,
       );
 
   /// Copy with fields replaced; pass null explicitly to clear a
@@ -786,6 +875,9 @@ class CardCustomStyle {
     Object? adaptiveHeight = _unset,
     Object? fixedHeight = _unset,
     Object? railGap = _unset,
+    Object? flowSort = _unset,
+    Object? flowTextLayout = _unset,
+    Object? flowOrder = _unset,
   }) {
     return CardCustomStyle(
       backgroundColor: identical(backgroundColor, _unset)
@@ -886,6 +978,15 @@ class CardCustomStyle {
       railGap: identical(railGap, _unset)
           ? this.railGap
           : (railGap as num?)?.toDouble(),
+      flowSort: identical(flowSort, _unset)
+          ? this.flowSort
+          : flowSort as FlowControlSort?,
+      flowTextLayout: identical(flowTextLayout, _unset)
+          ? this.flowTextLayout
+          : flowTextLayout as FlowTextLayout?,
+      flowOrder: identical(flowOrder, _unset)
+          ? this.flowOrder
+          : flowOrder as List<FlowControlRole>?,
     );
   }
 
@@ -923,9 +1024,18 @@ class CardCustomStyle {
         borderEffect: borderEffect,
         borderEffectSpeed: _clampNum(borderEffectSpeed, 0.25, 3),
         borderEffectIntensity: _clampNum(borderEffectIntensity, 0, 1),
-        adaptiveHeight: adaptiveHeight,
-        fixedHeight: _clampNum(fixedHeight, 96, 360),
-        railGap: _clampNum(railGap, minRailGap, maxRailGap),
+        // 退役字段在 sanitized 丢弃：固定高度与可调左右
+        // 间距与流式卡冲突，旧值不再生效、不再写回。
+        adaptiveHeight: null,
+        fixedHeight: null,
+        railGap: null,
+        flowSort: flowSort,
+        flowTextLayout: flowTextLayout,
+        flowOrder: flowOrder == null
+            ? null
+            : List<FlowControlRole>.unmodifiable(<FlowControlRole>{
+                ...flowOrder!,
+              }),
       );
 
   Map<String, dynamic> toJson() {
@@ -970,6 +1080,12 @@ class CardCustomStyle {
       if (s.adaptiveHeight != null) 'adaptiveHeight': s.adaptiveHeight,
       if (s.fixedHeight != null) 'fixedHeight': s.fixedHeight,
       if (s.railGap != null) 'railGap': s.railGap,
+      if (s.flowSort != null) 'flowSort': s.flowSort!.name,
+      if (s.flowTextLayout != null) 'flowTextLayout': s.flowTextLayout!.name,
+      if (s.flowOrder != null)
+        'flowOrder': <String>[
+          for (final FlowControlRole r in s.flowOrder!) r.name
+        ],
     };
   }
 
@@ -1011,8 +1127,22 @@ class CardCustomStyle {
       adaptiveHeight: flag('adaptiveHeight'),
       fixedHeight: _clampNum(json['fixedHeight'], 96, 360),
       railGap: _clampNum(json['railGap'], minRailGap, maxRailGap),
+      flowSort: FlowControlSort.parse(json['flowSort'] as String?),
+      flowTextLayout: FlowTextLayout.parse(json['flowTextLayout'] as String?),
+      flowOrder: json['flowOrder'] is List
+          ? <FlowControlRole>[
+              for (final Object? e in json['flowOrder'] as List)
+                if (FlowControlRole.parse(e is String ? e : null) != null)
+                  FlowControlRole.parse(e is String ? e : null)!,
+            ]
+          : null,
     );
   }
+
+  /// 剥离流式字段：我的样式只存外观，换主题不顺带
+  /// 改开关顺序与说明排版。
+  CardCustomStyle withoutFlow() =>
+      copyWith(flowSort: null, flowTextLayout: null, flowOrder: null);
 
   /// Only the fields that differ from [base] — the sparse form
   /// that gets written. A field equal to the baseline (template
@@ -1122,14 +1252,18 @@ class CardCustomStyle {
                 borderEffectIntensity != base.borderEffectIntensity
             ? borderEffectIntensity
             : null,
-        adaptiveHeight:
-            adaptiveHeight != null && adaptiveHeight != base.adaptiveHeight
-                ? adaptiveHeight
+        adaptiveHeight: null,
+        fixedHeight: null,
+        railGap: null,
+        flowSort:
+            flowSort != null && flowSort != base.flowSort ? flowSort : null,
+        flowTextLayout:
+            flowTextLayout != null && flowTextLayout != base.flowTextLayout
+                ? flowTextLayout
                 : null,
-        fixedHeight: fixedHeight != null && fixedHeight != base.fixedHeight
-            ? fixedHeight
+        flowOrder: flowOrder != null && !listEquals(flowOrder, base.flowOrder)
+            ? flowOrder
             : null,
-        railGap: railGap != null && railGap != base.railGap ? railGap : null,
       );
 
   /// JSON keys of the fields set on this (sparse) style — what
@@ -1172,7 +1306,10 @@ class CardCustomStyle {
       other.borderEffectIntensity == borderEffectIntensity &&
       other.adaptiveHeight == adaptiveHeight &&
       other.fixedHeight == fixedHeight &&
-      other.railGap == railGap;
+      other.railGap == railGap &&
+      other.flowSort == flowSort &&
+      other.flowTextLayout == flowTextLayout &&
+      listEquals(other.flowOrder, flowOrder);
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1210,6 +1347,9 @@ class CardCustomStyle {
         adaptiveHeight,
         fixedHeight,
         railGap,
+        flowSort,
+        flowTextLayout,
+        flowOrder == null ? null : Object.hashAll(flowOrder!),
       ]);
 }
 
@@ -1232,11 +1372,7 @@ class CardStylePatch {
 
   final CardCustomStyle? custom;
 
-  bool get isEmpty =>
-      appearance == null &&
-      infoStyle == null &&
-      fields == null &&
-      (custom == null || custom!.isEmpty);
+  bool get isEmpty => appearance == null && (custom == null || custom!.isEmpty);
 
   /// This patch laid over [base]; custom values merge
   /// field-by-field, the checked-field set replaces wholesale.
@@ -1282,30 +1418,25 @@ class CardStylePatch {
     final CardCustomStyle customDiff = (custom ?? const CardCustomStyle())
         .diffAgainst(
             customBaseline ?? inherited.custom ?? const CardCustomStyle());
-    final Set<CardInfoField> inheritedChecked =
-        inherited.fields ?? CardInfoField.customDefaults.toSet();
     return CardStylePatch(
       appearance: appearance != null && appearance != inherited.appearance
           ? appearance
           : null,
-      infoStyle: infoStyle != null && infoStyle != inherited.infoStyle
-          ? infoStyle
-          : null,
-      fields: fields != null && !setEquals(fields, inheritedChecked)
-          ? fields
-          : null,
+      // 信息样式四档与字段显隐已退役，改说明排版
+      // （custom.flowTextLayout）；旧值只在 fromJson
+      // 迁移，不再写回。
+      infoStyle: null,
+      fields: null,
       custom: customDiff.isEmpty ? null : customDiff,
     );
   }
 
+  CardStylePatch withoutFlow() => copyWith(
+        custom: custom?.withoutFlow(),
+      );
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (appearance != null) 'appearance': appearance!.name,
-        if (infoStyle != null) 'infoStyle': infoStyle!.name,
-        if (fields != null)
-          'fields': <String>[
-            for (final CardInfoField f in CardInfoField.values)
-              if (fields!.contains(f)) f.name,
-          ],
         if (custom != null && !custom!.isEmpty) 'custom': custom!.toJson(),
       };
 
@@ -1320,13 +1451,25 @@ class CardStylePatch {
       };
     }
     final Object? rawCustom = json['custom'];
+    CardCustomStyle? custom = rawCustom is Map
+        ? CardCustomStyle.fromJson(rawCustom.cast<String, dynamic>())
+        : null;
+    // 旧信息样式迁移为说明排版：详细=一行一项，
+    // 简洁/徽标/自定义=流式排满；新键优先。
+    final CardInfoStyle? legacyInfo =
+        CardInfoStyle.parse(json['infoStyle'] as String?);
+    if (legacyInfo != null && custom?.flowTextLayout == null) {
+      custom = (custom ?? const CardCustomStyle()).copyWith(
+        flowTextLayout: legacyInfo == CardInfoStyle.detailed
+            ? FlowTextLayout.lines
+            : FlowTextLayout.flow,
+      );
+    }
     return CardStylePatch(
       appearance: CardAppearance.parse(json['appearance'] as String?),
-      infoStyle: CardInfoStyle.parse(json['infoStyle'] as String?),
+      infoStyle: legacyInfo,
       fields: fields,
-      custom: rawCustom is Map
-          ? CardCustomStyle.fromJson(rawCustom.cast<String, dynamic>())
-          : null,
+      custom: custom,
     );
   }
 
@@ -1385,6 +1528,13 @@ class ResolvedCardStyle {
   /// is `CardVisualSpec.railGap` in card_system.dart.)
   double get railGap => custom.railGap ?? CardCustomStyle.defaultRailGap;
 
+  FlowControlSort get flowSort =>
+      custom.flowSort ?? FlowControlSort.defaultOrder;
+  FlowTextLayout get flowTextLayout =>
+      custom.flowTextLayout ?? FlowTextLayout.flow;
+  List<FlowControlRole> get flowOrder =>
+      custom.flowOrder ?? FlowControlRole.defaultOrder;
+
   /// The same style as it lands on a [kind] card: appearance and
   /// custom values unchanged, effective fields recomputed for
   /// that kind. The editor previews the global / proxy layers on
@@ -1429,12 +1579,13 @@ class CardStyleConfig {
     this.global = factoryGlobal,
     this.scopes = const <CardStyleScope, CardStylePatch>{},
     this.slots = const <String, CardStylePatch>{},
+    this.flowUsageCounts = const <String, int>{},
   });
 
   /// Factory default: 奶油渐变 + 详细， no custom values.
   static const CardStylePatch factoryGlobal = CardStylePatch(
     appearance: CardAppearance.creamGradient,
-    infoStyle: CardInfoStyle.detailed,
+    infoStyle: CardInfoStyle.compact,
     // 自适应高度默认开（推荐）：custom 未设置即开，
     // 关则固定高度（见 CardVisualSpec.adaptiveHeight）。
   );
@@ -1502,7 +1653,11 @@ class CardStyleConfig {
   CardStyleConfig migrateLegacyProxyCardSlots() {
     final Map<String, CardStylePatch> migrated = migrateLegacyProxySlots(slots);
     if (identical(migrated, slots)) return this;
-    return CardStyleConfig(global: global, scopes: scopes, slots: migrated);
+    return CardStyleConfig(
+        global: global,
+        scopes: scopes,
+        slots: migrated,
+        flowUsageCounts: flowUsageCounts);
   }
 
   /// Slot patch with legacy fallback: the standard slot's
@@ -1523,6 +1678,37 @@ class CardStyleConfig {
 
   /// Per-place overrides, keyed by slot id (e.g. `'home.exit'`).
   final Map<String, CardStylePatch> slots;
+
+  /// 流式卡开关使用次数（按角色计，全局一份）：按使用
+  /// 频率排序的数据源。点击只计数、不立刻重排，重新
+  /// 打开页面时才按新次数排，免得正点着开关自己跑了。
+  final Map<String, int> flowUsageCounts;
+
+  /// 记一次角色使用，返回新配置（计数封顶防溢出）。
+  static String flowUsageKey(CardKind kind, FlowControlRole role) =>
+      '${kind.name}.${role.name}';
+
+  int flowUseCount(CardKind kind, FlowControlRole role) =>
+      flowUsageCounts[flowUsageKey(kind, role)] ?? 0;
+
+  CardStyleConfig recordFlowUse(CardKind kind, FlowControlRole role) {
+    final Map<String, int> next = Map<String, int>.of(flowUsageCounts);
+    final String key = flowUsageKey(kind, role);
+    final int count = (next[key] ?? 0) + 1;
+    next[key] = count > 100000 ? 100000 : count;
+    return CardStyleConfig(
+      global: global,
+      scopes: scopes,
+      slots: slots,
+      flowUsageCounts: next,
+    );
+  }
+
+  CardStyleConfig clearFlowUsage() => CardStyleConfig(
+        global: global,
+        scopes: scopes,
+        slots: slots,
+      );
 
   /// The patch stored at one layer, or null when that layer
   /// follows the one below. The global layer always exists.
@@ -1604,10 +1790,18 @@ class CardStyleConfig {
       } else {
         next[slotId] = patch;
       }
-      return CardStyleConfig(global: global, scopes: scopes, slots: next);
+      return CardStyleConfig(
+          global: global,
+          scopes: scopes,
+          slots: next,
+          flowUsageCounts: flowUsageCounts);
     }
     if (scope == CardStyleScope.global) {
-      return CardStyleConfig(global: patch, scopes: scopes, slots: slots);
+      return CardStyleConfig(
+          global: patch,
+          scopes: scopes,
+          slots: slots,
+          flowUsageCounts: flowUsageCounts);
     }
     final Map<CardStyleScope, CardStylePatch> next =
         Map<CardStyleScope, CardStylePatch>.of(scopes);
@@ -1616,7 +1810,11 @@ class CardStyleConfig {
     } else {
       next[scope] = patch;
     }
-    return CardStyleConfig(global: global, scopes: next, slots: slots);
+    return CardStyleConfig(
+        global: global,
+        scopes: next,
+        slots: slots,
+        flowUsageCounts: flowUsageCounts);
   }
 
   CardStyleConfig updatePatch(
@@ -1637,7 +1835,11 @@ class CardStyleConfig {
     if (slotId != null || scope != CardStyleScope.global) {
       return withPatch(const CardStylePatch(), scope: scope, slotId: slotId);
     }
-    return CardStyleConfig(global: factoryGlobal, scopes: scopes, slots: slots);
+    return CardStyleConfig(
+        global: factoryGlobal,
+        scopes: scopes,
+        slots: slots,
+        flowUsageCounts: flowUsageCounts);
   }
 
   /// Clears only the custom values at one layer, keeping its
@@ -1660,6 +1862,11 @@ class CardStyleConfig {
           'slots': <String, dynamic>{
             for (final MapEntry<String, CardStylePatch> e in slots.entries)
               e.key: e.value.toJson(),
+          },
+        if (flowUsageCounts.isNotEmpty)
+          'flowUsageCounts': <String, dynamic>{
+            for (final MapEntry<String, int> e in flowUsageCounts.entries)
+              e.key: e.value,
           },
       };
 
@@ -1689,9 +1896,19 @@ class CardStyleConfig {
         if (!patch.isEmpty) slots[key] = patch;
       }
     }
+    final Map<String, int> usage = <String, int>{};
+    final Object? rawUsage = json['flowUsageCounts'];
+    if (rawUsage is Map) {
+      for (final MapEntry<dynamic, dynamic> e in rawUsage.entries) {
+        if (e.key is String && e.value is num) {
+          usage[e.key as String] = (e.value as num).toInt().clamp(0, 100000);
+        }
+      }
+    }
     return CardStyleConfig(
       global: patchOf(json['global']),
       scopes: scopes,
+      flowUsageCounts: usage,
       // 存量外观迁移： legacy proxy slots move to the standard
       // ids on load, so the next save persists only standard
       // keys and the saved look follows its card.
@@ -1704,7 +1921,8 @@ class CardStyleConfig {
       other is CardStyleConfig &&
       other.global == global &&
       mapEquals(other.scopes, scopes) &&
-      mapEquals(other.slots, slots);
+      mapEquals(other.slots, slots) &&
+      mapEquals(other.flowUsageCounts, flowUsageCounts);
 
   @override
   int get hashCode => Object.hash(
@@ -1715,6 +1933,8 @@ class CardStyleConfig {
         Object.hashAllUnordered(slots.entries.map(
             (MapEntry<String, CardStylePatch> e) =>
                 Object.hash(e.key, e.value))),
+        Object.hashAllUnordered(flowUsageCounts.entries
+            .map((MapEntry<String, int> e) => Object.hash(e.key, e.value))),
       );
 }
 
@@ -1843,7 +2063,7 @@ class CardPresetLibrary {
     final CardStylePreset preset = CardStylePreset(
       id: _uniqueId(id ?? 'preset-$stamp'),
       name: uniqueName(name),
-      patch: patch,
+      patch: patch.withoutFlow(),
       builtinOrigin: builtinOrigin,
       createdAtMs: stamp,
     );
@@ -1901,7 +2121,12 @@ class CardPresetLibrary {
       {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
     final CardStylePreset? preset = byId(id);
     if (preset == null) return config;
-    return config.withPatch(preset.patch, scope: scope, slotId: slotId);
+    // 我的样式只存外观：应用时外观覆盖本层，流式字段
+    // 保留本层原值（全局层尤其不能被整层替换抹掉）。
+    final CardStylePatch current =
+        config.patchFor(scope: scope, slotId: slotId) ?? const CardStylePatch();
+    return config.withPatch(preset.patch.withoutFlow().mergeOver(current),
+        scope: scope, slotId: slotId);
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1931,4 +2156,32 @@ class CardPresetLibrary {
 
   @override
   int get hashCode => Object.hashAll(presets);
+}
+
+/// 流式卡设置作用域：SkyCard 把本卡解析后的样式与频率
+/// 计数放进来，模板据此排开关。单卡 slot 的流式字段在
+/// 编辑器不开放（只全局/分类），这里只承接解析结果。
+class FlowCardScope extends InheritedWidget {
+  const FlowCardScope({
+    super.key,
+    required this.style,
+    required this.usageCounts,
+    required this.onControlUsed,
+    required super.child,
+  });
+
+  final ResolvedCardStyle style;
+  final Map<String, int> usageCounts;
+  final ValueChanged<FlowControlRole>? onControlUsed;
+
+  int useCount(FlowControlRole role) =>
+      usageCounts[CardStyleConfig.flowUsageKey(style.kind, role)] ?? 0;
+
+  static FlowCardScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<FlowCardScope>();
+
+  @override
+  bool updateShouldNotify(FlowCardScope oldWidget) =>
+      style != oldWidget.style ||
+      !mapEquals(usageCounts, oldWidget.usageCounts);
 }

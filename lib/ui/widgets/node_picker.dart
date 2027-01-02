@@ -323,7 +323,7 @@ Future<void> showNodeFavoriteScopeMenu(
 /// badge, bold full-wrapping name and a summary hard-capped
 /// at four fields （协议 / 延迟 / 来源； hop / other-pool
 /// chips — capped, overflow counted — live in the attribute
-/// row, favorite state only on the star); bottom bar
+/// row, favorite state only on the star); flow controls
 /// right-to-left — 「更多」 rightmost, then [removeAction],
 /// then the favorite star (no ⓘ anywhere). Selected state is
 /// stated exactly once, by a check: the entrance's own
@@ -331,7 +331,7 @@ Future<void> showNodeFavoriteScopeMenu(
 /// ([orderIndex], 代理链）, or a check badge on the flag —
 /// never a 当前 text on every card and never an empty circle
 /// propping up a bottom row. Expanding never moves the
-/// bottom bar; region / source / tag details run full width
+/// flow controls; region / source / tag details run full width
 /// underneath. Entrances that need extra controls pass them
 /// through [leadingControl] / [trailingControl] /
 /// [orderIndex] / [removeAction] instead of forking the row.
@@ -387,7 +387,7 @@ class NodePickerRow extends StatefulWidget {
   /// card taller than its neighbours.
   final Widget? trailingControl;
 
-  /// 移出 entry inside the card's bottom bar, tight left of
+  /// 移出 entry among the flow controls, before
   /// 「更多」 (the template's remove slot) — for pool members
   /// being excluded/restored without a button hanging
   /// outside the card. Null = no remove entry.
@@ -437,13 +437,13 @@ class _NodePickerRowState extends State<NodePickerRow> {
     // Card style: global < 代理 scope < this node's slot.
     // Appearance paints the row shell; the info style gates
     // 协议 / 延迟 / 地区 / 状态 chips (name always shows);
-    // the left/right gap follows the style's railGap.
+    // 文字与开关间距定死一个汉字，模板统一处理。
     final ResolvedCardStyle? style = context.hasCardStyleProvider
         ? context.resolvedCardStyle(
             scope: CardStyleScope.proxy, slotId: 'node.${node.id}')
         : null;
-    bool shows(CardInfoField field) =>
-        style == null || style.fields.contains(field);
+    // 字段显隐已退役：定版事实常显。
+    bool shows(CardInfoField field) => true;
 
     // Attribute-row chips under the title （跳序 / 其他池
     // 当前 / 信息·不支持）; the summary below keeps
@@ -500,30 +500,18 @@ class _NodePickerRowState extends State<NodePickerRow> {
           ),
         ),
     ];
-    final bool showProtocolText = node.isInfo ||
-        node.isUnsupported ||
-        (style == null || style.infoStyle == CardInfoStyle.detailed) &&
-            shows(CardInfoField.protocol);
+    // 信息样式四档已退役：节点定版事实常显，说明排版只
+    // 决定摘要流式排满还是一行一项。
+    final bool showProtocolText = shows(CardInfoField.protocol);
     final bool showLatencyCapsule =
         (node.isInfo || node.latencyLabel.isNotEmpty) &&
-            (style == null ||
-                style.infoStyle == CardInfoStyle.detailed ||
-                node.isInfo ||
-                node.isUnsupported) &&
             shows(CardInfoField.latency);
-    // 信息版式跟随：简洁=一行文字，徽标=字段芯片，自定义=
-    // 两列小格；详细保留上面的地区徽标+协议文字+延迟胶囊
-    // 标准版式。徽标与详细字段相同但版式真不同。
-    final bool showInfoView = style != null &&
-        !node.isInfo &&
-        !node.isUnsupported &&
-        style.infoStyle != CardInfoStyle.detailed;
 
     // Selected state, stated once by a check: the entrance's
     // checkbox （池编辑成员） or hop chip （代理链） already says
     // it, so only entrances with neither get the check badge
     // on the flag. No 当前 summary text, no empty circle in
-    // the bottom bar propping the card taller.
+    // a control row propping the card taller.
     final bool showSelectedCheck = selected &&
         node.isSelectableExit &&
         leadingControl == null &&
@@ -624,8 +612,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
                   Stack(
                     clipBehavior: Clip.none,
                     children: <Widget>[
-                      if (shows(CardInfoField.region) &&
-                          style?.infoStyle != CardInfoStyle.custom)
+                      if (shows(CardInfoField.region))
                         RegionBadge(
                             code: node.regionCode, size: AppSpacing.iconTile)
                       else
@@ -702,18 +689,6 @@ class _NodePickerRowState extends State<NodePickerRow> {
                       ),
                     ),
                   ),
-                if (showInfoView)
-                  CardInfoView(style: style, items: <CardInfoItem>[
-                    CardInfoItem(
-                      field: CardInfoField.protocol,
-                      value: node.protocol,
-                    ),
-                    if (node.latencyLabel.isNotEmpty)
-                      CardInfoItem(
-                        field: CardInfoField.latency,
-                        value: node.latencyLabel,
-                      ),
-                  ]),
                 // 来源与协议 / 延迟同为节点摘要字段（硬封
                 // 四字段：协议 / 延迟 / 来源至多三字段，
                 // 选中态由勾选表示、不写当前、不占字段）。
@@ -751,7 +726,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
               favoriteAction: favoriteStar,
-              // 移出进卡内底部条，紧贴「更多」左边（模板
+              // 移出进流式开关，排在「更多」前面（模板
               // remove 槽位右往左排第二），不在卡外悬着。
               removeAction: widget.removeAction,
               moreAction: moreTap == null
