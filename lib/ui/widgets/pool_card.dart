@@ -979,6 +979,7 @@ class PoolStandardCard extends StatelessWidget {
     this.extraActions = const <Widget>[],
     this.moreAction,
     this.removeAction,
+    this.dragHandle,
     this.mainSwitch,
     this.switches = const <Widget>[],
     this.sectionKeyPrefix,
@@ -1012,6 +1013,7 @@ class PoolStandardCard extends StatelessWidget {
   /// 「更多」 entry; the template pins it bottom-right.
   final Widget? moreAction;
   final Widget? removeAction;
+  final Widget? dragHandle;
   final Widget? mainSwitch;
   final List<Widget> switches;
 
@@ -1048,6 +1050,7 @@ class PoolStandardCard extends StatelessWidget {
       primaryAction: expanded ? null : primaryAction,
       extraActions: expanded ? const <Widget>[] : extraActions,
       removeAction: removeAction,
+      dragHandle: dragHandle,
       headerExtra: moreAction,
       mainSwitch: mainSwitch,
       switches: switches,

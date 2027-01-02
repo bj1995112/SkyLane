@@ -1517,10 +1517,9 @@ class _DashboardPageState extends State<DashboardPage>
             padding: const EdgeInsets.only(bottom: AppSpacing.cardGap),
             // Drag handle + remove ride the card template's
             // function column (handle above remove); the
-            // network card and the default-exit pool card
-            // (PoolStandardCard has no drag slot) keep the
-            // edit row above an inert card.
-            child: cards[i] == HomeCards.network || cards[i] == HomeCards.exit
+            // network card keeps the edit row above an inert
+            // card; pool cards carry drag/remove in-template.
+            child: cards[i] == HomeCards.network
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -3912,6 +3911,7 @@ class _DashboardPageState extends State<DashboardPage>
               .setHomeExitCollapsed(!widget.controller.homeExitCollapsed),
           defaultExit: true,
           removeAction: removeAction,
+          dragHandle: dragHandle,
         ),
       ),
     );
@@ -4817,6 +4817,7 @@ class _DashboardPageState extends State<DashboardPage>
     bool defaultExit = false,
     bool padded = false,
     Widget? removeAction,
+    Widget? dragHandle,
   }) {
     final List<ProxyNode> members = engine.poolMembers(pool);
     final List<ProxyNode> candidates = engine.poolCandidates(pool);
@@ -4899,6 +4900,7 @@ class _DashboardPageState extends State<DashboardPage>
       expanded: expanded,
       onToggle: onToggle,
       removeAction: removeAction,
+      dragHandle: dragHandle,
       primaryAction: ProxyCardPrimaryAction(
         label: speedTesting ? '测速中' : '测速',
         icon: Icons.bolt_outlined,
