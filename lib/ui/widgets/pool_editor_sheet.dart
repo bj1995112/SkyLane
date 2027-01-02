@@ -287,7 +287,7 @@ bool isBuiltinTemplatePoolRename(ExitPool original, ExitPool edited) =>
     if (hop) {
       impacts.add(
         '规则「${policy.name}」链式代理中指向该池的一跳'
-        '将改为无前置（直连拨号）',
+        '将删除这一跳（不再经该池拨号）',
       );
     }
     policies.add(
@@ -343,7 +343,7 @@ bool isBuiltinTemplatePoolRename(ExitPool original, ExitPool edited) =>
 const List<(SelectorType, String, String)> poolSelectorModes =
     <(SelectorType, String, String)>[
   (SelectorType.manual, '手动', '固定用当前选中节点，不测速切换；开全局手动故障切换时，确认故障才换同池可用节点'),
-  (SelectorType.auto, '自动', '定期测速，自动选延迟最低的'),
+  (SelectorType.auto, '自动', '定期测速，自动选延迟最低的，容差内不频繁切换'),
   (SelectorType.smart, '智能', '测速选延迟最低，容差内不频繁切换；内核不做评分，评分只供界面预计'),
   // sing-box has no ordered-failover or load-balancing outbound:
   // both compile to urltest (frequent probing). Say so plainly
@@ -934,6 +934,13 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
               : const <String>[],
           chainNodeIds:
               _isChain ? List<String>.of(old!.chainNodeIds) : const <String>[],
+          // The pool's front chain is edited from the pool
+          // panel, not here: rebuilding the pool for a member
+          // edit / rename must carry it over verbatim instead
+          // of silently dropping the chain.
+          frontChainHops: old == null
+              ? const <ChainHop>[]
+              : List<ChainHop>.of(old.frontChainHops),
           sourceSubscriptionIds: preserve
               ? List<String>.of(old!.sourceSubscriptionIds)
               : dynamicSave
@@ -1179,8 +1186,9 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     if (widget.existing!.isDedicatedPool) {
       return '专属出口：只给当前规则用，改这里只影响这条规则。';
     }
-    return '共用出口：改这里，用它的规则一起变。'
-        '想只改一条规则，在规则里改成专属，会复制一份只给那条规则。';
+    return '共用出口：改这里，用它的规则一起变；若它是默认出口，'
+        '未命中规则的流量也走它。想只改一条规则，在规则里改成专属，'
+        '会复制一份只给那条规则。';
   }
 
   /// 出口走向一行大白话：流量从本机经本池到目标，中间那一
@@ -1200,7 +1208,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     }
     if (_currentNodeId == null) return '走向：本机 → 本池（还没定当前选中）→ 目标';
     if (_selector != SelectorType.manual) {
-      return '走向：本机 → 本池按测速选出的节点（当前选中 $_currentName）→ 目标';
+      return '走向：本机 → 本池按测速选出的节点（手动落位 $_currentName）→ 目标';
     }
     if (_currentNodeId == kDirectMemberId) {
       return '走向：本机 → 直连 DIRECT（不经代理）→ 目标';
@@ -1291,7 +1299,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
             const SizedBox(height: AppSpacing.sm),
             Text(
               '这个池原来还有手动指定或排除的节点，现在都按勾选显示。'
-              '点筛选条件会只勾命中的；手动改勾选会转成手动集。'
+              '点筛选条件会只勾命中的；手动改勾选会改成按勾选保存。'
               '不动成员保存，原来的定义原样保留。',
               style: AppText.of(context).caption(),
             ),
@@ -1319,7 +1327,13 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         ? '先勾选节点，第一个勾选的会自动成为当前选中。'
         : _selector == SelectorType.manual
             ? '手动模式固定用它。点已勾选节点可改当前选中；移出它会自动落到第一个勾选的。'
-            : '现在按测速自动选；点已勾选节点可改当前选中，切到手动时固定用它。';
+            : '现在按测速自动选，实际出口以测速结果为准；'
+                '点已勾选节点可改落位，切到手动时固定用它。';
+    // 非手动模式下这个名字只是切回手动时的落位，不是此刻
+    // 在走的出口，标题不能叫「当前选中」误导。
+    final String title = _selector == SelectorType.manual
+        ? '当前选中：$_currentName · $count'
+        : '手动落位：$_currentName · $count';
     return Container(
       key: const ValueKey<String>('pool-editor-current'),
       width: double.infinity,
@@ -1336,7 +1350,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            '当前选中：$_currentName · $count',
+            title,
             style: AppText.of(context)
                 .bodySmall()
                 .copyWith(fontWeight: FontWeight.w600),
@@ -1392,7 +1406,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                     .copyWith(fontWeight: FontWeight.w600),
               ),
               Text(
-                '开：首页能看到这个池。关：只在这里管理，池本身不受影响。',
+                '开：在首页其他路线里显示这个池。关：首页不重复显示，'
+                '池和规则都不受影响；默认出口卡不受此开关影响。',
                 style: AppText.of(context).caption(),
               ),
             ],

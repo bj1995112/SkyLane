@@ -208,7 +208,7 @@ void main() {
     expect(find.textContaining('共用池 · 2条规则在用'), findsOneWidget);
     await _openPanel(tester);
     expect(find.text('JP 02'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
+    expect(find.textContaining('实际走向：本机 →'),
         findsOneWidget);
     final Finder panelSwitch =
         find.byKey(const ValueKey<String>('pool-panel-policies-enabled'));
@@ -253,7 +253,7 @@ void main() {
 
     await _openRule(tester, '规则A');
     expect(find.text('JP 02'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'),
+    expect(find.textContaining('实际走向：本机 →'),
         findsOneWidget);
     await _saveRule(tester);
 

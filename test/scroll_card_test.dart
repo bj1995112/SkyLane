@@ -361,8 +361,9 @@ void main() {
     });
 
     testWidgets(
-        'long text wraps in full in folded, expanded-all and '
-        'expandScroll; never ellipsis-cropped', (WidgetTester tester) async {
+        'long text wraps in full; screen height fixed at the '
+        'configured rows, continuation scrolls in; never ellipsis',
+        (WidgetTester tester) async {
       const String longValue = '香港高速专线节点名称很长很长很长很长很长很长'
           '很长很长很长很长很长很长很长很长';
       const List<ScrollInfoLine> lines = <ScrollInfoLine>[
@@ -380,39 +381,80 @@ void main() {
           .getSize(find.byKey(const ValueKey<String>('scroll-info-line-0')))
           .height;
 
-      // 折叠上下滚动：长行换行全文，不省略裁切，
-      // 行与屏随换行长高。
+      // Baseline: short lines, 2 configured rows.
+      await _pumpScreen(tester, lines: _lines(3));
+      final double shortScreenHeight = screenHeight();
+
+      // 折叠上下滚动：长行换行全文不省略，但屏高固定
+      // 为设定 2 行，与短行同高，不再一会儿两行一会儿
+      // 三行。长行占满两视觉行，成员还没进来。
       await _pumpScreen(tester, lines: lines);
       Text text = tester.widget<Text>(longText());
       expect(text.maxLines, isNull);
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
+      expect(firstRowHeight(), greaterThan(shortScreenHeight / 2));
       final double foldedScreenHeight = screenHeight();
-      final double foldedRowHeight = firstRowHeight();
+      expect(foldedScreenHeight, closeTo(shortScreenHeight, 0.01));
+      expect(find.textContaining('45节点'), findsNothing);
 
-      // 展开全显不滚：换行全文可见，行与屏随内容长高，
+      // 上滚一视觉行：长行续行留在屏内，成员滚进来，
+      // 屏高不变；再滚一行成员/延迟同屏，屏高仍不变。
+      await _step(tester);
+      expect(screenHeight(), closeTo(foldedScreenHeight, 0.01));
+      expect(find.textContaining('45节点'), findsOneWidget);
+      await _step(tester);
+      expect(screenHeight(), closeTo(foldedScreenHeight, 0.01));
+      expect(find.textContaining('45节点'), findsOneWidget);
+      expect(find.textContaining('38 ms'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 行数调整不受影响：设定 3 行屏就高一行，
+      // 长行两视觉行 + 成员同屏。
+      await _pumpScreen(tester, lines: lines, settings: _fast(lines: 3));
+      expect(screenHeight(), greaterThan(foldedScreenHeight));
+      expect(find.textContaining('45节点'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 淡入/翻页同样固定屏高。
+      for (final ScrollCardMode mode in <ScrollCardMode>[
+        ScrollCardMode.fade,
+        ScrollCardMode.flip,
+      ]) {
+        await _pumpScreen(tester, lines: lines, settings: _fast(mode: mode));
+        expect(screenHeight(), closeTo(foldedScreenHeight, 0.01),
+            reason: mode.name);
+        await _step(tester);
+        expect(screenHeight(), closeTo(foldedScreenHeight, 0.01),
+            reason: mode.name);
+        expect(tester.takeException(), isNull);
+      }
+
+      // 展开全显不滚：换行全文可见，屏随全部内容长高，
       // 其余行也全显。
       await _pumpScreen(tester, lines: lines, expanded: true);
       text = tester.widget<Text>(longText());
       expect(text.maxLines, isNull);
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
-      expect(firstRowHeight(), greaterThanOrEqualTo(foldedRowHeight));
       expect(screenHeight(), greaterThan(foldedScreenHeight));
       expect(find.textContaining('45节点'), findsOneWidget);
       expect(find.textContaining('38 ms'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // expandScroll 开：展开仍滚动口径，长行同样
-      // 换行全文，行高/屏高与折叠一致。
+      // expandScroll 开：展开仍滚动口径，屏高与折叠
+      // 一致固定，续行滚入后成员才出现。
       await _pumpScreen(tester,
           lines: lines, settings: _fast(expandScroll: true), expanded: true);
       text = tester.widget<Text>(longText());
       expect(text.maxLines, isNull);
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
-      expect(firstRowHeight(), foldedRowHeight);
-      expect(screenHeight(), foldedScreenHeight);
+      expect(screenHeight(), closeTo(foldedScreenHeight, 0.01));
+      expect(find.textContaining('45节点'), findsNothing);
+      await _step(tester);
+      expect(find.textContaining('45节点'), findsOneWidget);
+      expect(screenHeight(), closeTo(foldedScreenHeight, 0.01));
       expect(tester.takeException(), isNull);
       await _dispose(tester);
     });

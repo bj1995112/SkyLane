@@ -91,7 +91,7 @@ void main() {
     });
   });
 
-  testWidgets('PoolStandardCard 展开三段信息内容操作，槽位操作折叠展开同一批', (WidgetTester tester) async {
+  testWidgets('PoolStandardCard 展开三段信息/池设置/引用与管理，槽位操作折叠展开同一批', (WidgetTester tester) async {
     Widget card(bool expanded) => MaterialApp(
           theme: AppTheme.light(),
           home: Scaffold(
@@ -138,7 +138,7 @@ void main() {
 
     await tester.pumpWidget(card(false));
     await tester.pump(const Duration(milliseconds: 300));
-    // 折叠：编辑（只文字）/测速在模板槽位，内容/操作段不出现。
+    // 折叠：编辑（只文字）/测速在模板槽位，池设置/引用与管理段不出现。
     expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(find.text('成员列表'), findsNothing);
@@ -152,15 +152,15 @@ void main() {
         .dy;
     final double opsY = tester
         .getTopLeft(
-            find.byKey(const ValueKey<String>('pool-card-section-pool-a-操作')))
+            find.byKey(const ValueKey<String>('pool-card-section-pool-a-引用与管理')))
         .dy;
     final double contentY = tester
         .getTopLeft(
-            find.byKey(const ValueKey<String>('pool-card-section-pool-a-内容')))
+            find.byKey(const ValueKey<String>('pool-card-section-pool-a-池设置')))
         .dy;
-    // 滚动卡展开：信息 → 内容（只信息）→ 操作；
+    // 滚动卡展开：信息 → 池设置（只信息）→ 引用与管理；
     // 编辑/测速走模板槽位参与下区横排（不藏
-    // 更多、不上移操作段），各只出现一次，编辑无笔图标。
+    // 更多、不上移引用与管理段），各只出现一次，编辑无笔图标。
     expect(infoY, lessThan(contentY));
     expect(contentY, lessThan(opsY));
     expect(find.text('编辑'), findsOneWidget);
@@ -174,7 +174,7 @@ void main() {
         File('lib/ui/pages/subscriptions_page.dart').readAsStringSync();
     expect(source, isNot(contains('剥离单一')));
     expect(source, isNot(contains('detach-single')));
-    expect(source, contains('手动选一个节点就是单节点'));
+    expect(source, contains('换节点点操作段「换节点」；改成池出口点「改专属 / 改共用」。'));
     expect(source, contains("'改专属'"));
     expect(source, contains("'改共用'"));
     // 链编辑选节点走统一 NodePickerList，不另造选节点 UI。
@@ -244,11 +244,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // 模板 browse：测速全部节点 + 改测速链接第一屏可见，
+    // 模板 browse：测速 + 改测速链接第一屏可见，
     // 无池属性/勾选框。
     expect(find.byKey(const ValueKey<String>('node-template-probe')),
         findsOneWidget);
-    expect(find.text('测速全部节点'), findsOneWidget);
+    expect(find.text('测速'), findsOneWidget);
     expect(find.textContaining('测速测全部节点'), findsOneWidget);
     expect(find.text('改测速链接'), findsOneWidget);
     expect(find.byType(Checkbox), findsNothing);

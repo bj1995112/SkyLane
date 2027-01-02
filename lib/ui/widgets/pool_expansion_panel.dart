@@ -3,15 +3,17 @@ import 'package:flutter/material.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
+import '../../core/chain_hops.dart';
 import '../../core/models.dart' as core;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart' show AppSettings;
 import '../../data/node_probe.dart';
 import '../mock_data.dart';
+import 'chain_hops_editor.dart';
 import 'common_widgets.dart';
-import 'manual_failover_switch.dart';
 import 'node_picker.dart';
 import 'pool_card.dart';
+import 'pool_editor_sheet.dart' show inactiveDedicatedPoolDeletePlan;
 
 /// Selector mode label shown on pool cards / in the shared panel:
 /// 自动最优 / 智能选择 / 手动选择 / 故障转移 / 负载均衡.
@@ -192,8 +194,7 @@ bool poolIsDefaultExit(core.RoutingProfile profile, core.ExitPool pool) =>
 /// 设为默认出口 is offered only for a stored, non-exclusive
 /// pool: a rule's exclusive pool serves that one rule and
 /// must never silently become the unmatched-traffic exit.
-bool poolCanSetDefaultExit(core.ExitPool pool) =>
-    !pool.isDedicatedPool;
+bool poolCanSetDefaultExit(core.ExitPool pool) => !pool.isDedicatedPool;
 
 /// Point the profile's final exit at [pool] and clear
 /// final-direct, through [EngineController.applyProfile] —
@@ -321,7 +322,7 @@ bool poolDefinitionUnchanged(core.ExitPool a, core.ExitPool b) {
 /// selection / member count / health / mode / flow, carries
 /// the mode control （自动 / 智能 / 手动 / 故障转移 / 负载均衡）,
 /// the action capsules （编辑出口池 / 测速本池 / 设为默认出口）,
-/// the 启用策略 switch and the scope note — and no member
+/// the 引用规则参与匹配 switch and the scope note — and no member
 /// list: no search / sort / locate / paging / exclude rows,
 /// and no tap-to-pin. Choosing or changing nodes, adding or
 /// removing members and excluding nodes all go through
@@ -397,7 +398,7 @@ class PoolExpansionPanel extends StatefulWidget {
   /// (folded and expanded alike). The panel then repeats
   /// none of it: no current-node banner, no member/health
   /// recount and no edit / speed / set-default capsule row.
-  /// The mode control, the 启用策略 switch, the scope note,
+  /// The mode control, the policies switch, the scope note,
   /// the flow line and the edit-entry note stay.
   ///
   /// False (default) for standalone panels — picker sheets
@@ -904,34 +905,46 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       widget.engine?.manualFailoverEnabled ??
       true;
 
-  void _setManualFailoverEnabled(bool value) {
-    if (_controller != null) {
-      _controller!
-          .updateSettings((AppSettings s) => s.manualFailoverEnabled = value);
-    } else {
-      widget.engine?.setManualFailoverEnabled(value);
-    }
-    if (mounted) setState(() {});
-  }
-
-  /// Five mode segments without label folding: one row only
-  /// when it is wide enough for 故障转移 / 负载均衡 to stay on
-  /// one line; on phone-width cards (the panel sits inside
-  /// two card paddings) it splits 3 + 2 — 自动/智能/手动 over
-  /// 故障转移/负载均衡 — each label whole, never wrapped to
-  /// two lines inside its segment.
+  /// Five mode segments in one row （一行五档，定版）:
+  /// 自动 / 智能 / 手动 / 故障转移 / 负载均衡排一行，段宽按
+  /// 标签量测宽度分配（两字档窄、四字档宽）、段内边距收紧
+  /// 到 xxs，手机卡内宽下每个标签都整行放得下。Only when
+  /// the measured labels truly cannot all stay whole in one
+  /// row — narrow screen, large text scale, or long English
+  /// labels — does it fall back to 3 + 2 rows instead of
+  /// wrapping or ellipsizing a label.
   Widget _modeSegmentsControl() {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double textScale =
-            MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
-        final bool oneRow = constraints.maxWidth >= 440 * textScale;
         final String selected = _segmentOfMode(_group.mode);
-        if (oneRow) {
+        final TextStyle labelStyle = AppText.of(context).body().copyWith(
+              fontSize: AppType.bodyCompact,
+              fontWeight: FontWeight.w600,
+            );
+        final List<double> labelWidths = <double>[];
+        for (final String option in _modeSegments) {
+          final TextPainter painter = TextPainter(
+            text: TextSpan(text: context.tr(option), style: labelStyle),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout();
+          labelWidths.add(painter.width);
+          painter.dispose();
+        }
+        // Track padding (xs both sides) + every label whole
+        // plus its xxs segment padding.
+        final double oneRowWidth = AppSpacing.xs * 2 +
+            labelWidths.fold<double>(
+                0, (double sum, double w) => sum + w + AppSpacing.xxs * 2);
+        if (constraints.maxWidth >= oneRowWidth) {
           return SegmentedCapsule(
             options: _modeSegments,
             selected: selected,
             onSelected: _switchSegment,
+            segmentHorizontalPadding: AppSpacing.xxs,
+            flexes: <int>[
+              for (final double w in labelWidths) (w + AppSpacing.md).round(),
+            ],
           );
         }
         return Column(
@@ -972,22 +985,410 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         Text(_modeNote, style: AppText.of(context).caption()),
         if (_group.mode == '手动选择') ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          ManualFailoverSwitchRow(
-            subtitle: context.pick(
-              '全局开关：改动立即生效，影响所有手动模式的池。',
-              'Global switch: applies immediately to every manual-mode pool.',
+          // 全局开关只留设置页，池卡只显示状态，不在每个
+          // 手动池重复放一个全局开关（规则第 7 节）。
+          Text(
+            context.pick(
+              '手动故障切换：${_manualFailoverEnabled ? '已开启' : '已关闭'}'
+                  '（全局设置，在设置里改）',
+              'Manual fault switching: '
+                  '${_manualFailoverEnabled ? 'on' : 'off'} '
+                  '(global setting, change it in Settings)',
             ),
-            value: _manualFailoverEnabled,
-            onChanged: _setManualFailoverEnabled,
-            event: widget.isPool
-                ? widget.engine?.latestManualFailoverForPool(_group.id)
-                : null,
+            style: AppText.of(context).caption(),
           ),
+          if (widget.isPool &&
+              widget.engine?.latestManualFailoverForPool(_group.id) !=
+                  null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              widget.engine!
+                  .latestManualFailoverForPool(_group.id)!
+                  .describe(english: context.l10n.isEnglish),
+              key: const ValueKey<String>('manual-failover-event'),
+              style: AppText.of(context)
+                  .caption(context.palette.accentCyan)
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
+          ],
           const SizedBox(height: AppSpacing.sm),
           _capsuleAction(
             Icons.autorenew_outlined,
             _restoreLabel,
             _restoreAuto,
+          ),
+        ],
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Pool front chain （出口池链式代理入口，定版：池模式正下方一整行）
+  // ------------------------------------------------------------------
+
+  /// The 链式代理 entry shows only for a real stored pool
+  /// edited in place: draft panels (rule editor / 首页规则
+  /// 指定） write to a draft or a direct pin, so a front chain
+  /// saved here would land on the stored pool behind the
+  /// draft's back; a chain pool is itself a chain and keeps
+  /// its original edit entry instead.
+  bool get _showPoolChainEntry =>
+      widget.isPool &&
+      widget.engine != null &&
+      widget.draftPool == null &&
+      widget.onDraftModeChanged == null &&
+      widget.onDraftPoliciesEnabledChanged == null &&
+      widget.onSelectionOverride == null &&
+      !_group.isChain &&
+      _pool != null;
+
+  /// Live path summary for this pool's front chain, precise
+  /// to the node each pool hop currently dials through (the
+  /// engine's current-exit resolver, same wording as the
+  /// editor's path diagram); a pool that has not picked a
+  /// node yet says 待选节点 instead of guessing. The tail
+  /// names this pool's own current node the same way.
+  String _poolChainPathSummary(
+    core.ExitPool pool,
+    List<core.ChainHop> hops,
+  ) {
+    final EngineController? engine = widget.engine;
+    String? nodeNameOf(String? id) {
+      if (id == null) return null;
+      for (final core.ProxyNode node in _controller?.allNodes ??
+          engine?.nodes ??
+          const <core.ProxyNode>[]) {
+        if (node.id == id) return node.name;
+      }
+      return null;
+    }
+
+    String currentNameOf(core.ExitPool hopPool) {
+      final CurrentExit current = engine?.currentExitOf(hopPool) ??
+          const CurrentExit(null, CurrentExitBasis.none);
+      if (current.node != null) return current.node!.name;
+      if (current.isDirect) return '直连';
+      if (current.isReject) return '拦截';
+      return '待选节点';
+    }
+
+    final List<String> segments = <String>['本机'];
+    int concreteIndex = 0;
+    for (final core.ChainHop hop in hops) {
+      switch (hop.mode) {
+        case core.ChainFrontMode.none:
+          break;
+        case core.ChainFrontMode.inherit:
+          segments.add('出口自带前置（无）');
+        case core.ChainFrontMode.node:
+          concreteIndex++;
+          final String? name = nodeNameOf(hop.nodeId);
+          segments.add(
+            name == null
+                ? '第$concreteIndex跳 · 失效节点（已删除）'
+                : '第$concreteIndex跳 · $name（指定节点）',
+          );
+        case core.ChainFrontMode.pool:
+          concreteIndex++;
+          final core.ExitPool? hopPool =
+              engine?.profile.poolOrPreservedById(hop.poolId);
+          if (hopPool == null) {
+            segments.add('第$concreteIndex跳 · 失效池（已删除）');
+          } else {
+            final String current = currentNameOf(hopPool);
+            segments.add(
+              current == '待选节点'
+                  ? '第$concreteIndex跳 · ${hopPool.name} · 待选节点'
+                  : '第$concreteIndex跳 · $current（经过池「${hopPool.name}」）',
+            );
+          }
+      }
+    }
+    if (concreteIndex == 0) segments.add('未添加跳');
+    segments.add('出口「${pool.name}」· ${currentNameOf(pool)}');
+    segments.add('目标');
+    return segments.join(' → ');
+  }
+
+  /// Save [hops] as this pool's front chain (empty = off)
+  /// through the one pool-write path and report the scope:
+  /// a shared pool's chain is followed by every rule
+  /// referencing it, a dedicated pool's only by its rule,
+  /// the default pool's also by unmatched traffic
+  /// ([_scopePhrase] wording, same as mode edits).
+  void _savePoolChain(core.ExitPool pool, List<core.ChainHop> hops,
+      {List<core.ChainHop>? undoHops}) {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    final String scope = _scopePhrase;
+    engine.upsertPool(pool.copyWith(frontChainHops: hops));
+    if (!mounted) return;
+    setState(() {});
+    if (hops.isEmpty && undoHops != null && undoHops.isNotEmpty) {
+      showSkyUndoSnackBar(
+        context,
+        '「${pool.name}」链式代理已关闭，本池直连拨号（$scope）'
+        '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
+        onUndo: () {
+          final core.ExitPool? current =
+              engine.profile.poolOrPreservedById(pool.id);
+          if (current != null) _savePoolChain(current, undoHops);
+        },
+      );
+      return;
+    }
+    showSkySnackBar(
+      context,
+      hops.isEmpty
+          ? '「${pool.name}」链式代理已关闭，本池直连拨号（$scope）'
+              '${widget.connected ? '，配置热重载中' : '，下次连接生效'}'
+          : '「${pool.name}」链式代理已保存：'
+              '${_poolChainPathSummary(pool, hops)}（$scope）'
+              '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
+    );
+  }
+
+  /// Chain editor sheet: the same shared [ChainHopsEditor]
+  /// as the rule editor, opened with the chain already on
+  /// (from the entry switch or 编辑链）. Cancelling saves
+  /// nothing — a chain that was off stays off. Saving
+  /// validates with [chainHopsError] first and blocks in
+  /// place with the reason, exactly like the node upstream
+  /// sheet; this pool itself is barred as a hop
+  /// ([ChainHopsEditor.exitPoolId]) so it cannot front
+  /// itself into a loop.
+  Future<void> _openPoolChainEditor(core.ExitPool pool) async {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    final List<core.ExitPool> pools = engine.profile.pools;
+    List<core.ProxyNode> membersOf(core.ExitPool p) => engine.poolMembers(p);
+    // Candidates from the same node set the compiler receives
+    // (enabled sources, hidden nodes out), like _pickDetour;
+    // stored-hop labels still resolve against allNodes so a
+    // stale hop can be named in the notice.
+    final List<core.ProxyNode> nodes =
+        _controller?.visibleNodes ?? engine.nodes;
+    core.ProxyNode? nodeById(String? id) {
+      if (id == null) return null;
+      for (final core.ProxyNode node in _controller?.allNodes ?? engine.nodes) {
+        if (node.id == id) return node;
+      }
+      return null;
+    }
+
+    final ({List<core.ChainHop> hops, String? notice}) sanitized =
+        sanitizeChainHops(
+      pool.frontChainHops,
+      pools: pools,
+      exitPoolId: pool.id,
+      membersOf: membersOf,
+      nodeById: nodeById,
+      nodeCandidates: chainNodeCandidates(nodes),
+    );
+    bool chainOn = true;
+    List<core.ChainHop> hops = sanitized.hops;
+    String? error;
+    final String scope = _scopePhrase;
+    final bool? saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.cardPadding,
+                      AppSpacing.s10,
+                      AppSpacing.cardPadding,
+                      AppSpacing.xl,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.pick(
+                            '链式代理 · 「${pool.name}」池',
+                            'Chain proxy · "${pool.name}" pool',
+                          ),
+                          style: AppText.of(context)
+                              .pageTitle()
+                              .copyWith(fontSize: AppType.metricLarge),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          '流量先经各跳再到「${pool.name}」池（$scope）；'
+                          '同一节点/池不能重复成环，本池不能当自己的前置，'
+                          '失效的跳保存前会拦下说明。',
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontSize: AppType.bodyCompact),
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+                        ChainHopsEditor(
+                          enabled: chainOn,
+                          onEnabledChanged: (bool v) =>
+                              setSheetState(() => chainOn = v),
+                          hops: hops,
+                          onHopsChanged: (List<core.ChainHop> v) =>
+                              setSheetState(() => hops = v),
+                          pools: pools,
+                          membersOf: membersOf,
+                          nodes: nodes,
+                          exitLabel: pool.name,
+                          exitPoolId: pool.id,
+                          selfFrontNames: const <String>[],
+                          offSubtitle: '关：本池直连拨号，不经任何前置跳。',
+                          controller: _controller,
+                          latencyOf: _controller == null
+                              ? null
+                              : (String id) => _controller!.latencyOf(id),
+                          initialNotice: sanitized.notice,
+                          poolCurrentExitNameOf: (core.ExitPool p) =>
+                              engine.currentExitOf(p).node?.name,
+                        ),
+                        if (error != null) ...<Widget>[
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            error!,
+                            style: AppText.of(context)
+                                .caption()
+                                .copyWith(color: context.palette.danger),
+                          ),
+                        ],
+                        const SizedBox(height: AppSpacing.md),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 44),
+                              ),
+                              onPressed: () => Navigator.of(context).pop(false),
+                              child: Text(context.tr('取消')),
+                            ),
+                            const SizedBox(width: AppSpacing.sm),
+                            FilledButton(
+                              onPressed: () {
+                                if (chainOn) {
+                                  final String? chainError = chainHopsError(
+                                    hops,
+                                    pools: pools,
+                                    exitPoolId: pool.id,
+                                    membersOf: membersOf,
+                                    nodeById: nodeById,
+                                    nodeCandidates: chainNodeCandidates(nodes),
+                                  );
+                                  if (chainError != null) {
+                                    setSheetState(() => error = chainError);
+                                    return;
+                                  }
+                                }
+                                Navigator.of(context).pop(true);
+                              },
+                              child: Text(context.tr('保存')),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (saved != true || !mounted) return;
+    // Re-read the stored pool: it may have been edited while
+    // the sheet was open, and only the chain is ours to write.
+    // A pool deleted meanwhile is not resurrected by saving.
+    final core.ExitPool? current = engine.profile.poolOrPreservedById(pool.id);
+    if (current == null) {
+      showSkySnackBar(context, '「${pool.name}」池已被删除，链式代理未保存');
+      return;
+    }
+    _savePoolChain(
+      current,
+      chainOn ? hops : const <core.ChainHop>[],
+    );
+  }
+
+  /// The one-row 链式代理 entry under 池模式 （定版）: title +
+  /// one-line scope note + switch; when on, the live path
+  /// summary and 编辑链 unfold below it. Switching on opens
+  /// the editor sheet (cancel keeps it off); switching off
+  /// clears the stored hops at once and says so.
+  Widget _poolChainEntry() {
+    final core.ExitPool pool = _pool!;
+    final bool on = pool.frontChainHops.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    context.pick('链式代理', 'Chain proxy'),
+                    style: AppText.of(context)
+                        .body()
+                        .copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    context.pick(
+                      '开后流量先经各跳再到本池，关时本池直连拨号'
+                          '（$_scopePhrase）。',
+                      'When on, traffic reaches this pool through '
+                          'the hops first; off dials direct.',
+                    ),
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              key: const ValueKey<String>('pool-panel-front-chain-switch'),
+              value: on,
+              onChanged: (bool v) {
+                if (v) {
+                  _openPoolChainEditor(pool);
+                } else {
+                  _savePoolChain(pool, const <core.ChainHop>[],
+                      undoHops: pool.frontChainHops);
+                }
+              },
+            ),
+          ],
+        ),
+        if (on) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            _poolChainPathSummary(pool, pool.frontChainHops),
+            key: const ValueKey<String>('pool-panel-front-chain-path'),
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          KeyedSubtree(
+            key: const ValueKey<String>('pool-panel-front-chain-edit'),
+            child: _capsuleAction(
+              Icons.account_tree_outlined,
+              '编辑链',
+              () => _openPoolChainEditor(pool),
+            ),
           ),
         ],
       ],
@@ -1076,14 +1477,247 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
   }
 
+  /// 影响范围只在池设置区顶说一次（规则第 7 节）。
+  String get _scopeNote {
+    if (_isDraft || _isDraftMode) {
+      return context.pick('保存规则后生效。', 'Applies when the rule is saved.');
+    }
+    final core.ExitPool? pool = _pool;
+    if (pool == null) {
+      return context.pick(
+        '编辑成员 / 排除 / 模式会影响使用本分组的 ${_group.ruleCount} 条规则。',
+        'Editing members, exclusions or mode affects the '
+            '${_group.ruleCount} rules using this group.',
+      );
+    }
+    if (pool.isDedicatedPool) {
+      return context.pick(
+          '专属出口：只影响对应规则。', 'Dedicated exit: affects only its rule.');
+    }
+    final int refs = widget.engine?.profile.policiesUsingPool(pool.id).length ??
+        _group.ruleCount;
+    return context.pick(
+      '共用出口：这里的修改会影响引用它的 $refs 条规则。'
+          '${_isDefaultPool ? '它还是默认出口，未命中规则的流量也走它。' : ''}',
+      'Shared exit: changes here affect the $refs rules using it.'
+          '${_isDefaultPool ? ' It is also the default exit.' : ''}',
+    );
+  }
+
+  /// 实际走向只留一条精确路径：开链时链入口下已有完整路径，
+  /// 这里返回 null 不重复；没选出节点写「待选节点」。
+  String? get _actualFlowLine {
+    final ExitGroup group = _group;
+    if (group.isChain) {
+      final String hops = group.chainIds.isEmpty
+          ? '暂无跳'
+          : group.chainIds.map(_nodeName).join(' → ');
+      return context.pick(
+        '实际走向：本机 → $hops → 目标（最后一跳为出口）',
+        'Actual flow: this device → $hops → target (last hop exits)',
+      );
+    }
+    final core.ExitPool? pool = _pool;
+    if (pool != null && pool.frontChainHops.isNotEmpty) return null;
+    final CurrentExit current = _currentExit;
+    final String node = current.node?.name ??
+        (current.isDirect
+            ? '直连'
+            : current.isReject
+                ? '拦截'
+                : group.candidateIds.isEmpty
+                    ? '暂无节点'
+                    : '待选节点');
+    return context.pick(
+      '实际走向：本机 → $node → 目标',
+      'Actual flow: this device → $node → target',
+    );
+  }
+
+  /// 异常排前面：无成员 / 未被使用 / 停用 / 链失效跳，
+  /// 正常池不显示、不占高。
+  String? get _anomalyLine {
+    final ExitGroup group = _group;
+    if (group.isChain &&
+        group.chainIds.any((String id) => _nodeByIdOrNull(id) == null)) {
+      return '代理链有失效跳，整条链不可用；点「编辑」换跳。';
+    }
+    if (!group.isChain && group.candidateIds.isEmpty) {
+      return '池内暂无节点，点「编辑」添加。';
+    }
+    final core.ExitPool? pool = _pool;
+    final profile = widget.engine?.profile;
+    if (pool != null && profile != null && !_isDraft && !_isDraftMode) {
+      if (profile.isUnusedPool(pool)) {
+        return '没有规则引用本池，可在「引用与管理」删除未被使用池。';
+      }
+      if (profile.isPoolInactive(pool)) {
+        return '本池已停用（规则已关闭或已不使用该池），可在「引用与管理」删除停用池。';
+      }
+    }
+    return null;
+  }
+
+  void _writePool(core.ExitPool pool) {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    if (engine.profile.isPreservedTemplatePool(pool.id)) {
+      engine.applyProfile(engine.profile.copyWith(
+        preservedBuiltinPools: <String, core.ExitPool>{
+          ...engine.profile.preservedBuiltinPools,
+          pool.id: pool,
+        },
+      ));
+    } else {
+      engine.upsertPool(pool);
+    }
+  }
+
+  bool get _showHomeRow =>
+      widget.embeddedInStandardCard &&
+      widget.isPool &&
+      widget.engine != null &&
+      widget.draftPool == null &&
+      widget.onDraftModeChanged == null &&
+      widget.onDraftPoliciesEnabledChanged == null &&
+      widget.onSelectionOverride == null &&
+      _pool != null;
+
+  Widget _showOnHomeRow() {
+    final core.ExitPool pool = _pool!;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                context.pick('显示在首页', 'Show on home'),
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                context.pick(
+                  '开：在首页其他路线里显示这个池。关：首页不重复显示，'
+                      '池和规则都不受影响；默认出口卡不受此开关影响。',
+                  'On: shown under other routes on home; off: not '
+                      'repeated on home, pool and rules unaffected; '
+                      'the default-exit card ignores this switch.',
+                ),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ),
+        Switch(
+          key: ValueKey<String>('show-on-home-${pool.id}'),
+          value: pool.showOnHome,
+          onChanged: (bool value) {
+            _writePool(pool.copyWith(showOnHome: value));
+            if (mounted) setState(() {});
+            showSkySnackBar(
+              context,
+              value
+                  ? '「${pool.name}」已显示在首页其他路线'
+                  : _isDefaultPool
+                      ? '已关闭首页其他路线显示，默认出口卡不受影响'
+                      : '已关闭首页显示，池和规则不受影响',
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// 引用本池的规则参与匹配：写清已启用几条 / 部分启用，
+  /// 拨动是全部启用/关闭并可撤销（恢复拨动前混合状态）。
+  /// 规则编辑草稿里仍是本规则自己的「启用策略」开关。
+  Widget _policiesRow() {
+    final ExitGroup group = _group;
+    if (_isDraft) {
+      return Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('启用策略',
+                    style: AppText.of(context)
+                        .body()
+                        .copyWith(fontWeight: FontWeight.w600)),
+                Text(
+                  '与规则编辑器下方「启用」是同一开关，只作用于本规则',
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const ValueKey<String>('pool-panel-policies-enabled'),
+            value: group.policiesEnabled!,
+            onChanged: (bool v) =>
+                widget.onDraftPoliciesEnabledChanged?.call(v),
+          ),
+        ],
+      );
+    }
+    final List<core.FlowPolicy> bound =
+        widget.engine?.profile.policiesUsingPool(group.id) ??
+            const <core.FlowPolicy>[];
+    final int enabled = bound.where((core.FlowPolicy p) => p.enabled).length;
+    final bool partial = enabled > 0 && enabled < bound.length;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                context.pick('引用本池的规则参与匹配', 'Rules using this pool match'),
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                bound.isEmpty
+                    ? '暂无规则引用本池'
+                    : '已启用 $enabled/${bound.length}'
+                        '${partial ? ' · 部分启用' : ''}'
+                        '；拨动将全部${enabled == bound.length ? '关闭' : '启用'}，'
+                        '出口池保留',
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ),
+        Switch(
+          key: const ValueKey<String>('pool-panel-policies-enabled'),
+          value: group.policiesEnabled!,
+          onChanged: (bool v) {
+            final EngineController engine = widget.engine!;
+            final core.RoutingProfile before = engine.profile;
+            engine.setPoolPoliciesEnabled(group.id, v);
+            if (mounted) setState(() {});
+            showSkyUndoSnackBar(
+              context,
+              v
+                  ? '引用「${group.name}」的 ${bound.length} 条规则已全部启用'
+                  : '引用「${group.name}」的 ${bound.length} 条规则已全部关闭，不参与匹配（出口池保留）',
+              onUndo: () => engine.applyProfile(before),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ExitGroup group = _group;
     final List<String> memberIds = group.allCandidateIds.isEmpty
         ? group.candidateIds
         : group.allCandidateIds;
-    // Edit entry everywhere: pen icon + 「编辑」 only
-    // （定版：去长文案，池/链同一按钮）.
     const String editLabel = '编辑';
     final bool embedded = widget.embeddedInStandardCard;
     final bool showPoliciesSwitch = widget.isPool &&
@@ -1094,80 +1728,56 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         (widget.onEditPool != null ||
             widget.onSpeedTestGroup != null ||
             _canSetDefaultExit);
-    final CurrentExit current = _currentExit;
+    final String? anomaly = _anomalyLine;
+    final String? flow = _actualFlowLine;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (group.isChain) ...<Widget>[
+        if (anomaly != null) ...<Widget>[
           Text(
-            '代理链 · ${group.chainIds.map(_nodeName).join(' → ')}'
-            '（最后一跳为出口；改顺序/换跳点「$editLabel」，失效跳会让整条链不可用）',
+            anomaly,
+            style: AppText.of(context)
+                .caption(context.palette.warning)
+                .copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+        ],
+        // 影响范围区顶说一次。
+        if (widget.isPool) ...<Widget>[
+          Text(_scopeNote, style: AppText.of(context).caption()),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        if (group.isChain) ...<Widget>[
+          if (flow != null) ...<Widget>[
+            Text(flow, style: AppText.of(context).caption()),
+            const SizedBox(height: AppSpacing.xs),
+          ],
+          Text(
+            '任一跳失败，整条链断开，不会自动跳过。',
             style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.md),
         ] else ...<Widget>[
           _modeControl(),
           const SizedBox(height: AppSpacing.md),
+          if (_showPoolChainEntry) ...<Widget>[
+            _poolChainEntry(),
+            const SizedBox(height: AppSpacing.md),
+          ],
+          if (flow != null) ...<Widget>[
+            Text(flow, style: AppText.of(context).caption()),
+            const SizedBox(height: AppSpacing.md),
+          ],
         ],
-        // Standalone panel: edit / speed / set-default capsules
-        // hug the right edge in the same order the standard
-        // card's bottom bar allocates them. Embedded in a
-        // standard card they live in that bottom bar instead
-        // and are not repeated here; only the 启用策略 switch
-        // stays, right-aligned.
-        if (showCapsules || showPoliciesSwitch)
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              alignment: WrapAlignment.end,
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                if (!embedded && widget.onEditPool != null)
-                  _capsuleAction(
-                      Icons.edit_outlined, editLabel, widget.onEditPool),
-                if (!embedded && widget.onSpeedTestGroup != null)
-                  _capsuleAction(
-                    Icons.bolt_outlined,
-                    widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
-                    widget.speedTesting ? null : widget.onSpeedTestGroup,
-                  ),
-                if (!embedded && _canSetDefaultExit)
-                  _capsuleAction(
-                    _isDefaultPool
-                        ? Icons.check_circle_outline
-                        : Icons.outlined_flag_outlined,
-                    _isDefaultPool ? '已是默认出口' : '设为默认出口',
-                    _isDefaultPool ? null : _setAsDefaultExit,
-                  ),
-                if (showPoliciesSwitch)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Flexible(
-                        child:
-                            Text('启用策略', style: AppText.of(context).caption()),
-                      ),
-                      Switch(
-                        key: const ValueKey<String>(
-                            'pool-panel-policies-enabled'),
-                        value: group.policiesEnabled!,
-                        onChanged: (bool v) {
-                          if (_isDraft) {
-                            widget.onDraftPoliciesEnabledChanged?.call(v);
-                          } else {
-                            widget.engine!.setPoolPoliciesEnabled(group.id, v);
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
+        if (showPoliciesSwitch) ...<Widget>[
+          _policiesRow(),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        if (_showHomeRow) ...<Widget>[
+          _showOnHomeRow(),
+          const SizedBox(height: AppSpacing.md),
+        ],
         if (_isExclusivePool) ...<Widget>[
-          const SizedBox(height: AppSpacing.xs),
           Text(
             context.pick(
               '专属出口不能设默认出口，去共用出口改。',
@@ -1176,65 +1786,41 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             ),
             style: AppText.of(context).caption(),
           ),
+          const SizedBox(height: AppSpacing.md),
         ],
-        // The one scope note (mode note no longer repeats it):
-        // what editing this pool affects, stated once whether
-        // the edit entry is a panel capsule or the host card's
-        // bottom action.
-        if (widget.isPool && !group.isChain) ...<Widget>[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            _isDraftMode && !_isDraft
-                ? context.pick(
-                    '保存规则后生效。',
-                    'This edits this rule\'s own pool: mode changes '
-                        'update it in place (no new pool), the '
-                        'template pool is untouched. Pinning one '
-                        'node is direct.',
-                  )
-                : _isDraft
-                    ? context.pick(
-                        '保存规则后生效。',
-                        'Edits stay in this rule\'s own-pool draft: '
-                            'saving updates that pool in place '
-                            '(switching mode adds no pool); the '
-                            'template pool and other rules are '
-                            'unaffected. Pinning one node is direct.',
-                      )
-                    : _pool != null
-                        ? poolScopeNote(context, _pool!)
-                        : context.pick(
-                            '编辑成员 / 排除 / 模式会影响使用本分组的 '
-                                '${group.ruleCount} 条规则。',
-                            'Editing members, exclusions or mode '
-                                'affects the ${group.ruleCount} rules '
-                                'using this group.',
-                          ),
-            style: AppText.of(context).caption(),
+        // Standalone panel capsules (picker sheets / rule
+        // editor); embedded cards carry them in the bottom bar.
+        if (showCapsules)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (widget.onEditPool != null)
+                  _capsuleAction(
+                      Icons.edit_outlined, editLabel, widget.onEditPool),
+                if (widget.onSpeedTestGroup != null)
+                  _capsuleAction(
+                    Icons.bolt_outlined,
+                    widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
+                    widget.speedTesting ? null : widget.onSpeedTestGroup,
+                  ),
+                if (_canSetDefaultExit)
+                  _capsuleAction(
+                    _isDefaultPool
+                        ? Icons.check_circle_outline
+                        : Icons.outlined_flag_outlined,
+                    _isDefaultPool ? '已是默认出口' : '设为默认出口',
+                    _isDefaultPool ? null : _setAsDefaultExit,
+                  ),
+              ],
+            ),
           ),
-        ],
-        if (widget.isPool && group.policiesEnabled != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            _isDraft
-                ? context.pick(
-                    '「启用策略」与规则编辑器下方「启用」是同一开关，只作用于本规则，其他规则不受影响',
-                    'Enable policies is the same switch as Enabled '
-                        'in the rule editor, for this rule only; '
-                        'other rules are unaffected',
-                  )
-                : '关闭「启用策略」后，引用本池的 ${group.ruleCount} 条策略'
-                    '不参与匹配（出口池保留）',
-            style: AppText.of(context).caption(),
-          ),
-        ],
-        const SizedBox(height: AppSpacing.md),
-        // Information only from here: current selection
-        // (standalone), member / health counts (standalone —
-        // embedded cards state them in summary + 信息）, the
-        // flow line, and where nodes are chosen. No member
-        // list in any surface.
         if (!embedded) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
           _currentNodeBanner(),
           const SizedBox(height: AppSpacing.sm),
           Text(
@@ -1242,39 +1828,381 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                 ? context.pick('成员 0 个', 'Members: 0')
                 : context.pick(
                     '成员 ${memberIds.length} 个 · 健康 $_healthyCount/${group.candidateIds.length}'
-                    '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+                        '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
                     'Members: ${memberIds.length} · healthy '
                         '$_healthyCount/${group.candidateIds.length}'
-                    '${group.excludedIds.isEmpty ? '' : ' · excluded ${group.excludedIds.length}'}',
+                        '${group.excludedIds.isEmpty ? '' : ' · excluded ${group.excludedIds.length}'}',
                   ),
             style: AppText.of(context).caption(),
           ),
-          const SizedBox(height: AppSpacing.xs),
         ],
-        if (current.node != null && !group.isChain) ...<Widget>[
-          Text(
-            context.pick('走向：本机 → 当前选中节点 → 目标',
-                'Flow: this device → current node → target'),
-            style: AppText.of(context).caption(),
+      ],
+    );
+  }
+}
+
+/// 「引用与管理」段共用组件（滚动卡规则第 7 节）：同一个池
+/// 在首页 / 策略 / 代理展开完全一致，不再三页各拼操作段。
+/// 使用本池的规则默认折叠、展开后每行直接剥离专属（不套
+/// 第二层折叠）；改共用、删除停用池 / 未被使用池 / 代理链
+/// 都在这里。重命名只在「编辑」里一处，这里不重复入口；
+/// 代理链失败说明在池设置段一行，这里不放提醒大卡与禁用
+/// 假开关。所有写入走引擎真路径，删除/剥离/改共用先确认、
+/// 后核对，不假报成功。
+class PoolExpandedManagement extends StatefulWidget {
+  const PoolExpandedManagement({
+    super.key,
+    required this.poolId,
+    required this.engine,
+  });
+
+  final String poolId;
+  final EngineController engine;
+
+  @override
+  State<PoolExpandedManagement> createState() => _PoolExpandedManagementState();
+}
+
+class _PoolExpandedManagementState extends State<PoolExpandedManagement> {
+  bool _sharedRulesExpanded = false;
+
+  EngineController get _engine => widget.engine;
+  core.ExitPool? get _pool =>
+      _engine.profile.poolOrPreservedById(widget.poolId);
+
+  Future<bool> _confirm(
+    String title,
+    String body, {
+    String confirmLabel = '确认切换',
+    bool danger = false,
+    Key? confirmKey,
+  }) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (BuildContext context) => AlertDialog(
+            title: Text(title),
+            content: Text(body),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: confirmKey,
+                onPressed: () => Navigator.of(context).pop(true),
+                style: danger
+                    ? FilledButton.styleFrom(
+                        backgroundColor: context.palette.danger)
+                    : null,
+                child: Text(confirmLabel),
+              ),
+            ],
           ),
-          const SizedBox(height: AppSpacing.xs),
-        ],
-        // Chain pools already state the edit entry in the
-        // hop line above; ordinary pools point at the editor
-        // as the one place nodes are chosen / changed.
-        if (!group.isChain)
-          Text(
-            memberIds.isEmpty
-                ? context.pick(
-                    '池内暂无节点，点「$editLabel」添加。',
-                    'No nodes in this pool yet; add some via "$editLabel".',
-                  )
-                : context.pick(
-                    '选/换节点、增减成员、排除节点都点「$editLabel」。',
-                    'Pick or change nodes, add or remove members '
-                        'and exclude nodes via "$editLabel".',
+        ) ??
+        false;
+  }
+
+  Widget _action(String label, VoidCallback? onTap, {bool danger = false}) {
+    return OutlinedButton(
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s14),
+        foregroundColor: danger ? context.palette.danger : null,
+      ),
+      child: Text(context.tr(label)),
+    );
+  }
+
+  Future<void> _detach(core.ExitPool pool, core.FlowPolicy policy) async {
+    final bool ok = await _confirm(
+      '剥离为专属出口？',
+      '规则「${policy.name}」将克隆一份共用池「${pool.name}」'
+          '成为它的专属出口，成员与模式不变；之后改它不影响'
+          '仍共用本池的其他规则。',
+      confirmLabel: '剥离专属',
+    );
+    if (!ok || !mounted) return;
+    _engine.detachPolicyFromSharedPool(policy.id);
+    core.FlowPolicy? after;
+    for (final core.FlowPolicy p in _engine.profile.policies) {
+      if (p.id == policy.id) after = p;
+    }
+    final core.ExitPool? boundPool =
+        after == null ? null : _engine.profile.poolById(after.poolId);
+    final bool done = after != null &&
+        !after.sharedExit &&
+        !after.hasDirectPin &&
+        boundPool != null &&
+        boundPool.id != pool.id &&
+        boundPool.isDedicatedPool;
+    if (mounted) setState(() {});
+    showSkySnackBar(
+      context,
+      done
+          ? '规则「${policy.name}」已剥离为专属出口「${boundPool.name}」，'
+              '其他共用规则不受影响'
+          : '剥离失败：规则「${policy.name}」仍共用本池，未改动',
+    );
+  }
+
+  Future<bool> _deleteInactive(core.ExitPool pool) async {
+    if (_engine.profile.finalPoolId == pool.id) {
+      showSkySnackBar(context, '删除失败：该池仍是全局兜底保留引用，先到策略页改兜底，未改动');
+      return false;
+    }
+    final plan = inactiveDedicatedPoolDeletePlan(
+      profile: _engine.profile,
+      poolId: pool.id,
+    );
+    if (plan == null) {
+      showSkySnackBar(context, '删除失败：该池仍被启用规则、全局兜底或暂存场景绑定引用，未改动');
+      return false;
+    }
+    final bool confirmed = await _confirm(
+      '删除停用池「${pool.name}」？',
+      '${plan.impacts.map((String i) => '· $i').join('\n')}\n'
+          '规则本身不删除，当前流量不受影响（规则已关闭或不走该池）。',
+      confirmLabel: '删除',
+      danger: true,
+    );
+    if (!confirmed || !mounted) return false;
+    final core.RoutingProfile before = _engine.profile;
+    final freshPlan = before.finalPoolId == pool.id
+        ? null
+        : inactiveDedicatedPoolDeletePlan(profile: before, poolId: pool.id);
+    if (freshPlan == null) {
+      showSkySnackBar(context, '删除失败：该池状态已变化（可能已被重新启用或引用），未改动');
+      return false;
+    }
+    _engine.applyProfile(freshPlan.profile);
+    final core.RoutingProfile after = _engine.profile;
+    final bool gone = after.poolById(pool.id) == null &&
+        after.policies.every((core.FlowPolicy p) =>
+            p.poolId != pool.id &&
+            p.fallbackPoolId != pool.id &&
+            !p.hopPoolIds.contains(pool.id));
+    if (!gone) {
+      showSkySnackBar(context, '删除失败：池「${pool.name}」仍存在或仍被规则引用，请刷新后重试');
+      return false;
+    }
+    showSkyUndoSnackBar(
+      context,
+      '停用池「${pool.name}」已删除，规则绑定已同步解除',
+      onUndo: () => _engine.applyProfile(before),
+    );
+    return true;
+  }
+
+  List<String> _chainReferences(core.ExitPool pool) {
+    final core.RoutingProfile profile = _engine.profile;
+    return <String>[
+      if (profile.finalPoolId == pool.id) '全局兜底（默认出口）仍指向它，先到策略页改兜底',
+      for (final core.FlowPolicy pol in profile.policies)
+        if (pol.enabled && pol.poolId == pool.id) '启用规则「${pol.name}」走它',
+      for (final core.FlowPolicy pol in profile.policies)
+        if (pol.fallbackPoolId == pool.id) '规则「${pol.name}」的失败兜底指向它',
+      for (final core.FlowPolicy pol in profile.policies)
+        if (pol.hopPoolIds.contains(pool.id)) '规则「${pol.name}」的链跳用它',
+      if (profile.preservedReferencedPoolIds.contains(pool.id)) '暂存场景/模板绑定仍引用它',
+    ];
+  }
+
+  Future<void> _deleteChain(core.ExitPool pool) async {
+    if (_engine.profile.isPoolInactive(pool) &&
+        inactiveDedicatedPoolDeletePlan(
+                profile: _engine.profile, poolId: pool.id) !=
+            null) {
+      await _deleteInactive(pool);
+      return;
+    }
+    final List<String> refs = _chainReferences(pool);
+    if (refs.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title: Text('不能删除代理链「${pool.name}」'),
+          content: Text(
+            '它仍被引用，删除会让引用方无出口，未改动：\n'
+            '${refs.map((String r) => '· $r').join('\n')}\n'
+            '先解除这些引用，再回来删除。',
+          ),
+          actions: <Widget>[
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    final bool confirmed = await _confirm(
+      '删除代理链「${pool.name}」？',
+      '没有规则或兜底引用它。删除后链的跳序配置一并移除，节点本身不删除。',
+      confirmLabel: '删除',
+      danger: true,
+      confirmKey: ValueKey<String>('chain-pool-delete-confirm-${pool.id}'),
+    );
+    if (!confirmed || !mounted) return;
+    if (_chainReferences(pool).isNotEmpty) {
+      showSkySnackBar(context, '删除失败：它刚被引用，未改动');
+      return;
+    }
+    final bool done = _engine.deletePool(pool.id);
+    final bool gone = _engine.profile.poolById(pool.id) == null;
+    showSkySnackBar(
+      context,
+      done && gone ? '代理链「${pool.name}」已删除' : '删除失败：它仍被引用，未改动',
+    );
+  }
+
+  Widget _sharedRules(core.ExitPool pool, List<core.FlowPolicy> bound) {
+    return Container(
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.seg),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('shared-rules-${pool.id}'),
+            onTap: () =>
+                setState(() => _sharedRulesExpanded = !_sharedRulesExpanded),
+            borderRadius: BorderRadius.circular(AppRadius.seg),
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '使用本池的规则 · ${bound.length}',
+                          style: AppText.of(context)
+                              .bodySmall(context.palette.textPrimary)
+                              .copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          '剥离后该规则复制一份专属池，其他共用规则不受影响',
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
                   ),
-            style: AppText.of(context).caption(),
+                  Icon(
+                    _sharedRulesExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    color: context.palette.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_sharedRulesExpanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.md, 0, AppSpacing.md, AppSpacing.md),
+              child: bound.isEmpty
+                  ? Text('暂无规则使用本池；新建规则选共用出口时可选择它。',
+                      style: AppText.of(context).caption())
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        for (int i = 0; i < bound.length; i++) ...<Widget>[
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  '${bound[i].name} · '
+                                  '${bound[i].enabled ? '已启用' : '已关闭'}'
+                                  '${bound[i].action.type == core.FlowActionType.route ? '' : ' · 非路由规则，仅保留引用'}',
+                                  style: AppText.of(context)
+                                      .bodySmall(context.palette.textPrimary),
+                                ),
+                              ),
+                              if (bound[i].action.type ==
+                                  core.FlowActionType.route)
+                                KeyedSubtree(
+                                  key: ValueKey<String>(
+                                      'detach-dedicated-${bound[i].id}'),
+                                  child: _action(
+                                      '剥离专属', () => _detach(pool, bound[i])),
+                                ),
+                            ],
+                          ),
+                          if (i != bound.length - 1)
+                            const SizedBox(height: AppSpacing.sm),
+                        ],
+                      ],
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final core.ExitPool? pool = _pool;
+    if (pool == null) return const SizedBox.shrink();
+    final List<core.FlowPolicy> bound =
+        _engine.profile.policiesUsingPool(pool.id);
+    final bool inactive = _engine.profile.isPoolInactive(pool);
+    final bool unused = _engine.profile.isUnusedPool(pool);
+    final List<Widget> actions = <Widget>[
+      if (pool.isDedicatedPool)
+        _action('改共用', () async {
+          final bool ok = await _confirm(
+            '改成共用出口？',
+            '当前共用规则：${bound.isEmpty ? '无' : bound.map((p) => p.name).join('、')}。\n'
+                '改后其他规则可共用它，改节点/模式一起变。',
+          );
+          if (ok && mounted) {
+            final bool done = _engine.convertPoolToShared(pool.id);
+            if (mounted) setState(() {});
+            showSkySnackBar(
+              context,
+              done ? '已改成共用出口' : '改共用失败：它已不是专属出口，未改动',
+            );
+          }
+        }),
+      if (pool.isChain)
+        KeyedSubtree(
+          key: ValueKey<String>('chain-pool-delete-${pool.id}'),
+          child: _action('删除代理链', () => _deleteChain(pool), danger: true),
+        )
+      else if (inactive && pool.isDedicatedPool)
+        _action('删除停用池', () => _deleteInactive(pool), danger: true),
+      if (unused && !pool.isChain)
+        _action('删除未被使用池', () {
+          final bool done = _engine.deletePool(pool.id);
+          showSkySnackBar(
+            context,
+            done ? '未被使用池「${pool.name}」已删除' : '删除失败：它又被引用了，未改动',
+          );
+        }, danger: true),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (!pool.isDedicatedPool) ...<Widget>[
+          _sharedRules(pool, bound),
+          if (actions.isNotEmpty) const SizedBox(height: AppSpacing.md),
+        ],
+        if (actions.isNotEmpty)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: actions,
+            ),
           ),
       ],
     );

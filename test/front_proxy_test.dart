@@ -1,5 +1,5 @@
-// 链式多跳前置：one switch + custom hops, each hop repeating the
-// choices （不用 / 跟随节点自带 / 指定前置，指定时每跳切换池/节点）, shared
+// 链式多跳前置：one switch + custom hops, each hop directly
+// choosing 经过池 / 指定节点 with a tail own-front switch, shared
 // by the rule editor and the node upstream sheet. Model compat
 // (legacy chainPoolId / nodeDetours migrate to one hop), compiler
 // true multi-hop serialisation （本机 → 跳1 → 跳2 → … → 出口）,
@@ -588,8 +588,7 @@ void main() {
       expect(find.byKey(const ValueKey<String>('front-path-diagram')),
           findsOneWidget);
       expect(find.text('前置（经「C节点」中转·自带）'), findsOneWidget);
-      expect(find.textContaining('出口走向：本机 → 前置（自带「C节点」） → 出口「流媒体」 → 目标'),
-          findsOneWidget);
+      expect(find.textContaining('出口走向：'), findsNothing);
       // v2: the rule exits through its own dedicated pool
       // （名=规则名）, cloned from the 出口池 template — the
       // diagram names the dedicated pool, not the template.
@@ -598,33 +597,35 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('chain-hops-switch')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('第 1 跳'), findsOneWidget);
-      for (final String label in <String>[
-        '不用',
-        '跟随节点自带',
-        '指定前置',
-      ]) {
+      for (final String label in <String>['经过池', '指定节点']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      // 指定前置时每跳明确切换用池还是节点。
-      expect(find.text('这一跳用：'), findsOneWidget);
+      for (final String label in <String>['不用', '跟随节点自带', '指定前置']) {
+        expect(find.text(label), findsNothing, reason: label);
+      }
       expect(find.byKey(const ValueKey<String>('chain-hop-kind-pool-0')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('chain-hop-kind-node-0')),
           findsOneWidget);
-      expect(find.textContaining('自带前置（C节点）在本链不生效'), findsOneWidget);
+      expect(find.text('带上出口自带前置'), findsOneWidget);
+      expect(find.textContaining('关：不带出口自带前置（C节点）'), findsOneWidget);
 
       await tester
           .ensureVisible(find.byKey(const ValueKey<String>('chain-hop-add')));
       await tester.tap(find.byKey(const ValueKey<String>('chain-hop-add')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('第 2 跳'), findsOneWidget);
-      await tester
-          .ensureVisible(find.byKey(const ValueKey<String>('chain-hop-up-1')));
+      await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('chain-hop-more-1')));
+      await tester.tap(find.byKey(const ValueKey<String>('chain-hop-more-1')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('chain-hop-up-1')));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('第1跳（'), findsWidgets);
+      expect(find.textContaining('第1跳 · '), findsWidgets);
       await tester.ensureVisible(
-          find.byKey(const ValueKey<String>('chain-hop-delete-0')));
+          find.byKey(const ValueKey<String>('chain-hop-more-0')));
+      await tester.tap(find.byKey(const ValueKey<String>('chain-hop-more-0')));
+      await tester.pumpAndSettle();
       await tester
           .tap(find.byKey(const ValueKey<String>('chain-hop-delete-0')));
       await tester.pump(const Duration(milliseconds: 400));
@@ -674,18 +675,20 @@ void main() {
       await tester
           .tap(find.byKey(const ValueKey<String>('chain-hop-kind-pool-0')));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('现在没有可选的前置池'), findsOneWidget);
+      expect(find.textContaining('现在没有可选的池'), findsOneWidget);
       await tester.ensureVisible(
           find.byKey(const ValueKey<String>('front-create-pool-0')));
       await tester.pump(const Duration(milliseconds: 300));
       await tester
           .tap(find.byKey(const ValueKey<String>('front-create-pool-0')));
       await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('新建出口池'), findsOneWidget);
-      final Finder nodeRow = find.byKey(const ValueKey<String>('node-template-check-b'));
+      expect(find.text('新建出口池'), findsWidgets);
+      final Finder nodeRow =
+          find.byKey(const ValueKey<String>('node-template-check-b'));
       for (int i = 0; i < 10 && nodeRow.evaluate().isEmpty; i++) {
         await tester.drag(
-            find.byKey(const ValueKey<String>('node-template-list')), const Offset(0, -400));
+            find.byKey(const ValueKey<String>('node-template-list')),
+            const Offset(0, -400));
         await tester.pump(const Duration(milliseconds: 300));
       }
       await tester.ensureVisible(nodeRow.last);
@@ -694,7 +697,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('保存').last);
       await tester.pump(const Duration(milliseconds: 600));
-      expect(find.textContaining('已新建前置池「前置池」并选上'), findsOneWidget);
+      expect(find.textContaining('已新建池「前置池」并选上'), findsOneWidget);
       await tester.ensureVisible(find.text('保存').last);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('保存').last);
@@ -724,9 +727,14 @@ void main() {
         ],
         policy: uiPolicy(chainPoolId: 'front'),
       );
-      // Pool single-pick list (no dropdown): each row states
-      // current exit / mode / member count; blocked pools
-      // stay visible, disabled, with the reason.
+      // Pool picker collapses to current + 更换; expanded rows
+      // state current exit / mode / member count and blocked
+      // pools stay visible, disabled, with the reason.
+      await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('chain-hop-pick-pool-0')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('chain-hop-pick-pool-0')));
+      await tester.pump(const Duration(milliseconds: 300));
       final Finder frontRow =
           find.byKey(const ValueKey<String>('chain-hop-pool-option-0-front'));
       await tester.ensureVisible(frontRow);
@@ -738,7 +746,7 @@ void main() {
           find.textContaining(
               '当前选中：拦截 · 模式：手动 · 成员 1 个节点 · 当前固定为拦截（REJECT），不能当前置'),
           findsOneWidget);
-      expect(find.text('当前前置池'), findsOneWidget);
+      expect(find.text('当前池'), findsOneWidget);
       await tester.tap(frontRow);
       await tester.pump(const Duration(milliseconds: 400));
 
@@ -769,7 +777,7 @@ void main() {
     });
 
     testWidgets(
-        'manual section: status sentence + standard panel global switch',
+        'manual section: status sentence, global switch only in settings',
         (WidgetTester tester) async {
       await pumpEditor(
         tester,
@@ -781,10 +789,9 @@ void main() {
           selectedNodeId: 'a',
         ),
       );
-      // The rule editor reuses the standard pool panel
-      // unchanged, and that template carries the one global
-      // manual-failover switch row in manual mode.
-      expect(find.byType(ManualFailoverSwitchRow), findsOneWidget);
+      // 池卡只显示全局故障切换状态，开关只留设置页。
+      expect(find.byType(ManualFailoverSwitchRow), findsNothing);
+      expect(find.textContaining('手动故障切换：'), findsWidgets);
       await tester.pump(const Duration(seconds: 5));
     });
   });
@@ -845,7 +852,7 @@ void main() {
       await tester.tap(find.text('更换上游'));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('链式代理（多跳）'), findsOneWidget);
-      expect(find.textContaining('第 1 跳 · 节点「C节点」'), findsOneWidget);
+      expect(find.textContaining('第 1 跳 · 指定节点「C节点」'), findsOneWidget);
       final Finder addHop = find.byKey(const ValueKey<String>('chain-hop-add'));
       await tester.scrollUntilVisible(addHop, 200,
           scrollable: find.byType(Scrollable).last);

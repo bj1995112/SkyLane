@@ -1,6 +1,6 @@
 /// Unified pool template batch: 首页池 = 代理池 card/panel,
 /// 规则指定 = corresponding pool panel (information +
-/// operations, no member list; node pick via 编辑出口池）, 
+/// operations, no member list; node pick via 编辑出口池）,
 /// 编辑池测速框 = 设置共享 ProbeUrlField (https 204 presets
 /// only), 保存经出口测 (fail closed disconnected), and a
 /// whole failed round stamps the attempt ledger.
@@ -206,8 +206,7 @@ void main() {
       await tester.pump();
       // Expanded scroll screen shows the full 测速 line on
       // both; expanded-信息 remainder identical too.
-      expect(find.textContaining('测速  08:00 已测 · 下次 08:15'),
-          findsNWidgets(2));
+      expect(find.textContaining('测速  08:00 已测 · 下次 08:15'), findsNWidgets(2));
       expect(find.text('测速 下次 08:15'), findsNWidgets(2));
       expect(find.textContaining('已到期'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -353,7 +352,7 @@ void main() {
     expect(find.textContaining('测速选最快'), findsOneWidget);
     expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
-    expect(find.text('启用策略'), findsOneWidget);
+    expect(find.text('引用本池的规则参与匹配'), findsOneWidget);
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('当前指定'), findsNothing);
     expect(find.text('直连 DIRECT'), findsNothing);
@@ -362,7 +361,7 @@ void main() {
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('定位当前'), findsNothing);
     expect(find.textContaining('成员 2 个 · 健康'), findsOneWidget);
-    expect(find.textContaining('选/换节点'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
 
     // The edit capsule is the one pick path.
     await tester.ensureVisible(find.text('编辑'));

@@ -702,7 +702,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
     widget.onConditionsChanged?.call(_conditions);
     _reportMembership();
     if (wasAutoJoin && mounted) {
-      showSkySnackBar(context, '已切换为手动勾选：自动加入新节点已关闭，成员只等于勾选集');
+      showSkySnackBar(context, '已切换为按勾选保存：自动加入新节点已关闭，只保存现在勾选的');
     }
   }
 
@@ -1314,7 +1314,7 @@ class _NodeTemplateState extends State<NodeTemplate> {
             Text(
               widget.isEdit
                   ? '点筛选条件即按条件重新勾选，只勾命中的节点；'
-                      '手动勾选任一节点即切手动模式并清筛选条件。'
+                      '手动勾选任一节点即改成按勾选保存，清筛选条件并关自动加入。'
                       '收藏节点在本组内置顶，排序只决定同层顺序。'
                   : '筛选只改变显示，不改变当前出口。'
                       '收藏节点在本组内置顶，排序只决定同层顺序；'
@@ -1772,8 +1772,9 @@ class _NodeTemplateState extends State<NodeTemplate> {
   Widget _modeLine() {
     final String text = switch (_mode) {
       NodeMembershipMode.dynamic => '动态模式：按条件勾选，保存条件，未来匹配的新节点自动加入',
-      NodeMembershipMode.manual =>
-        _autoJoin ? '手动集：成员只等于勾选集；点筛选条件将按条件勾选并保存' : '手动模式：成员只等于勾选集，不保存动态条件',
+      NodeMembershipMode.manual => _autoJoin
+          ? '现在按勾选保存。点筛选条件会改成按条件保存，之后匹配的新节点自动加入。'
+          : '现在按勾选保存，不保存筛选条件，之后的新节点不会自动加入。',
     };
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.sm),

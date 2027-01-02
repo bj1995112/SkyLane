@@ -768,11 +768,24 @@ class SegmentedCapsule extends StatelessWidget {
     required this.options,
     required this.selected,
     required this.onSelected,
+    this.segmentHorizontalPadding = AppSpacing.xs,
+    this.flexes,
   });
 
   final List<String> options;
   final String selected;
   final ValueChanged<String> onSelected;
+
+  /// Horizontal padding inside each segment. Five-segment
+  /// controls （池模式一行五档） tighten this so the longest
+  /// label stays whole on phone width.
+  final double segmentHorizontalPadding;
+
+  /// Per-segment width weights; null keeps segments equal.
+  /// 池模式一行五档 passes label-width weights so 自动/智能/
+  /// 手动 take less room than 故障转移/负载均衡 and every
+  /// label stays whole inside a phone-width card.
+  final List<int>? flexes;
 
   String _labelOf(BuildContext context, String option) {
     final int sep = option.lastIndexOf(' · ');
@@ -798,10 +811,14 @@ class SegmentedCapsule extends StatelessWidget {
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: options.map((String option) {
+          children: options.asMap().entries.map((MapEntry<int, String> entry) {
+            final String option = entry.value;
             final bool isSelected = option == selected;
             final String label = _labelOf(context, option);
             return Expanded(
+              flex: flexes != null && entry.key < flexes!.length
+                  ? flexes![entry.key]
+                  : 1,
               child: Semantics(
                 button: true,
                 selected: isSelected,
@@ -816,8 +833,8 @@ class SegmentedCapsule extends StatelessWidget {
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 44),
                       alignment: Alignment.center,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.xs,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: segmentHorizontalPadding,
                         vertical: AppSpacing.sm,
                       ),
                       // Long labels wrap to a second line instead of

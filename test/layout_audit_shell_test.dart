@@ -174,7 +174,7 @@ void main() {
     // one-line flow explanation in the expanded ops area.
     expect(find.byKey(const ValueKey<String>('home-exit-mode-note')),
         findsNothing);
-    final Finder flow = find.textContaining('走向：本机 → 当前选中节点 → 目标');
+    final Finder flow = find.textContaining('实际走向：本机 →');
     await tester.scrollUntilVisible(flow, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));

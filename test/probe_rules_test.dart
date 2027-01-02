@@ -398,8 +398,13 @@ void main() {
       await expandGroup(tester, '测速规则');
       await tapKey(tester, 'probe-row-自动');
       await tester.pump(const Duration(milliseconds: 300));
-      // Golden PNG is a local visual check only (not pushed).
-      if (Platform.environment['CI'] != 'true') {
+      // Golden PNG is a local visual check only (not pushed):
+      // compare only where the local file exists, so the CI
+      // hard gate (which runs this file; only screenshot/
+      // app_picker files are excluded) and a fresh checkout
+      // without the golden do not fail on a missing file.
+      if (Platform.environment['CI'] != 'true' &&
+          File('test/goldens/probe_rules_expanded.png').existsSync()) {
         await expectLater(
           find.byType(MaterialApp),
           matchesGoldenFile('goldens/probe_rules_expanded.png'),

@@ -445,11 +445,11 @@ void main() {
       expect(find.text('AI规则'), findsOneWidget);
       expect(find.text('AI池'), findsNothing);
       expect(find.textContaining('预置模板'), findsNothing);
-      expect(find.text('专属 · 1'), findsOneWidget);
-      expect(find.text('共用 · 2'), findsOneWidget);
-      expect(find.text('单一 · 0'), findsOneWidget);
+      expect(find.text('专属·1'), findsOneWidget);
+      expect(find.text('共用·2'), findsOneWidget);
+      expect(find.text('单一·0'), findsOneWidget);
 
-      await tester.tap(find.text('专属 · 1'));
+      await tester.tap(find.text('专属·1'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('AI规则'), findsOneWidget);
       expect(find.text('我的池'), findsNothing);

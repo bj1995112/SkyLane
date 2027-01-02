@@ -151,12 +151,15 @@ Future<void> _openNewRule(
 }
 
 Future<void> _openPoolPanel(WidgetTester tester) async {
-  // Panel-open marker: its edit-entry note (the 编辑出口池
-  // capsule also exists on pool cards behind the sheet, so
-  // it cannot prove the panel is open).
-  bool panelOpen() =>
-      find.textContaining('增减成员').evaluate().isNotEmpty ||
-      find.textContaining('add or remove members').evaluate().isNotEmpty;
+  // Panel-open marker: the rule editor's pool panel key (the
+  // 编辑 capsule also exists on pool cards behind the sheet,
+  // and the panel's old edit-entry note 选/换节点、增减成员…
+  // was removed in the scroll-card copy pass, so neither text
+  // can prove the panel is open). Language-independent.
+  Finder panelFinder() => find.byWidgetPredicate((Widget w) =>
+      w.key is ValueKey<String> &&
+      (w.key! as ValueKey<String>).value.startsWith('rule-pool-panel-'));
+  bool panelOpen() => panelFinder().evaluate().isNotEmpty;
   // A manual-mode pool starts with the panel already open.
   if (panelOpen()) return;
   // The switch row may be below the sheet's lazy build extent.
@@ -182,7 +185,7 @@ Future<void> _openPoolPanel(WidgetTester tester) async {
     // misleading No element.
     if (panelOpen()) return;
   }
-  expect(find.textContaining('增减成员'), findsWidgets);
+  expect(panelFinder(), findsWidgets);
 }
 
 Future<void> _saveRule(WidgetTester tester, {bool english = false}) async {

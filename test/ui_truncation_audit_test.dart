@@ -59,22 +59,40 @@ void main() {
       ),
     ));
     expect(tester.takeException(), isNull);
-    // Five digits at 2x render wider than the old fixed 58px
-    // FittedBox column that shrank them back down. The
-    // latency is the scroll screen's second line
-    // （「延迟  12345 ms」label/value rich text), folded
-    // two lines show 协议/延迟 first.
-    expect(
-        tester.getSize(find.textContaining('12345 ms')).width, greaterThan(58));
     // Node fields only （协议/延迟/来源）: no score badge, and
     // selected is the check badge, not a 当前 summary field.
     expect(find.text('评分'), findsNothing);
     expect(find.text('当前'), findsNothing);
-    // Source line is the scroll screen's third line;
-    // folded rotation brings it in. Long scroll lines
-    // wrap in full instead of ellipsizing.
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump(const Duration(milliseconds: 600));
+    // The scroll screen's height is fixed at the configured
+    // rows × one row height (定版 2027-01-02): at 320px/2x
+    // the 协议 line alone wraps across both visible rows,
+    // so 延迟/来源 are not built yet — their wrapped
+    // continuation rows scroll into the screen one visual
+    // row per step instead of stretching it. Advance the
+    // rotation until each line has scrolled in, then check
+    // it renders in full: five digits at 2x wider than the
+    // old fixed 58px FittedBox column that shrank them
+    // back down, no ellipsis, no overflow exception.
+    Future<void> scrollUntilFound(Finder finder) async {
+      for (int step = 0; step < 8 && finder.evaluate().isEmpty; step++) {
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(tester.takeException(), isNull);
+      }
+      expect(finder, findsOneWidget);
+    }
+
+    await scrollUntilFound(find.textContaining('12345 ms'));
+    final Finder latency = find.textContaining('12345 ms');
+    expect(tester.getSize(latency).width, greaterThan(58));
+    final Text latencyText = tester.widget<Text>(latency);
+    expect(latencyText.maxLines, isNull);
+    expect(latencyText.overflow, isNot(TextOverflow.ellipsis));
+    // Source is the scroll screen's third line; rotation
+    // brings its wrapped rows in. Long scroll lines wrap
+    // in full instead of ellipsizing.
+    await scrollUntilFound(
+        find.textContaining('A Very Long Fake Subscription'));
     final Text subtitle = tester
         .widget<Text>(find.textContaining('A Very Long Fake Subscription'));
     expect(subtitle.maxLines, isNull);

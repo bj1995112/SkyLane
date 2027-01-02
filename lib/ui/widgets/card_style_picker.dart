@@ -883,8 +883,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 ),
                 Expanded(
                   child: Text(
-                    context.pick('可自己填 1–20 行，行数多卡自己变高',
-                        'Type 1–20; the card grows with more lines'),
+                    context.pick(
+                        '可自己填 1–20 行，屏高固定、长行续行滚入',
+                        'Type 1–20; fixed screen height, long lines '
+                            'scroll their continuation in'),
                     style: AppText.of(context).caption(),
                   ),
                 ),

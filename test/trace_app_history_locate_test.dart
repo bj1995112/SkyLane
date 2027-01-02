@@ -338,7 +338,7 @@ void main() {
     expect(find.text('节点 03'), findsNothing);
     expect(find.textContaining('手动固定 · VLESS'), findsOneWidget);
     expect(find.textContaining('成员 3 个 · 健康'), findsOneWidget);
-    expect(find.textContaining('选/换节点'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
     // No locate entry in the expansion.
     expect(find.text('定位当前'), findsNothing);
     expect(tester.takeException(), isNull);

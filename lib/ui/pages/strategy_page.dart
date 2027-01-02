@@ -5337,9 +5337,10 @@ class _StrategyPageState extends State<StrategyPage> {
                   );
                 },
               ),
-        // 操作段无真功能（编辑/测速/设为默认都在底部）：
-        // 不写占位句。
-        actions: const SizedBox.shrink(),
+        // 引用与管理共用组件，与首页/代理同一套（规则第 7 节）。
+        actions: model == null
+            ? const SizedBox.shrink()
+            : PoolExpandedManagement(poolId: model.id, engine: _engine),
         // 历史快照（成员 = poolMembers，与首页/
         // 代理同一口径）；本页无节点详情入口，成员变化
         // 条目只看，当前/链变化可撤销，测速可重测。
@@ -8241,22 +8242,27 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// Short chain summary for list rows: '' when no concrete hop,
   /// 经「X」中转 / 经「X」池中转 for one hop, 链式N跳：A→B beyond.
+  /// Only concrete hops count; the tail own-front switch and any
+  /// legacy middle inherit are suffixes, never extra hops.
   String _chainSummaryLabel(List<ChainHop> hops) {
-    final List<ChainHop> concrete =
-        hops.where((ChainHop h) => h.isConcrete).toList();
+    final List<ChainHop> concrete = chainConcreteHops(hops);
     if (concrete.isEmpty) return '';
     String label(ChainHop h) => chainHopLabel(
           h,
           nodeNameOf: (String? id) => _nodeById(id)?.name,
           poolNameOf: (String? id) => _profile.poolOrPreservedById(id)?.name,
         );
-    if (hops.length == 1) {
-      final ChainHop hop = hops.single;
+    final String suffix = <String>[
+      if (chainHasLegacyInherit(hops)) '+自带前置（旧）',
+      if (chainTailInherit(hops)) '+自带前置',
+    ].join();
+    if (concrete.length == 1 && suffix.isEmpty) {
+      final ChainHop hop = concrete.single;
       return hop.mode == ChainFrontMode.pool
           ? ' · 经「${_profile.poolOrPreservedById(hop.poolId)?.name ?? '失效池'}」池中转'
           : ' · 经「${_nodeById(hop.nodeId)?.name ?? '失效节点'}」中转';
     }
-    return ' · 链式${hops.length}跳：${hops.map(label).join('→')}';
+    return ' · 链式${concrete.length}跳：${concrete.map(label).join('→')}$suffix';
   }
 
   ProxyNode? _nodeById(String? id) {
@@ -8272,11 +8278,22 @@ class _StrategyPageState extends State<StrategyPage> {
   /// compiler would ignore).
   String? _selfFrontName(ProxyNode node) {
     final List<ChainHop>? chain = _nodeChainHops[node.id];
-    if (chain != null && chain.isNotEmpty) {
-      final String summary = _chainSummaryLabel(chain);
-      return summary.isEmpty
-          ? null
-          : summary.replaceFirst(' · ', '').replaceFirst('经', '');
+    if (chain != null && chainConcreteHops(chain).isNotEmpty) {
+      // Name the member's own front directly from its concrete
+      // hops instead of stripping prefixes off the row summary.
+      final List<String> labels = <String>[
+        for (final ChainHop hop in chainConcreteHops(chain))
+          chainHopLabel(
+            hop,
+            nodeNameOf: (String? id) => _nodeById(id)?.name,
+            poolNameOf: (String? id) => _profile.poolOrPreservedById(id)?.name,
+          ),
+      ];
+      final String suffix = <String>[
+        if (chainHasLegacyInherit(chain)) '+自带前置（旧）',
+        if (chainTailInherit(chain)) '+自带前置',
+      ].join();
+      return '${labels.join('→')}$suffix';
     }
     final String? frontId = _nodeDetours[node.id];
     if (frontId == null || frontId == node.id) return null;
@@ -9692,8 +9709,8 @@ class _StrategyPageState extends State<StrategyPage> {
                             const SizedBox(height: AppSpacing.md),
                             // 链式多跳 shared editor (same component
                             // as the node upstream sheet): switch,
-                            // path diagram, hop cards with the
-                            // four choices each.
+                            // live path diagram, hop cards choosing
+                            // 经过池 / 指定节点, tail own-front switch.
                             ChainHopsEditor(
                               key: ValueKey<String>(
                                   'rule-chain-editor-$frontNoticeVersion'),

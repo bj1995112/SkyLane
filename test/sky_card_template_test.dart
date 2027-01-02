@@ -784,8 +784,8 @@ void main() {
       expect(tester.takeException(), isNull);
 
       // expandScroll 开（展开仍滚设定 2 行）：长行
-      // 照样换行全文不省略，屏高随换行长高、与
-      // 展开全显同高（同样露出长行+成员两行）。
+      // 照样换行全文不省略，但屏高固定为设定 2 行、
+      // 不随换行撑高，长行续行滚入前成员不露。
       await _pump(
         tester,
         const SkyCardTemplate(
@@ -800,8 +800,8 @@ void main() {
       expect(text.softWrap, isTrue);
       expect(text.overflow, isNot(TextOverflow.ellipsis));
       expect(tester.getRect(longText()).height, greaterThan(30));
-      expect(find.textContaining('45节点'), findsOneWidget);
-      expect(tester.getSize(_screen).height, closeTo(expandedHeight, 0.5));
+      expect(find.textContaining('45节点'), findsNothing);
+      expect(tester.getSize(_screen).height, lessThan(expandedHeight));
       expect(tester.takeException(), isNull);
 
       // 折叠滚动（设定 1 行）：露出的长行同样换行

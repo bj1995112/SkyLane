@@ -12,7 +12,7 @@ import 'package:skylane/ui/widgets/proxy_card_standard.dart';
 /// the 首页 route card actually sits on screen (360dp leaves
 /// only 292dp inside the card; omitting cardPadding here used
 /// to hide the narrow-card truncation entirely). Expanded so
-/// the 信息段 detail （健康 / 下次 / 当前延迟） is on screen
+/// the 信息段 detail （下次 / 当前延迟；健康在滚动屏） is on screen
 /// beside the summary fields.
 Future<void> _pumpPoolCard(
   WidgetTester tester, {
@@ -180,8 +180,8 @@ void main() {
     expect(
         find.descendant(of: firstLine, matching: find.textContaining(shown)),
         findsOneWidget);
-    // 滚动卡：文字满排换行，长值全文可见不截断
-    // （不单行省略），卡高随文字。
+    // 滚动卡：文字满排换行，长值全文不截断
+    // （不单行省略），屏高固定、续行滚入。
     final Text current = tester.widget<Text>(find.textContaining(shown));
     expect(current.maxLines, isNull);
     expect(current.textSpan!.toPlainText(), shown);
@@ -210,7 +210,8 @@ void main() {
     expect(find.textContaining('当前  日本01'), findsOneWidget);
     final double shortHeight =
         tester.getSize(find.byType(PoolStandardCard)).height;
-    // 滚动卡文字换行全文：长当前名让卡变高，不截断。
+    // 本卡展开全显不滚：长当前名换行全文让卡变高、
+    // 不截断（折叠滚动时屏高固定，见 scroll_card_test）。
     expect(longHeight, greaterThan(shortHeight));
     _expectCardElements(
       tester,
@@ -329,15 +330,16 @@ void main() {
     const String shown = '当前  日本高速02|BGP|流媒体';
     expect(find.text('规则专属池'), findsOneWidget);
     expect(find.textContaining(shown), findsOneWidget);
-    // 健康 / 下次 ride expanded 信息 as their own lines and
-    // must not be ellipsized away behind the badges.
-    expect(_exceeded(tester, '健康 40'), isFalse);
+    // 健康在滚动屏、 下次在展开信息，都不被徽标挤没；
+    // 信息段不重复健康。
+    expect(find.text('健康 40'), findsNothing);
+    expect(_exceeded(tester, '健康  40'), isFalse);
     expect(_exceeded(tester, '测速 下次 02:33'), isFalse);
     _expectLatencyIntact(tester, '122 ms');
     // The badges get their own row under the name instead of
     // squeezing the summary from the left.
     expect(
-      tester.getRect(find.text('健康 40')).top,
+      tester.getRect(find.textContaining('健康  40')).top,
       greaterThanOrEqualTo(tester.getRect(find.text('规则专属池')).bottom - 0.5),
     );
     _expectCardElements(
@@ -364,7 +366,7 @@ void main() {
           metaLine: '45节点 · 健康 40',
         );
         expect(find.text('规则专属池'), findsOneWidget, reason: 'zh $width @$scale');
-        expect(_exceeded(tester, '健康 40'), isFalse,
+        expect(_exceeded(tester, '健康  40'), isFalse,
             reason: 'zh health $width @$scale');
         expect(_exceeded(tester, '测速 下次 02:33'), isFalse,
             reason: 'zh next $width @$scale');
@@ -385,7 +387,7 @@ void main() {
         );
         expect(find.text('Rule pool'), findsOneWidget,
             reason: 'en $width @$scale');
-        expect(_exceeded(tester, '40 healthy'), isFalse,
+        expect(find.text('40 healthy'), findsNothing,
             reason: 'en health $width @$scale');
         expect(_exceeded(tester, '测速 next 02:33'), isFalse,
             reason: 'en next $width @$scale');
@@ -408,7 +410,7 @@ void main() {
     final Rect name = tester.getRect(find.text('流媒体池'));
     final Rect badge = tester.getRect(find.text('规则专属池'));
     expect(badge.top, greaterThanOrEqualTo(name.bottom - 0.5));
-    expect(_exceeded(tester, '健康 40'), isFalse);
+    expect(_exceeded(tester, '健康  40'), isFalse);
     expect(_exceeded(tester, '测速 下次 02:33'), isFalse);
     _expectLatencyIntact(tester, '122 ms');
     expect(tester.takeException(), isNull);
@@ -528,10 +530,8 @@ void main() {
     expect(fields.metaLine, '45节点 · 健康 0');
     expect(fields.detailLine, '预计 · 延迟最低 · 还没有测速结果');
 
-    // Expanded 信息： member detail + timing remainder +
-    // detail, each once. The summary head （连接后首次测速，
-    // the whole timing line here) is not repeated either
-    // way; 健康 rides 信息， not the 成员 summary field.
+    // Expanded 信息： timing remainder + detail, each once;
+    // 健康滚动屏已有，信息段不重复。
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light(),
       home: Scaffold(
@@ -544,7 +544,7 @@ void main() {
       ),
     ));
     expect(find.text('测速 连接后首次测速'), findsOneWidget);
-    expect(find.text('健康 0'), findsNWidgets(2));
+    expect(find.text('健康 0'), findsNothing);
     expect(find.text('预计 · 延迟最低 · 还没有测速结果'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });

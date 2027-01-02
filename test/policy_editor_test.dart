@@ -132,7 +132,7 @@ void main() {
     expect(find.text('HK 01'), findsNothing);
     expect(find.text('JP 01'), findsNothing);
     expect(find.textContaining('成员 2 个'), findsOneWidget);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
 
     // Pick JP 01 through 编辑出口池 (NodeTemplate edit):
     // manual mode, tap the checked JP 01 row to make it the

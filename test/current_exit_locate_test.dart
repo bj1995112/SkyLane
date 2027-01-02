@@ -287,8 +287,7 @@ void main() {
     expect(find.text('定位当前'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('池内节点'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'), findsOneWidget);
-    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
 
     // The member list lives in the editor sheet.
     await tester.ensureVisible(find.text('编辑').first);

@@ -1118,6 +1118,7 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<ChainHop>? frontChainHops,
     List<String>? sourceSubscriptionIds,
     List<String>? protocolFilter,
     List<String>? nameKeywords,
@@ -1142,6 +1143,8 @@ class ExitPool {
         regionFilter = regionFilter ?? <String>[],
         excludedNodeIds = excludedNodeIds ?? <String>[],
         chainNodeIds = chainNodeIds ?? <String>[],
+        frontChainHops =
+            List<ChainHop>.unmodifiable(frontChainHops ?? const <ChainHop>[]),
         sourceSubscriptionIds = sourceSubscriptionIds ?? <String>[],
         protocolFilter = protocolFilter ?? <String>[],
         nameKeywords = nameKeywords ?? <String>[],
@@ -1161,6 +1164,46 @@ class ExitPool {
 
   /// Whether this pool is configured as a proxy chain.
   bool get isChain => chainNodeIds.isNotEmpty;
+
+  /// Front chain hops （出口池链式代理） in dial order
+  /// （本机 → 跳1 → … → 池成员 → 目标）: every member clone of
+  /// this pool dials through these hops, wherever the pool is
+  /// used (final exit, rule exit, fallback, or itself a hop of
+  /// a rule / node chain — the fronts stack, never bypass).
+  /// Empty (the default) = chain off, members dial as before
+  /// (their own fronts apply). A none hop strips members' own
+  /// fronts, a tail inherit hop inserts them after the
+  /// concrete hops, exactly like a rule chain. Any invalid
+  /// hop (missing / WireGuard / duplicate / self / cyclic
+  /// across pools) makes the whole pool fail closed in the
+  /// compiler; it never skips the hop or dials members bare.
+  final List<ChainHop> frontChainHops;
+
+  /// Whether this pool carries a front chain.
+  bool get frontChainEnabled => frontChainHops.isNotEmpty;
+
+  /// True when every front hop is none: member clones compile
+  /// detour-free, so their own fronts do not apply.
+  bool get frontChainAllNone =>
+      frontChainHops.isNotEmpty &&
+      frontChainHops.every((ChainHop h) => h.mode == ChainFrontMode.none);
+
+  /// Whether the front chain has a concrete hop （经过池 /
+  /// 指定节点） members must dial through: a DIRECT member or
+  /// a WireGuard member cannot honour it and must not be
+  /// offered as a bypass around the chain.
+  bool get frontChainHasConcrete =>
+      frontChainHops.any((ChainHop h) => h.isConcrete);
+
+  /// Every pool / node referenced by a front hop, in hop order.
+  List<String> get frontHopPoolIds => <String>[
+        for (final ChainHop hop in frontChainHops)
+          if (hop.poolId != null) hop.poolId!,
+      ];
+  List<String> get frontHopNodeIds => <String>[
+        for (final ChainHop hop in frontChainHops)
+          if (hop.nodeId != null) hop.nodeId!,
+      ];
 
   /// Region codes (`HK`, `JP`, ...) whose nodes join the pool.
   final List<String> regionFilter;
@@ -1374,6 +1417,7 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<ChainHop>? frontChainHops,
     List<String>? sourceSubscriptionIds,
     List<String>? protocolFilter,
     List<String>? nameKeywords,
@@ -1408,6 +1452,9 @@ class ExitPool {
       regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
       excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
       chainNodeIds: chainNodeIds ?? List<String>.of(this.chainNodeIds),
+      // An explicit empty list switches the front chain off;
+      // omitting the parameter keeps the stored hops.
+      frontChainHops: frontChainHops ?? List<ChainHop>.of(this.frontChainHops),
       sourceSubscriptionIds:
           sourceSubscriptionIds ?? List<String>.of(this.sourceSubscriptionIds),
       protocolFilter: protocolFilter ?? List<String>.of(this.protocolFilter),
@@ -1457,6 +1504,7 @@ class ExitPool {
         regionFilter: List<String>.of(regionFilter),
         excludedNodeIds: List<String>.of(excludedNodeIds),
         chainNodeIds: List<String>.of(chainNodeIds),
+        frontChainHops: List<ChainHop>.of(frontChainHops),
         sourceSubscriptionIds: List<String>.of(sourceSubscriptionIds),
         protocolFilter: List<String>.of(protocolFilter),
         nameKeywords: List<String>.of(nameKeywords),
@@ -1488,6 +1536,11 @@ class ExitPool {
         // before chains existed; fromJson defaults a missing key
         // to an empty list for the reverse direction.
         if (chainNodeIds.isNotEmpty) 'chainNodeIds': chainNodeIds,
+        // Omitted when the front chain is off, so pools without
+        // one serialise exactly as before it existed.
+        if (frontChainHops.isNotEmpty)
+          'frontChainHops':
+              frontChainHops.map((ChainHop h) => h.toJson()).toList(),
         'includeAll': includeAll,
         if (includeDirect) 'includeDirect': true,
         if (includeReject) 'includeReject': true,
@@ -1533,6 +1586,7 @@ class ExitPool {
         regionFilter: _strList(json['regionFilter']),
         excludedNodeIds: _strList(json['excludedNodeIds']),
         chainNodeIds: _strList(json['chainNodeIds']),
+        frontChainHops: chainHopsFromJson(json['frontChainHops']),
         includeAll: _bool(json['includeAll']),
         includeDirect: _bool(json['includeDirect']),
         includeReject: _bool(json['includeReject']),
@@ -3007,6 +3061,35 @@ class PolicyPoolBinding {
       );
 }
 
+/// [seed] pool ids plus every pool reachable through their
+/// front chains （出口池链式代理）, transitively: a pool a
+/// referenced pool dials through is itself referenced, and so
+/// is that pool's front, and so on. Expansion starts from the
+/// seed only, so a front reference from an unreferenced pool
+/// (or a self / cyclic front with no live root) keeps nothing
+/// alive. [pools] supplies the definitions to expand through
+/// (live pools, plus stashed ones where the caller wants a
+/// stashed definition's front to count as retention).
+Set<String> expandFrontPoolReferences(
+  Set<String> seed,
+  Iterable<ExitPool> pools,
+) {
+  final Map<String, ExitPool> byId = <String, ExitPool>{};
+  for (final ExitPool pool in pools) {
+    byId.putIfAbsent(pool.id, () => pool);
+  }
+  final Set<String> out = <String>{...seed};
+  final List<String> queue = seed.toList();
+  while (queue.isNotEmpty) {
+    final ExitPool? pool = byId[queue.removeLast()];
+    if (pool == null) continue;
+    for (final String frontId in pool.frontHopPoolIds) {
+      if (out.add(frontId)) queue.add(frontId);
+    }
+  }
+  return out;
+}
+
 /// A complete routing profile （分流方案）: ordered policies, exit pools,
 /// rule-set references and DNS settings, plus inbound/API switches.
 class RoutingProfile {
@@ -3337,21 +3420,36 @@ class RoutingProfile {
     return null;
   }
 
+  /// Every pool definition this profile carries, live first:
+  /// the expansion source for front-chain references (a
+  /// referenced pool's front may itself sit in a stash).
+  List<ExitPool> get _allPoolDefinitions => <ExitPool>[
+        ...pools,
+        ...preservedBuiltinPools.values,
+        ...preservedScenePools.values,
+        ...preservedSubscriptionPools.values,
+      ];
+
   /// Pool ids live wiring references: every policy's binding,
-  /// fallback pool and chain-hop pools, plus the final exit.
+  /// fallback pool and chain-hop pools, plus the final exit,
+  /// expanded through referenced pools' front chains (a pool
+  /// a referenced pool dials through is referenced too).
   /// Provenance ([ExitPool.originPoolId]), stashed scene
   /// bindings and the stashed final exit are NOT references —
   /// those definitions live in the stash by design. This is
   /// the set that keeps a preset template in the live list.
-  Set<String> get referencedPoolIds => <String>{
-        for (final FlowPolicy policy in policies)
-          ...<String?>[
-            policy.poolId,
-            policy.fallbackPoolId,
-            ...policy.hopPoolIds,
-          ].whereType<String>(),
-        if (finalPoolId != null) finalPoolId!,
-      };
+  Set<String> get referencedPoolIds => expandFrontPoolReferences(
+        <String>{
+          for (final FlowPolicy policy in policies)
+            ...<String?>[
+              policy.poolId,
+              policy.fallbackPoolId,
+              ...policy.hopPoolIds,
+            ].whereType<String>(),
+          if (finalPoolId != null) finalPoolId!,
+        },
+        _allPoolDefinitions,
+      );
 
   bool isPoolReferenced(String poolId) => referencedPoolIds.contains(poolId);
 
@@ -3372,15 +3470,28 @@ class RoutingProfile {
   /// pool named here must survive deletion and must not be
   /// treated as an unreferenced orphan while the scene that
   /// restores the binding is away.
-  Set<String> get preservedReferencedPoolIds => <String>{
-        if (preservedFinalPoolId != null) preservedFinalPoolId!,
-        for (final PolicyPoolBinding binding in preservedPolicyBindings.values)
-          ...<String?>[
-            binding.poolId,
-            binding.fallbackPoolId,
-            for (final ChainHop hop in binding.chainHops) hop.poolId,
-          ].whereType<String>()
-      };
+  Set<String> get preservedReferencedPoolIds => expandFrontPoolReferences(
+        <String>{
+          if (preservedFinalPoolId != null) preservedFinalPoolId!,
+          for (final PolicyPoolBinding binding
+              in preservedPolicyBindings.values)
+            ...<String?>[
+              binding.poolId,
+              binding.fallbackPoolId,
+              for (final ChainHop hop in binding.chainHops) hop.poolId,
+            ].whereType<String>(),
+          // A stashed pool definition's own front chain is
+          // retention too: restoring the pool must not find
+          // its front deleted from under it.
+          for (final ExitPool pool in <ExitPool>[
+            ...preservedBuiltinPools.values,
+            ...preservedScenePools.values,
+            ...preservedSubscriptionPools.values,
+          ])
+            ...pool.frontHopPoolIds,
+        },
+        _allPoolDefinitions,
+      );
 
   /// Every pool id any wiring references, live or stashed:
   /// the retention set deletion / conversion checks must use
@@ -3400,9 +3511,8 @@ class RoutingProfile {
       ];
 
   /// How many wirings reference [poolId]: rule bindings,
-  /// fallbacks, chain hops, the live final exit and stashed
-  /// scene bindings / final exit. Zero means nothing routes
-  /// through the pool any more.
+  /// fallbacks, chain hops, other pools' front hops, the live
+  /// final exit and stashed scene bindings / final exit.
   int poolReferenceCount(String poolId) {
     var n = 0;
     for (final FlowPolicy p in policies) {
@@ -3412,6 +3522,12 @@ class RoutingProfile {
     }
     if (finalPoolId == poolId) n++;
     if (preservedFinalPoolId == poolId) n++;
+    // Another pool dialing through this one as its front hop
+    // is a reference; a pool's own self-front is not (it is
+    // an invalid chain, not a use).
+    for (final ExitPool pool in _allPoolDefinitions) {
+      if (pool.id != poolId && pool.frontHopPoolIds.contains(poolId)) n++;
+    }
     for (final PolicyPoolBinding b in preservedPolicyBindings.values) {
       if (b.poolId == poolId) n++;
       if (b.fallbackPoolId == poolId) n++;
@@ -3431,7 +3547,11 @@ class RoutingProfile {
       pool.id != kReservedFallbackPoolId &&
       !pool.isDedicatedPool &&
       !pool.isBuiltinTemplatePool &&
-      poolReferenceCount(pool.id) == 0;
+      // Reachability, not the raw count: a pool named only by
+      // an unreferenced pool's front chain (or a rootless
+      // front cycle) routes nothing and is unused, even
+      // though poolReferenceCount counts that front hop.
+      !allReferencedPoolIds.contains(pool.id);
 
   List<ExitPool> get unusedPools =>
       pools.where(isUnusedPool).toList(growable: false);
@@ -3487,14 +3607,24 @@ class RoutingProfile {
   /// retention only and keeps nothing compiling or probing.
   Set<String> get _activeReferencePoolIds {
     final Set<String> out = <String>{...preservedReferencedPoolIds};
+    // Front-chain expansion roots: every pool live wiring
+    // actually dials through, including a rule's own dedicated
+    // exit (its front must stay active even though the exit
+    // itself is kept by ownerUses, not by this set).
+    final Set<String> roots = <String>{...preservedReferencedPoolIds};
     for (final FlowPolicy policy in policies) {
       if (!policy.enabled || policy.action.type != FlowActionType.route) {
         continue;
       }
-      if (policy.fallbackPoolId != null) out.add(policy.fallbackPoolId!);
+      if (policy.fallbackPoolId != null) {
+        out.add(policy.fallbackPoolId!);
+        roots.add(policy.fallbackPoolId!);
+      }
       out.addAll(policy.hopPoolIds);
+      roots.addAll(policy.hopPoolIds);
       final String? bound = policy.poolId;
       if (bound != null && !policy.hasDirectPin) {
+        roots.add(bound);
         final ExitPool? pool = poolById(bound);
         // Another enabled rule sharing a pool keeps it active;
         // the owning rule itself is handled by whether it
@@ -3502,7 +3632,15 @@ class RoutingProfile {
         if (pool == null || pool.originRuleId != policy.id) out.add(bound);
       }
     }
-    if (!finalDirect && finalPoolId != null) out.add(finalPoolId!);
+    if (!finalDirect && finalPoolId != null) {
+      out.add(finalPoolId!);
+      roots.add(finalPoolId!);
+    }
+    // A front pool of an active pool is active wiring: it
+    // compiles and probes with the pool dialing through it.
+    // An inactive pool's front gets no such root, so closing
+    // a rule still lets its whole front chain go inactive.
+    out.addAll(expandFrontPoolReferences(roots, _allPoolDefinitions));
     return out;
   }
 
@@ -4054,6 +4192,10 @@ ExitPool clonePoolForRule({
     regionFilter: List<String>.of(template.regionFilter),
     excludedNodeIds: List<String>.of(template.excludedNodeIds),
     chainNodeIds: List<String>.of(template.chainNodeIds),
+    // The clone dials through the same front chain as its
+    // template; dropping it would silently reroute the rule
+    // around the configured front.
+    frontChainHops: List<ChainHop>.of(template.frontChainHops),
     sourceSubscriptionIds: List<String>.of(template.sourceSubscriptionIds),
     protocolFilter: List<String>.of(template.protocolFilter),
     nameKeywords: List<String>.of(template.nameKeywords),
@@ -4097,23 +4239,35 @@ RoutingProfile removePolicyWithDedicatedPool(
   }
   final List<FlowPolicy> policies =
       profile.policies.where((FlowPolicy p) => p.id != policyId).toList();
-  final Set<String> referenced = <String>{
-    for (final FlowPolicy p in policies)
-      ...<String?>[
-        p.poolId,
-        p.fallbackPoolId,
-        ...p.hopPoolIds,
-      ].whereType<String>(),
-    if (profile.finalPoolId != null) profile.finalPoolId!,
-    if (profile.preservedFinalPoolId != null) profile.preservedFinalPoolId!,
-    for (final PolicyPoolBinding binding
-        in profile.preservedPolicyBindings.values)
-      ...<String?>[
-        binding.poolId,
-        binding.fallbackPoolId,
-        for (final ChainHop hop in binding.chainHops) hop.poolId,
-      ].whereType<String>()
-  };
+  final Set<String> referenced = expandFrontPoolReferences(
+    <String>{
+      for (final FlowPolicy p in policies)
+        ...<String?>[
+          p.poolId,
+          p.fallbackPoolId,
+          ...p.hopPoolIds,
+        ].whereType<String>(),
+      if (profile.finalPoolId != null) profile.finalPoolId!,
+      if (profile.preservedFinalPoolId != null) profile.preservedFinalPoolId!,
+      for (final PolicyPoolBinding binding
+          in profile.preservedPolicyBindings.values)
+        ...<String?>[
+          binding.poolId,
+          binding.fallbackPoolId,
+          for (final ChainHop hop in binding.chainHops) hop.poolId,
+        ].whereType<String>()
+    },
+    // Surviving pools only: the dying dedicated pool's own
+    // front chain must not keep itself (or its front) alive,
+    // but another pool dialing through it does.
+    <ExitPool>[
+      for (final ExitPool pool in profile.pools)
+        if (pool.originRuleId != policyId) pool,
+      ...profile.preservedBuiltinPools.values,
+      ...profile.preservedScenePools.values,
+      ...profile.preservedSubscriptionPools.values,
+    ],
+  );
   return profile.copyWith(
     policies: policies,
     pools: profile.pools
@@ -4159,18 +4313,29 @@ RoutingProfile pruneDedicatedPoolResidue(
   final FlowPolicy? owner =
       profile.policies.where((FlowPolicy p) => p.id == policyId).firstOrNull;
   if (owner == null) return profile;
-  final Set<String> referenced = <String>{
-    if (profile.finalPoolId != null) profile.finalPoolId!,
-    ...profile.preservedReferencedPoolIds,
-    for (final FlowPolicy p in profile.policies)
-      ...<String?>[
-        // The owner's own binding is the residue reference
-        // being cleaned, not a reason to keep the pool; its
-        // fallback / hops are real wiring and do keep it.
-        if (p.id != policyId) p.poolId,
-        p.fallbackPoolId, ...p.hopPoolIds,
-      ].whereType<String>(),
-  };
+  final Set<String> referenced = expandFrontPoolReferences(
+    <String>{
+      if (profile.finalPoolId != null) profile.finalPoolId!,
+      ...profile.preservedReferencedPoolIds,
+      for (final FlowPolicy p in profile.policies)
+        ...<String?>[
+          // The owner's own binding is the residue reference
+          // being cleaned, not a reason to keep the pool; its
+          // fallback / hops are real wiring and do keep it.
+          if (p.id != policyId) p.poolId,
+          p.fallbackPoolId, ...p.hopPoolIds,
+        ].whereType<String>(),
+    },
+    // Another pool dialing through the residue pool as its
+    // front keeps it; the residue pool's own front does not.
+    <ExitPool>[
+      for (final ExitPool pool in profile.pools)
+        if (!isDedicatedPoolForRule(pool, policyId)) pool,
+      ...profile.preservedBuiltinPools.values,
+      ...profile.preservedScenePools.values,
+      ...profile.preservedSubscriptionPools.values,
+    ],
+  );
   bool isCurrentExit(ExitPool pool) =>
       owner.action.type == FlowActionType.route &&
       !owner.hasDirectPin &&
@@ -4398,7 +4563,13 @@ RoutingProfile pruneDedicatedPoolResidue(
         p.poolId,
         p.fallbackPoolId,
         ...p.hopPoolIds,
-      ].whereType<String>()
+      ].whereType<String>(),
+    // A pool another pool dials through as its front must not
+    // be overwritten in place either (a self-front is invalid
+    // data, not a reference).
+    for (final ExitPool pool in <ExitPool>[...pools, ...preservedPools.values])
+      for (final String frontId in pool.frontHopPoolIds)
+        if (frontId != pool.id) frontId,
   };
   // Stashed pool names stay reserved: a clone / rename must
   // not take a name a scene switch later restores live.
@@ -4920,15 +5091,25 @@ RoutingProfile resolveSubscriptionAssetsOnSwitch({
   ]);
 
   // Pool references the remaining wiring still needs.
-  final Set<String> remainingRefs = <String>{
-    for (final FlowPolicy policy in policies)
-      ...<String?>[
-        policy.poolId,
-        policy.fallbackPoolId,
-        ...policy.hopPoolIds,
-      ].whereType<String>(),
-    if (landed.finalPoolId != null) landed.finalPoolId!,
-  };
+  final Set<String> remainingRefs = expandFrontPoolReferences(
+    <String>{
+      for (final FlowPolicy policy in policies)
+        ...<String?>[
+          policy.poolId,
+          policy.fallbackPoolId,
+          ...policy.hopPoolIds,
+        ].whereType<String>(),
+      if (landed.finalPoolId != null) landed.finalPoolId!,
+    },
+    // A remaining pool's front chain is remaining wiring too:
+    // its front pools must not be stashed / cleared away.
+    <ExitPool>[
+      ...landed.pools,
+      ...previous.pools,
+      ...landed.preservedSubscriptionPools.values,
+      ...previous.preservedSubscriptionPools.values,
+    ],
+  );
 
   // Candidate pools: every subscription group and every
   // dedicated pool of a candidate subscription rule, from

@@ -158,6 +158,11 @@ void main() {
     expect(tester.getSize(find.text(_groupName)).width, greaterThan(100));
     // Pool badge reads the bare pool mode (no 默认· prefix).
     expect(find.text('自动'), findsWidgets);
+    // 屏高固定设定 2 行：长当前名换行占满两视觉行，
+    // 成员行等续行滚入后才露（不再撑高到三行）。
+    expect(find.textContaining('3节点'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 3100));
+    await tester.pump(const Duration(milliseconds: 700));
     // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
     expect(find.textContaining('3节点'), findsOneWidget);
     // 已排除是明细，进展开信息；折叠摘要成员只说节点数。
@@ -206,7 +211,7 @@ void main() {
     expect(find.text('测速本池'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('定位当前'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点'), findsWidgets);
+    expect(find.textContaining('实际走向：本机 →'), findsWidgets);
     expect(find.byIcon(Icons.more_horiz), findsNothing);
     expect(find.text('删除出口池'), findsNothing);
     // No member rows: other members' names appear nowhere

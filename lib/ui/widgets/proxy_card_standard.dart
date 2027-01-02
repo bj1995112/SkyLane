@@ -119,9 +119,15 @@ abstract final class ProxyCardStandard {
     return result;
   }
 
-  /// Expanded-body section titles, identical on every proxy
-  /// card: 信息 / 内容 / 操作.
+  /// Expanded-body section titles: 信息 / 内容 / 操作 by
+  /// default; 出口池卡传 [poolSectionTitles]（信息 / 池设置 /
+  /// 引用与管理，滚动卡规则第 7 节）.
   static const List<String> sectionTitles = <String>['信息', '内容', '操作'];
+  static const List<String> poolSectionTitles = <String>[
+    '信息',
+    '池设置',
+    '引用与管理',
+  ];
 
   /// Gap between the three expanded sections, and between a
   /// section title and its body — one scheme everywhere.
@@ -475,14 +481,16 @@ class ProxyCardSectionTitle extends StatelessWidget {
     super.key,
     required this.section,
     this.keyPrefix = 'proxy-card-section',
+    this.titles = ProxyCardStandard.sectionTitles,
   });
 
   final int section;
   final String keyPrefix;
+  final List<String> titles;
 
   @override
   Widget build(BuildContext context) {
-    final String title = ProxyCardStandard.sectionTitles[section];
+    final String title = titles[section];
     return Text(
       context.tr(title),
       key: ValueKey<String>('$keyPrefix-$title'),
@@ -502,11 +510,13 @@ class ProxyCardSection extends StatelessWidget {
     required this.section,
     required this.child,
     this.keyPrefix = 'proxy-card-section',
+    this.titles = ProxyCardStandard.sectionTitles,
   });
 
   final int section;
   final Widget child;
   final String keyPrefix;
+  final List<String> titles;
 
   @override
   Widget build(BuildContext context) {
@@ -514,7 +524,8 @@ class ProxyCardSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        ProxyCardSectionTitle(section: section, keyPrefix: keyPrefix),
+        ProxyCardSectionTitle(
+            section: section, keyPrefix: keyPrefix, titles: titles),
         const SizedBox(height: ProxyCardStandard.sectionTitleGap),
         child,
       ],
@@ -537,12 +548,14 @@ class ProxyCardSections extends StatelessWidget {
     required this.content,
     required this.actions,
     this.keyPrefix = 'proxy-card-section',
+    this.titles = ProxyCardStandard.sectionTitles,
   });
 
   final Widget info;
   final Widget content;
   final Widget actions;
   final String keyPrefix;
+  final List<String> titles;
 
   @override
   Widget build(BuildContext context) {
@@ -562,7 +575,10 @@ class ProxyCardSections extends StatelessWidget {
                     .any((Widget w) => w is! SizedBox))
               const SizedBox(height: ProxyCardStandard.sectionGap),
             ProxyCardSection(
-                section: section.$1, keyPrefix: keyPrefix, child: section.$2),
+                section: section.$1,
+                keyPrefix: keyPrefix,
+                titles: titles,
+                child: section.$2),
           ],
       ],
     );
@@ -619,6 +635,7 @@ class ProxyStandardCard extends StatelessWidget {
     this.extraActions = const <Widget>[],
     this.removeAction,
     this.sectionKeyPrefix = 'proxy-card-section',
+    this.sectionTitles = ProxyCardStandard.sectionTitles,
     this.summaryFieldKeyPrefix = 'proxy-summary-field',
     @Deprecated('「更多」 恒进模板 moreAction 槽位（最右下）; ignored')
     this.summaryRightColumn = false,
@@ -696,6 +713,7 @@ class ProxyStandardCard extends StatelessWidget {
   /// 移出 entry （下区同行横排，紧贴「更多」左边）.
   final Widget? removeAction;
   final String sectionKeyPrefix;
+  final List<String> sectionTitles;
   final String summaryFieldKeyPrefix;
   final bool summaryRightColumn;
   final int? titleMaxLines;
@@ -756,6 +774,7 @@ class ProxyStandardCard extends StatelessWidget {
         content: content,
         actions: actions,
         keyPrefix: sectionKeyPrefix,
+        titles: sectionTitles,
       ),
     );
     if (style != null) {

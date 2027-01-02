@@ -6,8 +6,8 @@
 /// expansion panel repeats neither the summary (no current
 /// banner / 健康 recount) nor the bottom actions (no edit /
 /// speed / set-default capsules), the scope note is stated
-/// once, and the five mode segments split 3 + 2 instead of
-/// folding labels on phone width.
+/// once, and the five mode segments sit in one row （一行五档）
+/// with labels whole on phone width.
 library;
 
 import 'package:flutter/material.dart';
@@ -184,7 +184,8 @@ void main() {
 
   testWidgets(
       'embedded panel: no banner / capsules / scope repeat, '
-      'mode segments split 3+2 without folding', (WidgetTester tester) async {
+      'mode segments one row of five without folding',
+      (WidgetTester tester) async {
     final AppController controller = AppController();
     final List<ProxyNode> nodes = <ProxyNode>[
       _node('n1', '日本 01'),
@@ -246,19 +247,31 @@ void main() {
     // No member list: no locate, no member header, no rows.
     // Enable switch + edit-entry note stay.
     expect(find.text('定位当前'), findsNothing);
-    expect(find.text('启用策略'), findsOneWidget);
+    expect(find.text('引用本池的规则参与匹配'), findsOneWidget);
     expect(find.text('池内节点'), findsNothing);
     expect(find.textContaining('池内节点 · 健康'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
-    expect(find.textContaining('选/换节点'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
     // Scope note exactly once.
-    expect(find.textContaining('共用出口：改这里'), findsOneWidget);
-    // Mode segments: 3 + 2 rows, labels whole on one line.
-    final Offset auto = tester.getCenter(find.text('自动'));
-    final Offset failover = tester.getCenter(find.text('故障转移'));
-    final Offset balance = tester.getCenter(find.text('负载均衡'));
-    expect(failover.dy, greaterThan(auto.dy + 20));
-    expect((failover.dy - balance.dy).abs(), lessThan(2));
+    expect(find.textContaining('共用出口：这里的修改会影响引用它的'), findsOneWidget);
+    // Mode segments: one row of five （一行五档）, labels
+    // whole on one line, left to right in mode order.
+    final List<Offset> centers = <Offset>[
+      for (final String label in <String>[
+        '自动',
+        '智能',
+        '手动',
+        '故障转移',
+        '负载均衡',
+      ])
+        tester.getCenter(find.text(label)),
+    ];
+    for (int i = 1; i < centers.length; i++) {
+      expect((centers[i].dy - centers[0].dy).abs(), lessThan(2),
+          reason: 'segment $i on the same row');
+      expect(centers[i].dx, greaterThan(centers[i - 1].dx),
+          reason: 'segment $i right of segment ${i - 1}');
+    }
     for (final String label in <String>['故障转移', '负载均衡']) {
       expect(tester.getSize(find.text(label)).height, lessThan(24),
           reason: label);
@@ -308,11 +321,11 @@ void main() {
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('编辑'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
-    expect(find.textContaining('共用出口：改这里'), findsOneWidget);
+    expect(find.textContaining('共用出口：这里的修改会影响引用它的'), findsOneWidget);
     // Information only: member/health counts, flow, edit
     // entry — no list, no locate.
     expect(find.textContaining('成员 1 个 · 健康'), findsOneWidget);
-    expect(find.textContaining('选/换节点'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
     expect(find.text('定位当前'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     // Capsules hug the right edge, not the left (the last

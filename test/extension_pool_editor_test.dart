@@ -109,7 +109,7 @@ void main() {
       );
       expect(find.textContaining('动态模式'), findsOneWidget);
       expect(
-        find.text('走向：本机 → 本池按测速选出的节点（当前选中 香港 01）→ 目标'),
+        find.text('走向：本机 → 本池按测速选出的节点（手动落位 香港 01）→ 目标'),
         findsOneWidget,
       );
       await tester.ensureVisible(

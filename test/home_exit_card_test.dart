@@ -201,7 +201,7 @@ void main() {
     expect(
         find.descendant(
             of: defaultCard,
-            matching: find.textContaining('走向：本机 → 当前选中节点 → 目标')),
+            matching: find.textContaining('实际走向：本机 →')),
         findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsWidgets);
     expect(find.text('最快节点'), findsNothing);
@@ -227,7 +227,7 @@ void main() {
         findsNothing);
     expect(
         find.descendant(
-            of: defaultCard, matching: find.textContaining('选/换节点')),
+            of: defaultCard, matching: find.textContaining('实际走向：本机 →')),
         findsOneWidget);
     final Finder editEntry =
         find.descendant(of: defaultCard, matching: find.text('编辑'));
@@ -377,7 +377,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('搜索池内节点'), findsNothing);
     expect(find.text('节点08'), findsNothing);
-    expect(find.textContaining('选/换节点'), findsWidgets);
+    expect(find.textContaining('实际走向：本机 →'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -690,7 +690,7 @@ void main() {
     expect(find.text('编辑'), findsWidgets);
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('搜索池内节点'), findsNothing);
-    expect(find.textContaining('选/换节点'), findsWidgets);
+    
     // Re-pick 香港 01 through 编辑出口池: manual current
     // pick there is the direct pin for this rule.
     await tester.ensureVisible(find.text('编辑').last);

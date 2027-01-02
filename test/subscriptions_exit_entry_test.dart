@@ -58,6 +58,9 @@ Future<EngineController> _pumpPage(
   WidgetTester tester, {
   required bool withData,
   bool withSingle = false,
+  bool manyExits = false,
+  Size viewSize = const Size(390, 1600),
+  double textScale = 1,
 }) async {
   final AppController app = AppController();
   if (!withData) {
@@ -83,8 +86,27 @@ Future<EngineController> _pumpPage(
           nodeIds: <String>['n1', 'n2'],
           selectedNodeId: 'n1',
         ),
+        // 截图同款计数：专属 9 + 共用 1 = 全部 10。
+        if (manyExits)
+          for (int i = 1; i <= 9; i++)
+            ExitPool(
+              id: 'pool-d$i',
+              name: '专属池$i',
+              nodeIds: <String>['n1'],
+              selectedNodeId: 'n1',
+              generatedByRule: true,
+              originRuleId: 'rule-d$i',
+            ),
       ],
       policies: <FlowPolicy>[
+        if (manyExits)
+          for (int i = 1; i <= 9; i++)
+            FlowPolicy(
+              id: 'rule-d$i',
+              name: '规则$i',
+              flowClass: FlowClass(id: 'fc-d$i', name: '规则$i'),
+              poolId: 'pool-d$i',
+            ),
         if (withSingle)
           FlowPolicy(
             id: 'pol1',
@@ -102,11 +124,16 @@ Future<EngineController> _pumpPage(
     engine.dispose();
     app.dispose();
   });
-  tester.view.physicalSize = const Size(390, 1600);
+  tester.view.physicalSize = viewSize;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
     theme: AppTheme.light(),
+    builder: (BuildContext context, Widget? child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
     home: Scaffold(
       body: SubscriptionsPage(
         controller: app,
@@ -166,6 +193,84 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('出口筛选芯片收窄渐隐：390宽三芯片完整露出，单一横滑可点',
+      (WidgetTester tester) async {
+    await _pumpPage(tester, withData: true, manyExits: true);
+    await tester.tap(find.text('出口 · 10'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 渐隐在首帧布局后同步，下一帧出现。
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    // 紧凑标签、无勾选标记占宽。
+    expect(find.text('全部·10'), findsOneWidget);
+    expect(find.text('专属·9'), findsOneWidget);
+    expect(find.text('共用·1'), findsOneWidget);
+    final Finder allChip =
+        find.byKey(const ValueKey<String>('exit-kind-全部'));
+    expect(
+        find.descendant(of: allChip, matching: find.byIcon(Icons.check)),
+        findsNothing);
+
+    // 共用完整露出：右边缘不越过新建按钮左边缘，
+    // 渐隐只盖单一方向、不盖共用。
+    final Rect sharedRect =
+        tester.getRect(find.byKey(const ValueKey<String>('exit-kind-共用')));
+    final Rect buttonRect =
+        tester.getRect(find.byKey(const ValueKey<String>('new-exit-button')));
+    expect(sharedRect.right, lessThanOrEqualTo(buttonRect.left + 0.5));
+    final Finder fade =
+        find.byKey(const ValueKey<String>('exit-kind-filter-fade'));
+    expect(fade, findsOneWidget);
+    expect(tester.getRect(fade).left,
+        greaterThanOrEqualTo(sharedRect.right - 0.5));
+
+    // 单一横滑可见并可点，滑到底渐隐消失。
+    await tester.drag(allChip, const Offset(-240, 0));
+    await tester.pumpAndSettle();
+    expect(fade, findsNothing);
+    final Finder singleChip =
+        find.byKey(const ValueKey<String>('exit-kind-单一'));
+    expect(singleChip, findsOneWidget);
+    await tester.tap(singleChip);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('暂无单一出口'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('出口筛选行 320px 2倍字号：按钮不被挤出，单一仍可横滑到',
+      (WidgetTester tester) async {
+    await _pumpPage(
+      tester,
+      withData: true,
+      manyExits: true,
+      viewSize: const Size(320, 1200),
+      textScale: 2,
+    );
+    await tester.tap(find.text('出口 · 10'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+
+    final Finder button =
+        find.byKey(const ValueKey<String>('new-exit-button'));
+    expect(button, findsOneWidget);
+    expect(tester.getRect(button).right, lessThanOrEqualTo(320 - 16 + 0.5));
+    expect(tester.getRect(button).left, greaterThan(0));
+    expect(find.byKey(const ValueKey<String>('exit-kind-filter-fade')),
+        findsOneWidget);
+
+    await tester.drag(
+        find.byKey(const ValueKey<String>('exit-kind-全部')),
+        const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    final Finder singleChip =
+        find.byKey(const ValueKey<String>('exit-kind-单一'));
+    expect(singleChip, findsOneWidget);
+    await tester.tap(singleChip);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('暂无单一出口'), findsOneWidget);
+  });
+
   testWidgets('通用 + 抽屉只留导入，底部无新建区', (WidgetTester tester) async {
     await _pumpPage(tester, withData: true);
     await tester.tap(find.byTooltip('添加'));
@@ -195,7 +300,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('订阅卡：折叠信息行露2行展开全显、下区同行测速更新拖拽开关更多右往左',
+  testWidgets('订阅卡：折叠信息行露2行展开全显、测速进更多下区同行更新拖拽开关更多右往左',
       (WidgetTester tester) async {
     await _pumpPage(tester, withData: true);
     int scrollRowCount() => find
@@ -208,42 +313,39 @@ void main() {
     expect(scrollRowCount(), 2);
     expect(find.textContaining('节点数  2 个'), findsOneWidget);
     expect(find.textContaining('更新  '), findsOneWidget);
-    // 测速已在槽位：更多最右、更新居中、测速在更新左边，
-    // 折叠时就在，不必展开到操作段。
-    final Finder speed =
-        find.byKey(const ValueKey<String>('source-speedtest-sub1'));
+    // 测速收进「更多」：下区不再有测速按钮，不被挤成
+    // 单独一行；点开更多能看到测速项。
     final Finder update =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder more =
         find.byKey(const ValueKey<String>('source-actions-sub1'));
-    expect(speed, findsOneWidget);
-    expect(find.text('测速'), findsOneWidget);
-    // 按钮只展示文字：测速无闪电图标；拖拽把手是图标
-    // 控件，参与下区横排。
-    expect(
-        find.descendant(of: speed, matching: find.byIcon(Icons.bolt_outlined)),
+    expect(find.byKey(const ValueKey<String>('source-speedtest-sub1')),
         findsNothing);
+    expect(find.text('测速'), findsNothing);
     expect(find.byIcon(Icons.drag_indicator), findsOneWidget);
     expect(find.text('拖动'), findsNothing);
     // 三区下区同一行、按序列主开关→拖拽→主操作
-    // 更新→附加测速从右往左填，更多最右下：左到
-    // 右为测速、更新、拖拽、主开关、更多，同行
-    // 不重叠（测速不再被要求挤进右半边）。
+    // 更新从右往左填，更多最右下：左到右为更新、
+    // 拖拽、主开关、更多，同行不重叠。
     final Finder drag = find.byIcon(Icons.drag_indicator);
     final Finder mainSwitch =
         find.byKey(const ValueKey<String>('source-enabled-sub1'));
     expect(mainSwitch, findsOneWidget);
-    for (final Finder f in <Finder>[update, drag, mainSwitch, more]) {
-      expect(tester.getCenter(f).dy, closeTo(tester.getCenter(speed).dy, 2));
+    for (final Finder f in <Finder>[drag, mainSwitch, more]) {
+      expect(tester.getCenter(f).dy, closeTo(tester.getCenter(update).dy, 2));
     }
-    expect(tester.getRect(speed).right,
-        lessThanOrEqualTo(tester.getRect(update).left + 0.5));
     expect(tester.getRect(update).right,
         lessThanOrEqualTo(tester.getRect(drag).left + 0.5));
     expect(tester.getRect(drag).right,
         lessThanOrEqualTo(tester.getRect(mainSwitch).left + 0.5));
     expect(tester.getRect(mainSwitch).right,
         lessThanOrEqualTo(tester.getRect(more).left + 0.5));
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('测速'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('测速'), findsNothing);
 
     await tester
         .tap(find.byKey(const ValueKey<String>('sky-card-expand-capsule')));
@@ -263,20 +365,18 @@ void main() {
     expect(find.text('无流量配额信息'), findsNothing);
     // 内容段补信息行没有的自动更新周期。
     expect(find.text('自动更新 每 24 小时'), findsOneWidget);
-    // 测速仍只一份（槽位），操作段不再放测速按钮。
-    expect(speed, findsOneWidget);
-    expect(find.text('测速'), findsOneWidget);
-    expect(speed, findsOneWidget);
+    // 展开后测速仍只在「更多」里，下区不出现测速按钮。
+    expect(find.byKey(const ValueKey<String>('source-speedtest-sub1')),
+        findsNothing);
+    expect(find.text('测速'), findsNothing);
     expect(update, findsOneWidget);
     expect(more, findsOneWidget);
     // 展开后下区沉到展开内容下方，仍同一行右往左。
     expect(
-        tester.getRect(speed).top,
+        tester.getRect(update).top,
         greaterThanOrEqualTo(
             tester.getBottomLeft(find.text('example.com')).dy - 1));
-    expect(tester.getCenter(more).dy, closeTo(tester.getCenter(speed).dy, 2));
-    expect(tester.getRect(speed).right,
-        lessThanOrEqualTo(tester.getRect(update).left + 0.5));
+    expect(tester.getCenter(more).dy, closeTo(tester.getCenter(update).dy, 2));
     expect(tester.getRect(mainSwitch).right,
         lessThanOrEqualTo(tester.getRect(more).left + 0.5));
   });
@@ -408,7 +508,7 @@ void main() {
     expect(removed, isTrue);
   });
 
-  testWidgets('单一卡：测速文案写清测全部，展开只留信息，换节点走入口', (WidgetTester tester) async {
+  testWidgets('单一卡：测速按钮只写测速，展开只留信息，换节点走入口', (WidgetTester tester) async {
     final EngineController engine =
         await _pumpPage(tester, withData: true, withSingle: true);
     await tester.tap(find.text('出口 · 2'));
@@ -420,8 +520,8 @@ void main() {
     await tester.tap(singleChip);
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    // 名实：测的是全部候选节点，文案写清，不冒充测本节点。
-    expect(find.text('测速全部节点'), findsOneWidget);
+    // 按钮只写「测速」（测的仍是全部候选节点）。
+    expect(find.text('测速'), findsOneWidget);
     int summaryCount(String prefix) => find
         .byWidgetPredicate((Widget w) =>
             w.key is ValueKey<String> &&
@@ -439,10 +539,10 @@ void main() {
     expect(summaryCount('proxy-section-single-pol1-summary'), 0);
     expect(
         find.byKey(const ValueKey<String>('scroll-info-screen')), findsWidgets);
-    expect(find.text('测速全部节点'), findsOneWidget);
+    expect(find.text('测速'), findsOneWidget);
     // 展开只留信息：当前节点/走向/入口说明，无节点列表。
     expect(find.textContaining('当前节点 香港 01'), findsOneWidget);
-    expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
     expect(find.text('香港 02'), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
     // 换节点走操作段入口：开统一模板单选 sheet 点选切换。

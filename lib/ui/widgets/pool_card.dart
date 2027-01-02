@@ -373,8 +373,9 @@ List<String> poolTimingDetailSegments(String timingLine) {
 /// row under the title (folded and expanded), and the
 /// summary states 当前 / 成员节点数 / 测速一头 (one fact
 /// per field), so 信息 carries the full detail neither
-/// repeats — 健康 / 已排除， the timing remainder （下次 /
-/// 全部失败 / 故障才换）, the current latency and the
+/// repeats — the timing remainder worth surfacing （下次 /
+/// 全部失败 / 待重试；健康 / 已排除滚动屏已有，不重复）, the
+/// current latency and the
 /// detail line （规则生成来源 / 当前依据 / guidance).
 /// An honest empty line replaces a silently blank section.
 class PoolCardAttributeBadges extends StatelessWidget {
@@ -402,14 +403,22 @@ class PoolCardAttributeBadges extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String latency = fields.latencyText.trim();
+    // 滚动屏已有健康 / 已排除 / 完整测速，展开信息不重复：
+    // 只留滚动屏没有的下次测速与异常段（全部失败 / 待重试）。
     final List<String> notes = <String>[
-      ...poolMemberDetailSegments(fields.metaLine),
       if (showTiming && fields.timingLine.isNotEmpty)
         '测速 ${fields.timingLine}'
       else
         for (final String segment
             in poolTimingDetailSegments(fields.timingLine))
-          '测速 $segment',
+          if (segment.contains('下次') ||
+              segment.contains('全部失败') ||
+              segment.contains('待重试') ||
+              segment.contains('故障') ||
+              segment.contains('next') ||
+              segment.contains('failed') ||
+              segment.contains('retry'))
+            '测速 $segment',
       if (showLatency && latency.isNotEmpty && latency != '无' && latency != '—')
         '当前延迟 $latency',
       if (fields.detailLine.isNotEmpty) fields.detailLine,
@@ -815,7 +824,7 @@ Widget poolCardLeading(PoolCardFields fields) {
 /// fields, one fact per field, status stated once.
 /// 类型（专属/共用/单一）与模式在标题下属性行不重复，摘要
 /// 说当前 / 成员节点数 / 测速一头（常显，不被延迟顶掉）；
-/// 健康 / 已排除 / 下次等明细全量进展开信息，池的当前延迟
+/// 下次/异常等明细进展开信息（健康/已排除滚动屏已有不重复），池的当前延迟
 /// 也在展开信息，单一卡摘要带延迟四字段。The 当前 label
 /// already names the field, so the value drops its 本池当前
 /// prefix (and the flag the region badge shows).
@@ -1388,7 +1397,7 @@ class PoolBottomAction extends StatelessWidget {
 /// [PoolCardFields] — pool name as title （左）, 调色板 +
 /// 展开 （右）, attribute badges紧接标题满排换行，
 /// 当前 / 成员节点数 / 测速一头 summary (one fact per
-/// field, at most four), expanded 信息 / 内容 / 操作
+/// field, at most four), expanded 信息 / 池设置 / 引用与管理
 /// sections in the text flow （展开只留信息、无节点
 /// 列表，选节点走「编辑」）, switches/buttons in the
 /// template slots （下区同行横排、「更多」最
@@ -1542,6 +1551,9 @@ class PoolStandardCard extends StatelessWidget {
       expanded: expanded,
       onToggle: onToggle,
       sectionKeyPrefix: sectionPrefix,
+      sectionTitles: isPool
+          ? ProxyCardStandard.poolSectionTitles
+          : ProxyCardStandard.sectionTitles,
       summaryFieldKeyPrefix: summaryFieldKeyPrefix ?? 'pool-card-summary-$id',
       attributeRow: badges.isEmpty ? null : AttributeBadgeRow(badges: badges),
       summaryFields: poolSummaryFields(context, fields, isPool: isPool),
@@ -1571,10 +1583,10 @@ class PoolStandardCard extends StatelessWidget {
       mainSwitch: mainSwitch,
       switches: switches,
       // 属性紧接标题满排，摘要说当前/成员节点数/测速一头
-      // 且展开保留，信息段补健康/排除/下次/当前延迟/详情，
-      // 状态只说一次。展开文字流：信息 → 内容（只信息、
-      // 无节点列表）→ 操作（调用方真操作，按钮文字后
-      // 下方右往左由各 Wrap 对齐）；槽位按钮不进这里。
+      // 且展开保留，信息段只补下次/异常/当前延迟/详情，
+      // 状态只说一次。展开文字流：信息 → 池设置（模式/链式/
+      // 规则参与/显示首页，无节点列表）→ 引用与管理（共用
+      // 组件）；槽位按钮不进这里。
       info: info,
       content: content,
       actions: actions,

@@ -364,7 +364,7 @@ void main() {
       expect(fb.chainHops.single.mode, ChainFrontMode.none);
       expect(plan.impacts.join('\n'), contains('未绑定出口'));
       expect(plan.impacts.join('\n'), contains('跟随全局兜底'));
-      expect(plan.impacts.join('\n'), contains('无前置'));
+      expect(plan.impacts.join('\n'), contains('删除这一跳'));
     });
 
     test('active dedicated pool and shared pool are not deletable here', () {
@@ -498,6 +498,7 @@ void main() {
     expect(find.text('停用专属池'), findsNothing);
     expect(find.text('显示已停用'), findsOneWidget);
     expect(find.textContaining('已停用专属池 1 个'), findsOneWidget);
+    expect(find.textContaining('规则已关闭或已不使用该池'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('show-disabled-pools')));
     await tester.pump(const Duration(milliseconds: 300));

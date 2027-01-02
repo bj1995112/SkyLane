@@ -172,7 +172,7 @@ void main() {
     );
     await _revealAndTapDelete(tester);
     expect(find.textContaining('兜底出口将改为跟随全局兜底'), findsOneWidget);
-    expect(find.textContaining('无前置'), findsOneWidget);
+    expect(find.textContaining('删除这一跳'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(engine.profile.poolById('pool-off'), isNull);

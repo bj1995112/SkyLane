@@ -259,7 +259,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// multi-hop override first, legacy single detour second.
   String? _upstreamSummary(String nodeId) {
     final List<core.ChainHop> hops = widget.controller.nodeChainHopsOf(nodeId);
-    if (!hops.any((core.ChainHop h) => h.isConcrete)) return null;
+    final List<core.ChainHop> concrete = chainConcreteHops(hops);
+    if (concrete.isEmpty) return null;
     String label(core.ChainHop h) => chainHopLabel(
           h,
           nodeNameOf: (String? id) =>
@@ -267,8 +268,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           poolNameOf: (String? id) =>
               widget.engine?.profile.poolOrPreservedById(id)?.name,
         );
-    if (hops.length == 1) return '经 ${label(hops.single)} 中转';
-    return '链式${hops.length}跳：${hops.map(label).join('→')} 中转';
+    final String suffix = <String>[
+      if (chainHasLegacyInherit(hops)) '+自带前置（旧）',
+      if (chainTailInherit(hops)) '+自带前置',
+    ].join();
+    if (concrete.length == 1 && suffix.isEmpty) {
+      return '经 ${label(concrete.single)} 中转';
+    }
+    return '链式${concrete.length}跳：${concrete.map(label).join('→')}$suffix 中转';
   }
 
   /// Row label for a node's own front （经 X 中转 rendering adds
@@ -323,16 +330,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// Shared pools whose 使用本池的规则 fold is open (pool id);
   /// collapsed by default so a shared pool card stays one card
   /// until the user wants the per-rule detach entries.
-  final Set<String> _expandedSharedRules = <String>{};
 
   /// Shared-rule rows expanded inline (policy id); collapsed
   /// to name + route, tap to expand the detach operations.
-  final Set<String> _expandedSharedRuleRows = <String>{};
 
   /// Exit-kind filter on 代理 → 出口： 全部 / 专属 / 共用 / 单一.
   String _exitKindFilter = '全部';
 
-  /// Disabled dedicated pools （规则已关闭的专属池） are hidden
+  /// Disabled dedicated pools （规则已关闭或已不使用该池的专属池） are hidden
   /// from 代理 → 出口 by default; the 显示已停用 switch at the
   /// top of the tab reveals them so they can be inspected
   /// and deleted.
@@ -1754,6 +1759,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     String action,
   ) async {
     switch (action) {
+      case 'speedTest':
+        if (_speedTesting) return;
+        _speedTestNodes(
+          _sourceNodes(source),
+          scopeLabel: '「${source.name}」',
+          forceTcp: !source.enabled,
+          coverAll: true,
+        );
       case 'moveTop':
       case 'moveUp':
       case 'moveDown':
@@ -2225,8 +2238,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   /// Node upstream editor: the same shared multi-hop
-  /// ChainHopsEditor as the rule editor (one switch, four
-  /// choices per hop, delete/reorder), saving through
+  /// ChainHopsEditor as the rule editor (one switch, each hop
+  /// 经过池 / 指定节点, drag reorder, delete in 更多 with undo),
+  /// saving through
   /// setNodeChainHops so the compiler dials hop1 → hop2 → …
   /// → this node. Legacy single detours open as one hop.
   Future<void> _pickDetour(ExitNode node) async {
@@ -2676,7 +2690,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         _headerIconButton(
           context,
-          tooltip: context.tr('测速全部节点'),
+          tooltip: context.tr('测速'),
           onTap: _speedTesting ? null : _speedTestAll,
           child: _speedTesting
               ? const SizedBox(
@@ -3086,6 +3100,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           tooltip: '更多操作',
           onSelected: (String action) => _sourceMenuAction(source, action),
           itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+            // 订阅测速收进「更多」，下区只留更新主操作，
+            // 不再被测速挤成单独一行。手动添加主操作
+            // 本身就是测速，不在这里重复一份。
+            if (source.id != 'manual')
+              PopupMenuItem<String>(
+                value: 'speedTest',
+                enabled: !_speedTesting,
+                child: Text(context.pick(_speedTesting ? '测速中' : '测速',
+                    _speedTesting ? 'Testing' : 'Speed test')),
+              ),
             const PopupMenuItem<String>(value: 'moveTop', child: Text('置顶')),
             const PopupMenuItem<String>(value: 'moveUp', child: Text('上移')),
             const PopupMenuItem<String>(value: 'moveDown', child: Text('下移')),
@@ -3192,36 +3216,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 busy: updating,
                 onTap: () => _updateSource(source),
               ),
-        // 测速走模板槽位、下区同行横排：更多（最右下）→ 更新主操作
-        // → 测速附加操作，折叠展开都在，不再只藏在操作段。
-        // 手动添加主操作就是测速，不再加一份。测速在停用时
-        // 仍可用（手动测速/更新不受停用影响）。
-        extraActions: source.id == 'manual'
-            ? const <Widget>[]
-            : <Widget>[
-                // Text only （定版）: no bolt glyph, no spinner;
-                // 「测速中」+ disabled state carry the busy fact.
-                OutlinedButton(
-                  key: ValueKey<String>('source-speedtest-${source.id}'),
-                  onPressed: _speedTesting
-                      ? null
-                      : () => _speedTestNodes(
-                            _sourceNodes(source),
-                            scopeLabel: '「${source.name}」',
-                            forceTcp: !source.enabled,
-                            coverAll: true,
-                          ),
-                  child: Text(context.pick(_speedTesting ? '测速中' : '测速',
-                      _speedTesting ? 'Testing' : 'Speed test')),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize:
-                        const Size(0, SkyCardTemplate.railSlotMaxHeight),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ),
-              ],
         // 展开去重：节点数 / 更新 / 流量 / 到期已在中区
         // 信息文字全显，信息段只留信息文字没有的主机明细
         // （长主机独占一行，不挤芯片），状态只说一次。
@@ -3319,14 +3313,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 .copyWith(fontSize: AppType.bodyCompact),
                           ),
         // 操作段只说明去向，不重复槽位操作：启用开关在
-        // 右侧、更新与测速在文字下方右往左排、删除等
-        // 管理在「更多」里。
+        // 右侧、更新在文字下方、测速与删除等管理在
+        // 「更多」里。
         actions: Text(
           source.id == 'manual'
               ? context.pick('启用开关在右侧，测速在文字下方，删除等管理在「更多」里。',
                   'The enable switch sits on the right, speed test below the text, and management lives in More.')
-              : context.pick('启用开关在右侧，更新与测速在文字下方，删除等管理在「更多」里。',
-                  'The enable switch sits on the right, update and speed test below the text, and management lives in More.'),
+              : context.pick('启用开关在右侧，更新在文字下方，测速、删除等管理在「更多」里。',
+                  'The enable switch sits on the right, update below the text, and speed test and management live in More.'),
           style: AppText.of(context).caption(),
         ),
       ),
@@ -3417,10 +3411,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       };
     }).toList();
     final bool showSingle = _exitKindFilter == '全部' || _exitKindFilter == '单一';
+    // 芯片收窄：选中已有填充色区分，不再带勾选标记占宽；
+    // 标签去掉「·」两边空格、内边距收窄。390 宽下全部 /
+    // 专属 / 共用三个完整露出，只有单一横滑可见，不再像
+    // 被右侧新建按钮盖住。
     Widget filterChip(String label, int count) => ChoiceChip(
           key: ValueKey<String>('exit-kind-$label'),
-          label: Text('$label · $count'),
+          label: Text('$label·$count'),
           selected: _exitKindFilter == label,
+          showCheckmark: false,
+          labelPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
           onSelected: (_) => setState(() => _exitKindFilter = label),
         );
     return <Widget>[
@@ -3443,10 +3444,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         ),
                         Text(
                           context.pick(
-                            '已停用专属池 $disabledCount 个（规则已关闭，默认隐藏；'
+                            '已停用专属池 $disabledCount 个'
+                                '（规则已关闭或已不使用该池，默认隐藏；'
                                 '打开可查看并删除）',
                             '$disabledCount disabled dedicated pool(s) '
-                                '(rule off, hidden by default; '
+                                '(rule off or no longer using this pool, '
+                                'hidden by default; '
                                 'turn on to view and delete)',
                           ),
                           style: AppText.of(context).caption(),
@@ -3494,13 +3497,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               const SizedBox(height: AppSpacing.sm),
             ],
             const SizedBox(height: AppSpacing.md),
-            // 筛选行：种类筛选可横滚，右侧钉 + 新建出口
-            // （点开新建出口池 / 新建代理链 / 按地区生成）。
+            // 筛选行：种类筛选可横滚（右端渐隐提示还能滑），
+            // 右侧钉新建出口（点开新建出口池 / 新建代理链 /
+            // 按地区生成）。
             Row(
               children: <Widget>[
                 Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
+                  child: _RightFadeScrollView(
                     child: Row(
                       children: <Widget>[
                         filterChip(
@@ -3667,8 +3670,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// 规则生成的池 marking: which rule generated / uses this
-  /// pool, or null for manually created pools.
   /// Writes [pool] back wherever it lives: a stashed preset
   /// template stays in the stash, a live pool upserts in
   /// place. (upsertPool keeps stashed templates stashed too;
@@ -3686,335 +3687,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     } else {
       engine.upsertPool(pool);
     }
-  }
-
-  /// 显示在首页 switch for one pool card. showOnHome is a
-  /// per-pool attribute (preset / manual / dedicated all
-  /// default on), not an AppSettings item, so it does not
-  /// join the settings 一键推荐 registry; the home multi-pool
-  /// area reads RoutingProfile.homePools.
-  Widget _showOnHomeRow(ExitGroup group) {
-    final core.ExitPool? pool = _poolOfGroup(group);
-    if (pool == null || widget.engine == null) {
-      return const SizedBox.shrink();
-    }
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                context.pick('显示在首页', 'Show on home'),
-                style: AppText.of(context)
-                    .bodySmall(context.palette.textPrimary)
-                    .copyWith(fontWeight: FontWeight.w600),
-              ),
-              Text(
-                context.pick(
-                  '开：首页多池区展示本池；关：只在代理页管理，不占首页。',
-                  'On: shown in the home multi-pool area; '
-                      'off: managed here only.',
-                ),
-                style: AppText.of(context).caption(),
-              ),
-            ],
-          ),
-        ),
-        Switch(
-          key: ValueKey<String>('show-on-home-${group.id}'),
-          value: pool.showOnHome,
-          onChanged: (bool value) {
-            _writePool(pool.copyWith(showOnHome: value));
-            showSkySnackBar(
-              context,
-              value ? '「${pool.name}」已显示在首页' : '「${pool.name}」已从首页隐藏（池本身不受影响）',
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  /// 使用本池的规则 fold inside a shared pool's expanded
-  /// card: collapsed by default; expanding lists every rule
-  /// bound to this pool with a per-rule 剥离专属 entry, so one
-  /// rule can leave the shared pool without converting the
-  /// whole pool or touching the other rules. No 改单节点 entry
-  /// （定版删）: pinning one node by hand in the dedicated pool
-  /// （手动模式点一个节点） is the single-node exit.
-  Widget _sharedRulesSection(
-    ExitGroup group,
-    core.ExitPool pool,
-    List<core.FlowPolicy> bound,
-  ) {
-    final bool expanded = _expandedSharedRules.contains(pool.id);
-    return Container(
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.seg),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          InkWell(
-            key: ValueKey<String>('shared-rules-${pool.id}'),
-            onTap: () => setState(() => expanded
-                ? _expandedSharedRules.remove(pool.id)
-                : _expandedSharedRules.add(pool.id)),
-            borderRadius: BorderRadius.circular(AppRadius.seg),
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    Icons.group_outlined,
-                    size: 18,
-                    color: context.palette.textSecondary,
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          '使用本池的规则 · ${bound.length}',
-                          style: AppText.of(context)
-                              .bodySmall(context.palette.textPrimary)
-                              .copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          '展开可把某条规则剥离为专属出口，其他共用规则不受影响；'
-                          '想固定单节点，剥离后在专属池里手动选一个节点就是单节点',
-                          style: AppText.of(context).caption(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    expanded ? Icons.expand_less : Icons.expand_more,
-                    color: context.palette.textMuted,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.md,
-                0,
-                AppSpacing.md,
-                AppSpacing.md,
-              ),
-              child: bound.isEmpty
-                  ? Text(
-                      '暂无规则使用本池；新建规则选共用出口时可选择它。',
-                      style: AppText.of(context).caption(),
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        for (int i = 0; i < bound.length; i++) ...<Widget>[
-                          _sharedRuleRow(pool, bound[i]),
-                          if (i != bound.length - 1)
-                            const SizedBox(height: AppSpacing.sm),
-                        ],
-                      ],
-                    ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sharedRuleRow(
-    core.ExitPool pool,
-    core.FlowPolicy policy,
-  ) {
-    final bool route = policy.action.type == core.FlowActionType.route;
-    final bool expanded = _expandedSharedRuleRows.contains(policy.id);
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.seg),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          InkWell(
-            key: ValueKey<String>('shared-rule-toggle-${policy.id}'),
-            onTap: () => setState(() => expanded
-                ? _expandedSharedRuleRows.remove(policy.id)
-                : _expandedSharedRuleRows.add(policy.id)),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '${policy.name}${policy.enabled ? '' : '（已关闭）'}',
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Icon(
-                  expanded ? Icons.expand_less : Icons.expand_more,
-                  size: 18,
-                  color: context.palette.textMuted,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            route ? '共用本池 · 改本池的节点/模式，这条规则一起变' : '非路由规则，仅保留本池引用，不走本池出口',
-            style: AppText.of(context).caption(),
-          ),
-          if (expanded && route) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: <Widget>[
-                KeyedSubtree(
-                  key: ValueKey<String>('detach-dedicated-${policy.id}'),
-                  child: _capsuleAction(
-                    '剥离专属',
-                    () => _detachRuleToDedicated(pool, policy),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  /// Detach one rule from a shared pool into its own dedicated
-  /// pool: the engine clones this pool for the rule (members /
-  /// mode / pin unchanged), the shared pool and its other
-  /// rules stay exactly as they were.
-  Future<void> _detachRuleToDedicated(
-    core.ExitPool pool,
-    core.FlowPolicy policy,
-  ) async {
-    final EngineController? engine = widget.engine;
-    if (engine == null) return;
-    final bool ok = await _confirmExitConvert(
-      '剥离为专属出口？',
-      '规则「${policy.name}」将克隆一份共用池「${pool.name}」'
-          '成为它的专属出口，成员与模式不变；之后改它不影响'
-          '仍共用本池的其他规则。',
-      confirmLabel: '剥离专属',
-    );
-    if (!ok || !mounted) return;
-    // Engine detach: clones the shared pool into this rule's
-    // own dedicated (editable) pool; shared pool and other
-    // rules stay untouched.
-    engine.detachPolicyFromSharedPool(policy.id);
-    core.FlowPolicy? after;
-    for (final core.FlowPolicy p in engine.profile.policies) {
-      if (p.id == policy.id) after = p;
-    }
-    final core.ExitPool? boundPool =
-        after == null ? null : engine.profile.poolById(after.poolId);
-    final bool done = after != null &&
-        !after.sharedExit &&
-        !after.hasDirectPin &&
-        boundPool != null &&
-        boundPool.id != pool.id &&
-        boundPool.isDedicatedPool;
-    showSkySnackBar(
-      context,
-      done
-          ? '规则「${policy.name}」已剥离为专属出口「${boundPool.name}」，'
-              '其他共用规则不受影响'
-          : '剥离失败：规则「${policy.name}」仍共用本池，未改动',
-    );
-  }
-
-  Future<bool> _confirmExitConvert(
-    String title,
-    String body, {
-    String confirmLabel = '确认切换',
-  }) async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (BuildContext context) => AlertDialog(
-            title: Text(title),
-            content: Text(body),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: Text(confirmLabel),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-  }
-
-  Future<void> _renameDedicated(core.ExitPool pool) async {
-    final TextEditingController controller =
-        TextEditingController(text: pool.name);
-    final String? name = await showDialog<String>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('重命名专属出口'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: '出口名称'),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (name == null || name.isEmpty || !mounted) return;
-    // The engine rename only checks live pool names; a name
-    // held by a stashed template / dedicated pool （暂存保留名）
-    // or reserved for a built-in pool must also block here,
-    // or a scene switch restoring the stash would land two
-    // pools answering to one name.
-    final core.RoutingProfile? profile = widget.engine?.profile;
-    final String? conflict = profile == null
-        ? null
-        : core.poolNameConflict(
-            name,
-            poolId: pool.id,
-            otherPoolNames: <String>[
-              for (final core.ExitPool p in profile.pools)
-                if (p.id != pool.id) p.name,
-              for (final core.ExitPool p
-                  in profile.preservedBuiltinPools.values)
-                if (p.id != pool.id && profile.poolById(p.id) == null) p.name,
-              for (final core.ExitPool p in profile.preservedScenePools.values)
-                if (p.id != pool.id && profile.poolById(p.id) == null) p.name,
-            ],
-          );
-    if (conflict != null) {
-      showSkySnackBar(context, '$conflict，未保存');
-      return;
-    }
-    final bool ok = widget.engine?.renameDedicatedPool(pool.id, name) ?? false;
-    showSkySnackBar(context, ok ? '专属出口已重命名' : '名称重复或不合法，未保存');
   }
 
   /// Deletes a disabled dedicated pool, synchronising rule
@@ -4116,244 +3788,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return true;
   }
 
-  /// Live references that block deleting [pool]: enabled
-  /// rules bound to it, rules using it as fallback / chain
-  /// hop pool, the global final （兜底） reference, and
-  /// preserved (stashed) bindings. Named explicitly so the
-  /// refusal says exactly what to unbind first.
-  List<String> _chainPoolReferences(core.ExitPool pool) {
-    final EngineController? engine = widget.engine;
-    if (engine == null) return const <String>[];
-    final core.RoutingProfile profile = engine.profile;
-    return <String>[
-      if (profile.finalPoolId == pool.id) '全局兜底（默认出口）仍指向它，先到策略页改兜底',
-      for (final core.FlowPolicy pol in profile.policies)
-        if (pol.enabled && pol.poolId == pool.id) '启用规则「${pol.name}」走它',
-      for (final core.FlowPolicy pol in profile.policies)
-        if (pol.fallbackPoolId == pool.id) '规则「${pol.name}」的失败兜底指向它',
-      for (final core.FlowPolicy pol in profile.policies)
-        if (pol.hopPoolIds.contains(pool.id)) '规则「${pol.name}」的链跳用它',
-      if (profile.preservedReferencedPoolIds.contains(pool.id)) '暂存场景/模板绑定仍引用它',
-    ];
-  }
-
-  /// 链池删除入口：先查引用，被规则/兜底引用直接拒绝并
-  /// 明示引用方；无引用才弹确认，确认后真删并核对池已
-  /// 消失。停用专属链池走既有停用池删除计划（同步解除
-  /// 关闭规则的绑定，确认里列影响）。
-  Future<void> _deleteChainPool(core.ExitPool pool) async {
-    final EngineController? engine = widget.engine;
-    if (engine == null) return;
-    if (engine.profile.isPoolInactive(pool) &&
-        inactiveDedicatedPoolDeletePlan(
-                profile: engine.profile, poolId: pool.id) !=
-            null) {
-      await _deleteInactivePool(pool);
-      return;
-    }
-    final List<String> refs = _chainPoolReferences(pool);
-    if (refs.isNotEmpty) {
-      await showDialog<void>(
-        context: context,
-        builder: (BuildContext dialogContext) => AlertDialog(
-          title: Text('不能删除代理链「${pool.name}」'),
-          content: Text(
-            '它仍被引用，删除会让引用方无出口，未改动：\n'
-            '${refs.map((String r) => '· $r').join('\n')}\n'
-            '先解除这些引用，再回来删除。',
-          ),
-          actions: <Widget>[
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('知道了'),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-    final bool confirmed = await showDialog<bool>(
-          context: context,
-          builder: (BuildContext dialogContext) => AlertDialog(
-            title: Text('删除代理链「${pool.name}」？'),
-            content: const Text(
-              '没有规则或兜底引用它。删除后链的跳序配置一并移除，'
-              '节点本身不删除。',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                key: ValueKey<String>('chain-pool-delete-confirm-${pool.id}'),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: context.palette.danger,
-                ),
-                child: const Text('删除'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-    if (!confirmed || !mounted) return;
-    // Re-check references: wiring may have changed while the
-    // dialog was up.
-    if (_chainPoolReferences(pool).isNotEmpty) {
-      showSkySnackBar(context, '删除失败：它刚被引用，未改动');
-      return;
-    }
-    final bool done = engine.deletePool(pool.id);
-    final bool gone = engine.profile.poolById(pool.id) == null;
-    showSkySnackBar(
-      context,
-      done && gone ? '代理链「${pool.name}」已删除' : '删除失败：它仍被引用，未改动',
-    );
-  }
-
-  /// 链池卡展开操作区：失败走向提醒卡 + 兜底跳过开关 +
-  /// 删除入口。模型/编译器没有兜底跳过语义（失效跳整链
-  /// 断开，不跳过直达出口），所以开关禁用并写清接入点，
-  /// 不做假开关：接入需 ExitPool 增加字段（如
-  /// chainSkipFailedHop）并由编译器在失效跳处改接下一跳/
-  /// 出口、currentExitOf 同步口径后，才能启用此开关。
-  Widget _chainPoolOps(core.ExitPool pool) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Container(
-          key: ValueKey<String>('chain-pool-reminder-${pool.id}'),
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
-            vertical: AppSpacing.sm,
-          ),
-          decoration: BoxDecoration(
-            color: context.palette.warning.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            border: Border.all(
-              color: context.palette.warning.withValues(alpha: 0.45),
-            ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(Icons.info_outline,
-                  size: 18, color: context.palette.warning),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      '失败走向提醒',
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textPrimary)
-                          .copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      '走向：本机 → 各跳 → 目标，当前选中是末跳。'
-                      '任一跳失败整条链断开，不会跳过失效跳直达出口，'
-                      '也没有兜底跳过开关；想要冗余，把这一跳改成池。',
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '兜底跳过',
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    '失效跳跳过直达出口：模型/编译器尚无此语义，'
-                    '开关禁用不假装生效（接入点见代码注释）。',
-                    style: AppText.of(context).caption(),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              key: ValueKey<String>('chain-skip-fallback-${pool.id}'),
-              value: false,
-              onChanged: null,
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        // 按钮在下区同行横排（只文字）。
-        Align(
-          alignment: Alignment.centerRight,
-          child: OutlinedButton(
-            key: ValueKey<String>('chain-pool-delete-${pool.id}'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(0, 44),
-              foregroundColor: context.palette.danger,
-            ),
-            onPressed: () => _deleteChainPool(pool),
-            child: const Text('删除代理链'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _exitKindActions(ExitGroup group) {
-    final core.ExitPool? pool = _poolOfGroup(group);
-    final EngineController? engine = widget.engine;
-    if (pool == null || engine == null) return const SizedBox.shrink();
-    final List<core.FlowPolicy> bound =
-        engine.profile.policiesUsingPool(pool.id);
-    // 展开后按钮在下区同行横排（滚动卡）。
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.sm,
-      textDirection: TextDirection.rtl,
-      children: <Widget>[
-        if (pool.isDedicatedPool) ...<Widget>[
-          _capsuleAction('重命名', () => _renameDedicated(pool)),
-          if (engine.profile.isPoolInactive(pool))
-            _capsuleAction('删除停用池', () => _deleteInactivePool(pool)),
-          _capsuleAction('改共用', () async {
-            final bool ok = await _confirmExitConvert(
-              '改成共用出口？',
-              '当前共用规则：${bound.isEmpty ? '无' : bound.map((p) => p.name).join('、')}。\n改后其他规则可共用它，改节点/模式一起变。',
-            );
-            if (ok && mounted) {
-              final bool done = engine.convertPoolToShared(pool.id);
-              showSkySnackBar(
-                context,
-                done ? '已改成共用出口' : '改共用失败：它已不是专属出口，未改动',
-              );
-            }
-          }),
-        ],
-        // Shared pools have no whole-pool convert action:
-        // rules detach one at a time in 使用本池的规则 below.
-        if (engine.profile.isUnusedPool(pool))
-          _capsuleAction('删除未被使用池', () {
-            final bool done = engine.deletePool(pool.id);
-            showSkySnackBar(
-              context,
-              done ? '未被使用池「${pool.name}」已删除' : '删除失败：它又被引用了，未改动',
-            );
-          }),
-      ],
-    );
-  }
-
   /// 换单一节点： the unified node template in single mode
   /// (NodePickerList), in a sheet — the expanded card itself
   /// lists no nodes （定版：展开只留信息，选节点走入口）.
@@ -4440,10 +3874,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onToggle: () => _toggleCard(ProxyCardKind.single, policy.id),
         sectionKeyPrefix: 'proxy-section-single-${policy.id}',
         summaryFieldKeyPrefix: 'proxy-summary-single-${policy.id}',
-        // 名实：单一卡测速测的是全部候选节点（选节点要
-        // 全部延迟），文案写清，不冒充只测本节点。
+        // 单一卡测速测的是全部候选节点（选节点要全部延迟），
+        // 按钮按定版只写「测速」，范围在测速抽屉标题里说清。
         primaryAction: ProxyCardPrimaryAction(
-          label: _speedTesting ? '测速中' : '测速全部节点',
+          label: _speedTesting ? '测速中' : '测速',
           enabled: !_speedTesting,
           busy: _speedTesting,
           onTap: () => _speedTestNodes(
@@ -4465,7 +3899,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             ),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '走向：本机 → 当前选中节点 → 目标',
+              node == null
+                  ? '实际走向：本机 → 待选节点 → 目标'
+                  : '实际走向：本机 → ${node.name} → 目标',
               style: AppText.of(context).caption(),
             ),
             const SizedBox(height: AppSpacing.xs),
@@ -4594,8 +4030,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         widget.engine?.profile ?? widget.controller.state.activeProfile;
     final bool inactive =
         pool != null && (profile?.isPoolNotCompiled(pool) ?? false);
-    final List<core.FlowPolicy> boundPolicies =
-        profile?.policiesUsingPool(group.id) ?? const <core.FlowPolicy>[];
     // Unified fields via the one factory — identical field
     // set, wording and caliber to the home default/other pool
     // cards for the same pool. A group with no stored pool
@@ -4672,11 +4106,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ? null
         : widget.engine!.poolProbeTiming(pool);
     final Set<String> memberIdSet = group.candidateIds.toSet();
-    final bool hasKindActions = pool != null &&
-        (pool.isDedicatedPool ||
-            (widget.engine?.profile.isUnusedPool(pool) ?? false));
-    final bool hasSharedRules =
-        pool != null && !pool.isDedicatedPool && widget.engine != null;
     return Opacity(
       opacity: inactive ? 0.55 : 1,
       // 一套模板：与首页/策略同一 PoolStandardCard（展开
@@ -4750,26 +4179,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             }
           },
         ),
-        actions: pool == null
+        // 引用与管理共用组件，与首页/策略同一套（规则第 7 节）。
+        actions: pool == null || widget.engine == null
             ? const SizedBox.shrink()
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  if (hasKindActions) ...<Widget>[
-                    _exitKindActions(group),
-                    const SizedBox(height: AppSpacing.md),
-                  ],
-                  if (pool.isChain) ...<Widget>[
-                    _chainPoolOps(pool),
-                    const SizedBox(height: AppSpacing.md),
-                  ],
-                  if (hasSharedRules) ...<Widget>[
-                    _sharedRulesSection(group, pool, boundPolicies),
-                    const SizedBox(height: AppSpacing.md),
-                  ],
-                  _showOnHomeRow(group),
-                ],
-              ),
+            : PoolExpandedManagement(poolId: pool.id, engine: widget.engine!),
         // 历史快照（成员 = poolMembers 口径的
         // candidateIds，与首页/策略一致）；条目点按：
         // 成员变化跳节点详情、当前/链变化撤销、测速重测。
@@ -5345,7 +4758,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           includeDirect: old?.includeDirect ?? false,
           includeReject: old?.includeReject ?? false,
           // Same as the chain editor: regenerating must not drop
-          // the owning subscription of an imported pool.
+          // the owning subscription of an imported pool, nor
+          // its front chain (edited from the pool panel).
+          frontChainHops: old == null
+              ? const <core.ChainHop>[]
+              : List<core.ChainHop>.of(old.frontChainHops),
           sourceSubscriptionId: old?.sourceSubscriptionId,
           urltestUrl: old?.urltestUrl,
           showOnHome: old?.showOnHome ?? true,
@@ -5542,7 +4959,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             summaryFieldKeyPrefix: 'proxy-summary-allNodes',
             summaryFields: summaryFields,
             primaryAction: ProxyCardPrimaryAction(
-              label: _speedTesting ? '测速中' : '测速全部节点',
+              label: _speedTesting ? '测速中' : '测速',
               enabled: !_speedTesting,
               busy: _speedTesting,
               onTap: () => _speedTestAll(),
@@ -5723,7 +5140,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           currentNodeId: _primaryCurrentNodeId,
                           probeLabel: _speedTesting
                               ? '测速中 $_speedDone/$_speedTotal'
-                              : '测速全部节点',
+                              : '测速',
                           onProbe: () async {
                             if (_speedTesting) {
                               return '测速进行中，稍等本轮完成';
@@ -6140,6 +5557,91 @@ class _SheetHandle extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
       ),
+    );
+  }
+}
+
+/// 横滑行右端渐隐：右边还有内容时，被切到的部分淡出到
+/// 页面底色并带一个小「›」，一眼看出还能横滑，不像被
+/// 右侧按钮盖住；滑到底或全部露出时渐隐消失。渐隐层
+/// 不拦截点击，芯片照常可点。
+class _RightFadeScrollView extends StatefulWidget {
+  const _RightFadeScrollView({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_RightFadeScrollView> createState() => _RightFadeScrollViewState();
+}
+
+class _RightFadeScrollViewState extends State<_RightFadeScrollView> {
+  final ScrollController _controller = ScrollController();
+  bool _showFade = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncFade);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
+  }
+
+  @override
+  void didUpdateWidget(covariant _RightFadeScrollView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 计数 / 字号变化会改内容宽度，布局后重新判断。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
+  }
+
+  void _syncFade() {
+    if (!mounted || !_controller.hasClients) return;
+    final ScrollPosition position = _controller.position;
+    final bool show = position.maxScrollExtent - position.pixels > 1;
+    if (show != _showFade) setState(() => _showFade = show);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Color background = context.palette.background;
+    return Stack(
+      children: <Widget>[
+        SingleChildScrollView(
+          controller: _controller,
+          scrollDirection: Axis.horizontal,
+          child: widget.child,
+        ),
+        if (_showFade)
+          Positioned(
+            top: 0,
+            bottom: 0,
+            right: 0,
+            child: IgnorePointer(
+              child: Container(
+                key: const ValueKey<String>('exit-kind-filter-fade'),
+                width: AppSpacing.lg,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: <Color>[
+                      background.withValues(alpha: 0),
+                      background,
+                    ],
+                  ),
+                ),
+                alignment: Alignment.centerRight,
+                child: Icon(
+                  Icons.chevron_right,
+                  size: 16,
+                  color: context.palette.textSecondary,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

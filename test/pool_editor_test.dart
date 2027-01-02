@@ -132,7 +132,7 @@ void main() {
     // 出口走向： smart mode exits via the probed winner, the
     // current pick is only the manual fallback landing.
     expect(
-      find.text('走向：本机 → 本池按测速选出的节点（当前选中 JP 01）→ 目标'),
+      find.text('走向：本机 → 本池按测速选出的节点（手动落位 JP 01）→ 目标'),
       findsOneWidget,
     );
     await _save(tester);
@@ -192,7 +192,7 @@ void main() {
     await _tapVisible(tester, _key('node-template-chip-region-JP'));
     // Only the hits stay checked; the old HK pick is gone.
     expect(find.textContaining('已选 2/3'), findsOneWidget);
-    expect(find.textContaining('当前选中：JP 01'), findsOneWidget);
+    expect(find.textContaining('手动落位：JP 01'), findsOneWidget);
     await _save(tester);
     final ExitPool pool = result()!.pool!;
     expect(pool.nodeIds.toSet(), <String>{'jp1', 'jp2'});
@@ -241,7 +241,7 @@ void main() {
     await _expandFilter(tester);
     await _tapVisible(tester, _key('node-template-auto-join'));
     expect(_autoJoinOn(tester), isFalse);
-    expect(find.text('手动模式：成员只等于勾选集，不保存动态条件'), findsOneWidget);
+    expect(find.text('现在按勾选保存，不保存筛选条件，之后的新节点不会自动加入。'), findsOneWidget);
     await _save(tester);
     final ExitPool pool = result()!.pool!;
     expect(pool.nodeIds.toSet(), <String>{'jp1', 'jp2'});
@@ -307,9 +307,9 @@ void main() {
     // Uncheck JP 02 by hand, then add HK 01 by hand.
     await _tapNode(tester, 'jp2');
     // The conversion is stated, the condition tag is gone.
-    expect(find.textContaining('已切换为手动勾选'), findsOneWidget);
+    expect(find.textContaining('已切换为按勾选保存'), findsOneWidget);
     expect(_key('node-template-tag-region-JP'), findsNothing);
-    expect(find.textContaining('手动模式'), findsOneWidget);
+    expect(find.textContaining('现在按勾选保存'), findsOneWidget);
     await _expandFilter(tester);
     expect(_autoJoinOn(tester), isFalse, reason: '手动勾选自动关开关');
     await _collapseFilter(tester);
@@ -346,7 +346,7 @@ void main() {
     // tapped again), and saving stores the checked set.
     await tester.tap(_key('node-template-tag-region-JP'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('手动集'), findsOneWidget);
+    expect(find.textContaining('现在按勾选保存。点筛选条件会改成按条件保存'), findsOneWidget);
     expect(find.textContaining('已选 2/3'), findsOneWidget);
     await _save(tester);
     final ExitPool pool = result()!.pool!;
@@ -536,7 +536,11 @@ void main() {
         await _openEditor(tester, existing: existing);
     expect(find.text('显示在首页'), findsOneWidget);
     expect(
-      find.text('走向：本机 → 本池按测速选出的节点（当前选中 JP 01）→ 目标'),
+      find.textContaining('默认出口卡不受此开关影响'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('走向：本机 → 本池按测速选出的节点（手动落位 JP 01）→ 目标'),
       findsOneWidget,
     );
     final Finder homeSwitch = _key('pool-editor-show-on-home');

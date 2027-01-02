@@ -2014,25 +2014,35 @@ class EngineController extends ChangeNotifier {
     // even when its own rule is cancelled, or the surviving
     // wiring would dangle. The final exit is excluded on
     // purpose: it stashes like a built-in final exit.
-    final Set<String> retainedReferencedPoolIds = <String>{
-      for (final FlowPolicy policy in <FlowPolicy>[
-        ...preservedPolicies,
-        ...retainedModifiedById.values,
-      ])
-        ...<String?>[
-          policy.poolId,
-          policy.fallbackPoolId,
-          ...policy.hopPoolIds,
-        ].whereType<String>(),
-      if (mergeUserAssets)
-        for (final FlowPolicy policy in old.policies)
-          if (nextPolicyIds.contains(policy.id) &&
-              !discardedPolicyIds.contains(policy.id))
-            ...<String?>[
-              policy.fallbackPoolId,
-              ...policy.hopPoolIds,
-            ].whereType<String>(),
-    };
+    // Expanded through referenced pools' front chains: a
+    // surviving pool's front pool stays live with it.
+    final Set<String> retainedReferencedPoolIds = expandFrontPoolReferences(
+      <String>{
+        for (final FlowPolicy policy in <FlowPolicy>[
+          ...preservedPolicies,
+          ...retainedModifiedById.values,
+        ])
+          ...<String?>[
+            policy.poolId,
+            policy.fallbackPoolId,
+            ...policy.hopPoolIds,
+          ].whereType<String>(),
+        if (mergeUserAssets)
+          for (final FlowPolicy policy in old.policies)
+            if (nextPolicyIds.contains(policy.id) &&
+                !discardedPolicyIds.contains(policy.id))
+              ...<String?>[
+                policy.fallbackPoolId,
+                ...policy.hopPoolIds,
+              ].whereType<String>(),
+      },
+      <ExitPool>[
+        ...old.pools,
+        ...next.pools,
+        ...old.preservedBuiltinPools.values,
+        ...old.preservedScenePools.values,
+      ],
+    );
     // Built-in pools live wiring in the target scene still
     // references must stay even when the scene does not preset
     // them: an enabled preserved custom policy's pool / chain /
@@ -2047,22 +2057,30 @@ class EngineController extends ChangeNotifier {
       for (final FlowPolicy policy in next.policies)
         if (policy.enabled) policy.id,
     };
-    final Set<String> liveReferencedPoolIds = <String>{
-      if (mergeUserAssets)
-        for (final FlowPolicy policy in preservedPolicies)
-          if (policy.enabled)
-            ...<String?>[
-              policy.poolId,
-              policy.fallbackPoolId,
+    final Set<String> liveReferencedPoolIds = expandFrontPoolReferences(
+      <String>{
+        if (mergeUserAssets)
+          for (final FlowPolicy policy in preservedPolicies)
+            if (policy.enabled)
+              ...<String?>[
+                policy.poolId,
+                policy.fallbackPoolId,
+                ...policy.hopPoolIds,
+              ].whereType<String>(),
+        if (mergeUserAssets)
+          for (final FlowPolicy policy in old.policies)
+            if (nextEnabledPolicyIds.contains(policy.id)) ...<String>{
               ...policy.hopPoolIds,
-            ].whereType<String>(),
-      if (mergeUserAssets)
-        for (final FlowPolicy policy in old.policies)
-          if (nextEnabledPolicyIds.contains(policy.id)) ...<String>{
-            ...policy.hopPoolIds,
-            if (policy.fallbackPoolId != null) policy.fallbackPoolId!,
-          },
-    };
+              if (policy.fallbackPoolId != null) policy.fallbackPoolId!,
+            },
+      },
+      <ExitPool>[
+        ...old.pools,
+        ...next.pools,
+        ...old.preservedBuiltinPools.values,
+        ...old.preservedScenePools.values,
+      ],
+    );
     final bool oldHasPurposePool = old.pools.any((ExitPool pool) =>
         isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId);
     final ExitPool? oldFallback = old.poolById(kFallbackPoolId);
@@ -2375,17 +2393,20 @@ class EngineController extends ChangeNotifier {
     // Any remaining stashed pool surviving wiring references
     // (fallback / chain hop of a retained or target rule)
     // returns live instead of dangling into the stash.
-    final Set<String> landedReferenced = <String>{
-      for (final FlowPolicy policy in <FlowPolicy>[
-        ...landedPolicies,
-        ...landedPreserved,
-      ])
-        ...<String?>[
-          policy.poolId,
-          policy.fallbackPoolId,
-          ...policy.hopPoolIds,
-        ].whereType<String>(),
-    };
+    final Set<String> landedReferenced = expandFrontPoolReferences(
+      <String>{
+        for (final FlowPolicy policy in <FlowPolicy>[
+          ...landedPolicies,
+          ...landedPreserved,
+        ])
+          ...<String?>[
+            policy.poolId,
+            policy.fallbackPoolId,
+            ...policy.hopPoolIds,
+          ].whereType<String>(),
+      },
+      <ExitPool>[...pools, ...sceneStashPools.values],
+    );
     for (final String id in sceneStashPools.keys.toList()) {
       if (landedReferenced.contains(id) && poolIds.add(id)) {
         pools.add(sceneStashPools.remove(id)!);
@@ -4339,12 +4360,23 @@ class EngineController extends ChangeNotifier {
     final Set<String> liveIds =
         profile.pools.map((ExitPool pool) => pool.id).toSet();
     final List<ExitPool> healed = <ExitPool>[];
+    // A live pool's front hop pool heals with it: the front
+    // chain dials through it wherever the pool is used.
+    final Set<String> frontPoolIds = expandFrontPoolReferences(
+      profile.pools.map((ExitPool pool) => pool.id).toSet(),
+      <ExitPool>[
+        ...profile.pools,
+        ...profile.preservedBuiltinPools.values,
+        ...profile.preservedScenePools.values,
+      ],
+    );
     for (final FlowPolicy policy in profile.policies) {
       if (!policy.enabled) continue;
       for (final String? poolId in <String?>[
         policy.poolId,
         ...policy.hopPoolIds,
         policy.fallbackPoolId,
+        ...frontPoolIds,
       ]) {
         if (poolId == null || liveIds.contains(poolId)) {
           continue;
@@ -4620,6 +4652,10 @@ class EngineController extends ChangeNotifier {
               ].whereType<String>(),
           for (final FlowPolicy p in _profile.policies)
             ...<String?>[p.fallbackPoolId, ...p.hopPoolIds].whereType<String>(),
+          // A pool another pool dials through as its front hop
+          // is referenced wiring, not residue.
+          for (final ExitPool pool in _profile.pools)
+            ...pool.frontHopPoolIds,
         };
         final List<ExitPool> kept = <ExitPool>[];
         for (final ExitPool candidate in pools) {
@@ -4681,6 +4717,10 @@ class EngineController extends ChangeNotifier {
               ].whereType<String>(),
           for (final FlowPolicy p in _profile.policies)
             ...<String?>[p.fallbackPoolId, ...p.hopPoolIds].whereType<String>(),
+          // A pool another pool dials through as its front hop
+          // is referenced wiring, not residue.
+          for (final ExitPool pool in _profile.pools)
+            ...pool.frontHopPoolIds,
         };
         final ExitPool? existingDedicated = pools
             .where((ExitPool candidate) =>
@@ -5211,6 +5251,9 @@ class EngineController extends ChangeNotifier {
             p.poolId == pool.id ||
             p.fallbackPoolId == pool.id ||
             p.hopPoolIds.contains(pool.id)) ||
+        _profile.pools.any((ExitPool other) =>
+            other.id != pool.id &&
+            other.frontHopPoolIds.contains(pool.id)) ||
         (!_profile.finalDirect && _profile.finalPoolId == pool.id);
     if (_profile.isPreservedScenePool(pool.id) && !liveReferenced) {
       // A stashed dedicated pool edited in place stays stashed
@@ -5325,6 +5368,18 @@ class EngineController extends ChangeNotifier {
         _profile.preservedBuiltinPools.containsKey(poolId) ||
         _profile.preservedScenePools.containsKey(poolId);
     if (!exists) return false;
+    // Another pool dialing through this one as its front hop
+    // is a hard reference, root or not: deleting it would
+    // leave that pool's chain dangling (fail-closed, but the
+    // user must turn the front off first, not discover it).
+    final bool frontReferenced = <ExitPool>[
+      ..._profile.pools,
+      ..._profile.preservedBuiltinPools.values,
+      ..._profile.preservedScenePools.values,
+      ..._profile.preservedSubscriptionPools.values,
+    ].any((ExitPool pool) =>
+        pool.id != poolId && pool.frontHopPoolIds.contains(poolId));
+    if (frontReferenced) return false;
     if (_retentionReferencedPoolIds.contains(poolId)) {
       final bool inactiveDedicated =
           livePool != null && _profile.isPoolInactive(livePool);
@@ -5447,15 +5502,18 @@ class EngineController extends ChangeNotifier {
       // Rules removed above take their dedicated pools with
       // them (same rule as deletePolicy).
       for (final FlowPolicy policy in removedPolicies) {
-        final Set<String> referenced = <String>{
-          for (final FlowPolicy p in policies)
-            ...<String?>[
-              p.poolId,
-              p.fallbackPoolId,
-              ...p.hopPoolIds,
-            ].whereType<String>(),
-          if (_profile.finalPoolId != null) _profile.finalPoolId!,
-        };
+        final Set<String> referenced = expandFrontPoolReferences(
+          <String>{
+            for (final FlowPolicy p in policies)
+              ...<String?>[
+                p.poolId,
+                p.fallbackPoolId,
+                ...p.hopPoolIds,
+              ].whereType<String>(),
+            if (_profile.finalPoolId != null) _profile.finalPoolId!,
+          },
+          _profile.pools,
+        );
         _profile = _profile.copyWith(
           pools: _profile.pools
               .where((ExitPool pool) =>

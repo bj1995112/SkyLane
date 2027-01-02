@@ -249,7 +249,7 @@ void main() {
     expect(membership?.conditions.isEmpty, isTrue);
     expect(membership?.autoJoin, isFalse);
     expect(find.text('地区·日本 JP'), findsNothing);
-    expect(find.textContaining('手动模式'), findsOneWidget);
+    expect(find.textContaining('现在按勾选保存'), findsOneWidget);
     expect(find.textContaining('自动加入新节点已关闭'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

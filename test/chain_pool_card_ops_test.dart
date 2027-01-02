@@ -1,6 +1,6 @@
-// 链池卡展开操作区：删除入口（确认+引用检查，被规则/兜底
-// 引用拒绝并明示）、失败走向提醒卡、兜底跳过开关禁用
-// （模型/编译器无此语义，不假开关）。代理页与首页同一口径。
+// 链池卡展开：删除入口（确认+引用检查，被规则/兜底引用
+// 拒绝并明示）、失败只留一行说明、无禁用假开关。
+// 代理页与首页同一口径（引用与管理共用组件）。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,8 +99,7 @@ void main() {
     }
   });
 
-  testWidgets('链池展开：提醒卡 + 禁用兜底跳过开关 + 删除入口；被规则引用拒绝明示',
-      (WidgetTester tester) async {
+  testWidgets('链池展开：一行失败说明 + 删除入口；被规则引用拒绝明示', (WidgetTester tester) async {
     final setup = _setup(referenced: true);
     addTearDown(() {
       setup.engine.dispose();
@@ -108,15 +107,10 @@ void main() {
     });
     await _pumpProxy(tester, setup);
 
-    expect(find.byKey(const ValueKey<String>('chain-pool-reminder-pool-chain')),
-        findsOneWidget);
-    expect(find.text('失败走向提醒'), findsOneWidget);
-    expect(find.textContaining('不会跳过失效跳直达出口'), findsOneWidget);
-    final Switch skipSwitch = tester.widget<Switch>(
-        find.byKey(const ValueKey<String>('chain-skip-fallback-pool-chain')));
-    expect(skipSwitch.value, isFalse);
-    expect(skipSwitch.onChanged, isNull); // 禁用，不假开关
-    expect(find.textContaining('开关禁用不假装生效'), findsOneWidget);
+    expect(find.text('失败走向提醒'), findsNothing);
+    expect(find.textContaining('任一跳失败，整条链断开，不会自动跳过'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('chain-skip-fallback-pool-chain')),
+        findsNothing); // 无真实语义不放假开关
 
     final Finder delete =
         find.byKey(const ValueKey<String>('chain-pool-delete-pool-chain'));
@@ -158,7 +152,7 @@ void main() {
     expect(find.textContaining('代理链「我的链」已删除'), findsOneWidget);
   });
 
-  testWidgets('首页其它路线链池卡展开同样有删除/提醒/禁用开关', (WidgetTester tester) async {
+  testWidgets('首页其它路线链池卡展开同样有删除/一行失败说明', (WidgetTester tester) async {
     final setup = _setup(referenced: false);
     addTearDown(() {
       setup.engine.dispose();
@@ -198,13 +192,11 @@ void main() {
     for (int i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.byKey(const ValueKey<String>('chain-pool-reminder-pool-chain')),
-        findsOneWidget);
+    expect(find.textContaining('任一跳失败，整条链断开，不会自动跳过'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('chain-pool-delete-pool-chain')),
         findsOneWidget);
-    final Switch skipSwitch = tester.widget<Switch>(
-        find.byKey(const ValueKey<String>('chain-skip-fallback-pool-chain')));
-    expect(skipSwitch.onChanged, isNull);
+    expect(find.byKey(const ValueKey<String>('chain-skip-fallback-pool-chain')),
+        findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -699,9 +699,11 @@ void main() {
     await tester
         .tap(find.byKey(const ValueKey<String>('dest-video.example.com')));
     await pumpSteps(tester, 5);
-    // Golden PNGs are local-only (never pushed); CI has no
-    // file to compare against, same guard as probe_rules.
-    if (Platform.environment['CI'] != 'true') {
+    // Golden PNGs are local-only (never pushed); compare only
+    // where the local file exists, so CI and a fresh checkout
+    // without the golden do not fail, same guard as probe_rules.
+    if (Platform.environment['CI'] != 'true' &&
+        File('test/goldens/insights_ratio_multi.png').existsSync()) {
       await expectLater(
         find.byType(MaterialApp),
         matchesGoldenFile('goldens/insights_ratio_multi.png'),

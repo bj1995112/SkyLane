@@ -64,6 +64,18 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
 void _expectSharedPanel({required bool embedded}) {
   // Mode control: five modes in one row + numeric note.
   expect(find.text('自动'), findsWidgets);
+  // 一行五档 at real card width (390 page): all five mode
+  // labels share one row, none folded to a second line.
+  final Element autoElement = find.text('智能').evaluate().single;
+  final RenderBox autoBox = autoElement.renderObject! as RenderBox;
+  final double rowY = autoBox.localToGlobal(Offset.zero).dy;
+  for (final String label in <String>['手动', '故障转移', '负载均衡']) {
+    final RenderBox box =
+        find.text(label).evaluate().single.renderObject! as RenderBox;
+    expect((box.localToGlobal(Offset.zero).dy - rowY).abs(), lessThan(2),
+        reason: '$label on the same row as 智能');
+    expect(box.size.height, lessThan(24), reason: '$label not folded');
+  }
   expect(find.text('智能'), findsOneWidget);
   expect(find.text('手动'), findsOneWidget);
   expect(find.text('高级：'), findsNothing);
@@ -82,7 +94,7 @@ void _expectSharedPanel({required bool embedded}) {
     // Summary already names the current node: no banner repeat.
     expect(find.text('本池当前节点'), findsNothing);
   }
-  expect(find.text('启用策略'), findsOneWidget);
+  expect(find.text('引用本池的规则参与匹配'), findsOneWidget);
   expect(find.byIcon(Icons.more_horiz), findsNothing);
   expect(find.text('删除出口池'), findsNothing);
   expect(find.text('编辑成员'), findsNothing);
@@ -97,9 +109,7 @@ void _expectSharedPanel({required bool embedded}) {
   expect(find.text('收藏置顶'), findsNothing);
   expect(find.text('定位当前'), findsNothing);
   expect(find.text('节点 02'), findsNothing);
-  expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'),
-      findsOneWidget);
-  expect(find.textContaining('走向：本机 → 当前选中节点 → 目标'), findsOneWidget);
+  expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
 }
 
 void main() {

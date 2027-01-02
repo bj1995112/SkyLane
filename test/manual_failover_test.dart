@@ -479,7 +479,7 @@ void main() {
       expect(settings.manualFailoverEnabled, isTrue);
     });
 
-    testWidgets('exit card shows switch + fault explanation, screenshot',
+    testWidgets('exit card shows failover status + fault explanation, screenshot',
         (WidgetTester tester) async {
       final AppController controller = AppController();
       addTearDown(controller.dispose);
@@ -531,16 +531,20 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 400));
       // 首页直接复制代理出口池卡，连操作内容共用：
-      // 故障转移开关在首页出口卡同样出现；故障说明仍展示。
+      // 全局故障切换开关只留设置页，池卡只显示状态；故障说明仍展示。
       expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
-          findsOneWidget);
+          findsNothing);
+      expect(find.textContaining('手动故障切换：已开启'), findsOneWidget);
       expect(
           find.textContaining('因故障已切换：原香港 01超时→现日本 01，仍为手动'), findsOneWidget);
       expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
-      // Golden PNG is a local visual check only (not pushed, CI
-      // excludes screenshot files); widget assertions above still
-      // run everywhere.
-      if (Platform.environment['CI'] != 'true') {
+      // Golden PNG is a local visual check only (not pushed);
+      // compare only where the local file exists, so CI and a
+      // fresh checkout without the golden do not fail on a
+      // missing file, same guard as probe_rules. Widget
+      // assertions above still run everywhere.
+      if (Platform.environment['CI'] != 'true' &&
+          File('test/goldens/manual_failover_exit_card.png').existsSync()) {
         await expectLater(
           find.byType(DashboardPage),
           matchesGoldenFile('goldens/manual_failover_exit_card.png'),

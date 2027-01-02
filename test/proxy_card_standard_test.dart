@@ -91,14 +91,15 @@ Finder _section(String prefix, String title) =>
     find.byKey(ValueKey<String>('$prefix-$title'));
 
 void _expectSectionsInOrder(WidgetTester tester, String prefix,
-    {bool opsFirst = false}) {
-  for (final String title in ProxyCardStandard.sectionTitles) {
+    {bool opsFirst = false,
+    List<String> titles = ProxyCardStandard.sectionTitles}) {
+  for (final String title in titles) {
     expect(_section(prefix, title), findsOneWidget, reason: '$prefix $title');
     expect(find.text(title), findsWidgets);
   }
-  final double infoY = tester.getTopLeft(_section(prefix, '信息')).dy;
-  final double contentY = tester.getTopLeft(_section(prefix, '内容')).dy;
-  final double actionsY = tester.getTopLeft(_section(prefix, '操作')).dy;
+  final double infoY = tester.getTopLeft(_section(prefix, titles[0])).dy;
+  final double contentY = tester.getTopLeft(_section(prefix, titles[1])).dy;
+  final double actionsY = tester.getTopLeft(_section(prefix, titles[2])).dy;
   if (opsFirst) {
     // 全部节点容器展开：信息→操作→内容（操作段是改
     // 测速链接，内容是节点模板列表）。
@@ -300,7 +301,12 @@ void main() {
     expect(tester.getCenter(updateBtn).dy,
         closeTo(tester.getCenter(moreBtn).dy, 1));
     expect(find.text('更新'), findsOneWidget);
-    expect(find.text('测速'), findsOneWidget);
+    // 订阅测速收进「更多」：展开后下区仍只有更新主操作，
+    // 不出现测速按钮（点开更多才有测速项，见
+    // subscriptions_exit_entry 同口径）。
+    expect(find.text('测速'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('source-speedtest-sub1')),
+        findsNothing);
     expect(enableSwitch, findsOneWidget);
     expect(tester.getCenter(enableSwitch).dy,
         closeTo(tester.getCenter(moreBtn).dy, 1),
@@ -351,7 +357,8 @@ void main() {
     await tester.tap(find.text('香港池'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main');
+    _expectSectionsInOrder(tester, 'proxy-section-pool-pool-main',
+        titles: ProxyCardStandard.poolSectionTitles);
     // 展开信息行全显三行，信息段不重复摘要字段。
     expect(_summaryFieldCount('proxy-section-pool-pool-main-summary'), 0);
     expect(find.textContaining('当前  香港 01'), findsOneWidget);
@@ -369,8 +376,8 @@ void main() {
     expect(find.text('测速本池'), findsNothing);
     expect(find.byType(NodePickerRow), findsNothing);
     expect(find.text('搜索池内节点'), findsNothing);
-    expect(find.textContaining('选/换节点、增减成员、排除节点都点「编辑」'), findsOneWidget);
-    // 操作段：显示在首页保留。
+    expect(find.textContaining('实际走向：本机 →'), findsOneWidget);
+    // 池设置段：显示在首页保留。
     expect(find.text('显示在首页'), findsOneWidget);
   });
 
@@ -397,7 +404,7 @@ void main() {
         find.byKey(const ValueKey<String>('scroll-info-screen')), findsWidgets);
     expect(find.byKey(const ValueKey<String>('node-template-probe')),
         findsOneWidget);
-    expect(find.text('测速全部节点'), findsOneWidget);
+    expect(find.text('测速'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('all-nodes-probe-url')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
@@ -414,7 +421,7 @@ void main() {
     expect(find.byType(NodePickerRow), findsNothing);
     expect(find.byKey(const ValueKey<String>('proxy-summary-primary-action')),
         findsOneWidget);
-    expect(find.text('测速全部节点'), findsOneWidget);
+    expect(find.text('测速'), findsOneWidget);
 
     // 再展开恢复三段与节点行。
     await tester.tap(
