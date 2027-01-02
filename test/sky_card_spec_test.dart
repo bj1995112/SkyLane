@@ -120,6 +120,32 @@ void main() {
       );
       expect(onlyMore.trimmedMore, isFalse);
       expect(onlyMore.bottom.single.role, SkyCardRole.more);
+
+      // 收藏降级 + 更多：收藏不算真实操作，更多保留。
+      final SkyCardArrangement favMore = SkyCardArrangement.resolve(
+        SkyCardSpec(
+          kind: CardKind.node,
+          title: 'n',
+          switches: <SkyControlSpec>[ctl(SkyCardRole.favorite, 'fav')],
+          actions: <SkyControlSpec>[ctl(SkyCardRole.more, 'more')],
+        ),
+      );
+      expect(favMore.trimmedMore, isFalse);
+      expect(favMore.bottom.length, 2);
+
+      // 移出 + 更多：更多仍是入口，不裁。
+      final SkyCardArrangement removeMore = SkyCardArrangement.resolve(
+        SkyCardSpec(
+          kind: CardKind.node,
+          title: 'n',
+          actions: <SkyControlSpec>[
+            ctl(SkyCardRole.remove, 'remove'),
+            ctl(SkyCardRole.more, 'more'),
+          ],
+        ),
+      );
+      expect(removeMore.trimmedMore, isFalse);
+      expect(removeMore.bottom.length, 2);
     });
   });
 

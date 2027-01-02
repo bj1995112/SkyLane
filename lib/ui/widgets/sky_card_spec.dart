@@ -196,10 +196,15 @@ class SkyCardArrangement {
     }
     List<SkyControlSpec> bottom = _sorted(bottomPool, _bottomOrder);
     bool trimmedMore = false;
-    final int nonMore = bottom
-        .where((SkyControlSpec c) => c.role != SkyCardRole.more)
-        .length;
-    if (nonMore == 1 &&
+    // 只剩一项裁剪“更多”：仅当底部真实操作只有主操作
+    // （降级并入的收藏/拖拽/状态不算，移出与附加在场
+    // 时“更多”仍是入口，不裁）。
+    final bool onlyPrimary =
+        bottom.any((SkyControlSpec c) => c.role == SkyCardRole.primary) &&
+            !bottom.any((SkyControlSpec c) =>
+                c.role == SkyCardRole.remove ||
+                c.role == SkyCardRole.extra);
+    if (onlyPrimary &&
         bottom.any((SkyControlSpec c) => c.role == SkyCardRole.more)) {
       bottom = bottom
           .where((SkyControlSpec c) => c.role != SkyCardRole.more)
